@@ -278,7 +278,7 @@ impl Review {
         }
         Ok(json!({
             "status": "Applied. File contents match the reviewed change. No tests were run.",
-            "progress": format!("Applied a change to {}. The saved file matched the reviewed proposal at the time. No tests ran in Pi-Max.",edit.file),
+            "progress": format!("Applied a change to {}. The saved file matched the reviewed proposal at the time. Applying the edit did not run tests.",edit.file),
             "instruction": edit.instruction,
             "file": edit.file,
         }))

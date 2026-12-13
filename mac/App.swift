@@ -381,11 +381,18 @@ private struct Workspace: View {
         }
     }
 
-    private func reviewTests(_ file: String? = nil) {
+    private func addToPlan(_ progress: String, request: String? = nil) -> some View {
+        Button("Add to plan…") {
+            let previous = planText.isEmpty ? "" : "\n\n" + planText
+            editingPlan = PlanDraft(text: progress + previous, originalRequest: request)
+        }.disabled(busy)
+    }
+
+    private func reviewTests(_ turn: Turn? = nil) {
         let details = call(["op": "check_preview", "root": root])
         if let problem = details["error"] { error = problem; return }
         error = ""
-        check = CheckRequest(details: details, file: file)
+        check = CheckRequest(details: details, file: turn?.appliedFile, appliedProgress: turn?.progress)
     }
 
     private func correct(_ file: String, output: String) {
@@ -504,7 +511,13 @@ private struct Workspace: View {
                 VStack(alignment: .leading, spacing: 20) {
                     ForEach(turns) { turn in
                         if turn.label == "Local check" {
-                            Label("Local check", systemImage: "testtube.2").font(.headline)
+                            HStack {
+                                Label("Local check", systemImage: "testtube.2").font(.headline)
+                                if let progress = turn.progress, plan["path"] != nil {
+                                    Spacer()
+                                    addToPlan(progress)
+                                }
+                            }
                             Text(verbatim: turn.message).textSelection(.enabled)
                         } else {
                             VStack(alignment: .leading, spacing: 9) {
@@ -527,10 +540,7 @@ private struct Workspace: View {
                                         Button("Review search…") { evidence = suggestion }.disabled(busy || editingFile)
                                     } else if let progress = turn.progress, plan["path"] != nil {
                                         Spacer()
-                                        Button("Add to plan…") {
-                                            let previous = planText.isEmpty ? "" : "\n\n" + planText
-                                            editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest)
-                                        }.disabled(busy)
+                                        addToPlan(progress, request: turn.originalRequest)
                                     } else if !active && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
                                         Spacer()
                                         Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
@@ -546,7 +556,7 @@ private struct Workspace: View {
                                 }
                                 if let file = turn.appliedFile {
                                     HStack {
-                                        Button("Test project…") { reviewTests(file) }
+                                        Button("Test project…") { reviewTests(turn) }
                                             .disabled(busy || editingFile || !answer.isEmpty)
                                         Button("Request fix…") { evidence = EvidenceSelection(fixFile: file) }
                                             .disabled(busy || editingFile || !answer.isEmpty)
@@ -768,9 +778,9 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $check) { request in
-            CheckSheet(request: request) { status, output in
+            CheckSheet(request: request) { status, output, progress in
                 check = nil
-                turns.append(Turn(label: "Local check", message: (request.details["command"] ?? "") + "\n" + status))
+                turns.append(Turn(label: "Local check", message: (request.details["command"] ?? "") + "\n" + status, progress: progress))
                 if let output { correct(request.file ?? "", output: output) }
             }
         }

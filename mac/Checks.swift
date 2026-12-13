@@ -4,16 +4,32 @@ struct CheckRequest: Identifiable {
     let id = UUID()
     let details: Fields
     let file: String?
+    let appliedProgress: String?
 }
 
 struct CheckSheet: View {
     let request: CheckRequest
-    let finish: (String, String?) -> Void
+    let finish: (String, String?, String?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var running = false
     @State private var result: Fields = [:]
     @State private var excerpt = ""
     @State private var stop = false
+    @State private var completed: Date?
+
+    private func close(output: String? = nil) {
+        let status = result["status"] ?? ""
+        // Only a confirmed Cargo exit has a bounded status independent of
+        // project output. Setup and polling errors can contain private paths.
+        let progress: String?
+        if let completed, let command = request.details["command"] {
+            let applied = request.appliedProgress.map { $0 + "\n\n" } ?? ""
+            progress = applied + "Local check · \(completed.formatted())\n\(command)\n\(status)\nThis records the run only. Coverage and current files are unverified."
+        } else {
+            progress = nil
+        }
+        finish(status, output, progress)
+    }
 
     private func start() {
         var input = request.details
@@ -36,6 +52,7 @@ struct CheckSheet: View {
                 }
                 result = update
                 running = update["done"] != "true"
+                if !running { completed = .now }
             }
         }
     }
@@ -81,14 +98,14 @@ struct CheckSheet: View {
                     if running {
                         Button("Stop Cargo") { stop = true }.disabled(stop)
                     } else {
-                        Button("Close") { finish(result["status"] ?? "", nil) }
+                        Button("Close") { close() }
                         if result["failed"] == "true", let output = result["output"], !output.isEmpty {
                             if excerpt.isEmpty {
                                 Button("Prepare correction…") {
                                     excerpt = output.split(separator: "\n", omittingEmptySubsequences: false).suffix(16).joined(separator: "\n")
                                 }
                             } else {
-                                Button("Use excerpt") { finish(result["status"] ?? "", excerpt) }
+                                Button("Use excerpt") { close(output: excerpt) }
                                     .disabled(excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }

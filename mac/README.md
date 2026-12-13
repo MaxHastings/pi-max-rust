@@ -196,6 +196,12 @@ at apply time. It does not check whether the file has since changed. Include
 original edit request is optional. Remove sensitive material and add what
 remains to check before saving. The app does not save this draft automatically.
 
+After Cargo exits, Add to plan on the local check includes the time, command
+and exit status. Test project also includes the earlier write summary.
+The app omits the test log, review diff and original request from this draft.
+Check the draft before saving. A successful exit does not prove the tests
+covered a change or that the files are still the same.
+
 Write a plan or choose Use as plan on a completed reply. Edit the text and
 check the displayed local destination. Save plan keeps just that note for the
 project. Replace plan replaces it after a revision check. Cancel discards the
