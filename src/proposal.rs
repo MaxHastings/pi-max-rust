@@ -340,13 +340,16 @@ where
 /// `answer` is the text the caller typed in reply to `question`. It is escaped
 /// inside its own untrusted block, and an answer over [`MAX_EXCERPT_LENGTH`]
 /// UTF-16 code units is rejected with [`ProposalError::ExcerptTooLong`] before
-/// `complete` runs, so an over-long answer never reaches the model. Nothing is
-/// read beyond the saved direction and the root's entry names, and nothing is
-/// written.
+/// `complete` runs, so an over-long answer never reaches the model. `excerpt`
+/// is the same caller-selected text already read for the first turn; when it is
+/// `Some`, it is supplied in this follow-up turn's prompt under the same
+/// length and escaping rules as [`discover`]. Nothing is read beyond the saved
+/// direction and the root's entry names, and nothing is written.
 pub fn clarify<F>(
     profile: &Path,
     root: &Path,
     intent: Intent,
+    excerpt: Option<&str>,
     question: &str,
     answer: &str,
     complete: F,
@@ -362,7 +365,7 @@ where
         profile,
         root,
         intent,
-        None,
+        excerpt,
         Some((question, answer)),
         complete,
     )

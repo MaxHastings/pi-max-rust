@@ -6,7 +6,12 @@
 //! token is sent only to that URL and is never printed or written anywhere.
 //!
 //! The turn is read-only: `discover` sends one prompt built from the saved
-//! direction and the project's root entry names, and nothing is executed. The
+//! direction and the project's root entry names, and nothing is executed. With the
+//! optional workspace file described below, that prompt also carries the file's
+//! text, so its contents go to the endpoint alongside the names and direction.
+//! Only that one file is read and sent; the excerpt and the answer are each limited
+//! to `pi_max::MAX_EXCERPT_LENGTH` (16_000) UTF-16 code units and are rejected
+//! before any completion runs when longer. The
 //! proposal is printed; when the first turn only asks a question, the caller is
 //! prompted once on stdin and `clarify` carries the question and answer into a
 //! second turn of the same discovery, which may then propose a task. `review_draft`
@@ -18,9 +23,21 @@
 //!
 //! Run with:
 //!
+//! An optional third argument names a file inside the project root whose text is
+//! read through `read_workspace_file` and supplied to `discover` as the excerpt:
+//! the escaping-path, regular-file and UTF-8 rules of that reader apply, so a path
+//! like `../outside.txt` is refused before any completion runs. The reader's byte
+//! ceiling (`MAX_PREVIEW_BYTES`, the local read limit) bounds how much is pulled
+//! into memory, while the excerpt sent to the endpoint is bounded by
+//! `MAX_EXCERPT_LENGTH` UTF-16 code units in both turns; an over-long excerpt or
+//! answer fails with `ProposalError::ExcerptTooLong`. Nothing beyond this one file
+//! is sent. The read is still read-only, and the same excerpt text is carried into
+//! `clarify`, so the follow-up turn runs with the selected context and no other
+//! file is read.
+//!
 //! ```text
 //! cargo run --offline --example review_turn --features chat,macos-review -- \
-//!     <data_dir> <project_root>
+//!     <data_dir> <project_root> [<workspace_file>]
 //! ```
 //!
 //! Check the result by listing `<data_dir>/project-directions/` and looking for
@@ -28,12 +45,12 @@
 //! Use a disposable data directory for testing.
 
 use std::io::{self, BufRead};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use pi_max::chat::complete;
 use pi_max::proposal::{clarify, discover, Intent, Proposal};
-use pi_max::{review_draft, save_approved_task};
+use pi_max::{read_workspace_file, review_draft, save_approved_task};
 
 fn main() -> ExitCode {
     match run() {
@@ -47,10 +64,10 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() != 2 {
+    if args.len() != 2 && args.len() != 3 {
         return Err(
             "usage: cargo run --offline --example review_turn --features chat,macos-review -- \
-             <data_dir> <project_root>"
+             <data_dir> <project_root> [<workspace_file>]"
                 .to_string(),
         );
     }
@@ -63,6 +80,23 @@ fn run() -> Result<(), String> {
         ));
     }
 
+    // Optional excerpt: read through the workspace reader, which refuses paths
+    // that escape the project root before anything is sent to the endpoint.
+    let excerpt = match args.get(2) {
+        Some(relative) => Some(
+            read_workspace_file(&project, Path::new(relative))
+                .map_err(|err| format!("could not read workspace file {relative}: {err}"))?,
+        ),
+        None => None,
+    };
+    if let Some(text) = &excerpt {
+        println!(
+            "Excerpt supplied from workspace file {} ({} characters).",
+            args[2],
+            text.chars().count()
+        );
+    }
+
     // The endpoint is the caller's: read it from the environment, never printed.
     let url = env("PI_MAX_CHAT_URL")?;
     let model = env("PI_MAX_CHAT_MODEL")?;
@@ -70,9 +104,13 @@ fn run() -> Result<(), String> {
 
     // One read-only turn: the prompt carries the saved direction and the root's
     // entry names, and the completion is the caller's trusted endpoint.
-    let mut proposal = discover(&data_dir, &project, Intent::Build, None, |prompt| {
-        complete(&url, &model, &token, prompt)
-    })
+    let mut proposal = discover(
+        &data_dir,
+        &project,
+        Intent::Build,
+        excerpt.as_deref(),
+        |prompt| complete(&url, &model, &token, prompt),
+    )
     .map_err(|err| err.to_string())?;
     print_proposal(&proposal);
 
@@ -83,10 +121,14 @@ fn run() -> Result<(), String> {
         let question = proposal.explanation().to_owned();
         match read_answer()? {
             Some(answer) => {
+                // The selected excerpt is carried into the follow-up turn so the
+                // same context the first turn saw is still there; no other file
+                // is read or supplied.
                 proposal = clarify(
                     &data_dir,
                     &project,
                     Intent::Build,
+                    excerpt.as_deref(),
                     &question,
                     &answer,
                     |prompt| complete(&url, &model, &token, prompt),

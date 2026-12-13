@@ -687,7 +687,15 @@ fn clarify_carries_the_answer_into_a_second_turn_that_can_still_propose() {
         Ok(scripted.borrow_mut().next().unwrap().to_owned())
     };
 
-    let first = discover(&f.data_dir, &f.project, Intent::Build, None, complete).unwrap();
+    let excerpt = "build notes & <commands>";
+    let first = discover(
+        &f.data_dir,
+        &f.project,
+        Intent::Build,
+        Some(excerpt),
+        complete,
+    )
+    .unwrap();
     assert_eq!(first.task(), None, "the first turn only asks a question");
     assert!(first.draft().is_none(), "a question yields no draft");
 
@@ -697,6 +705,7 @@ fn clarify_carries_the_answer_into_a_second_turn_that_can_still_propose() {
         &f.data_dir,
         &f.project,
         Intent::Build,
+        Some(excerpt),
         "Which workflow should the first turn propose?",
         answer,
         complete,
@@ -727,6 +736,11 @@ fn clarify_carries_the_answer_into_a_second_turn_that_can_still_propose() {
     );
     // The first turn's prompt never mentions the answer.
     assert!(!prompts[0].contains("make"), "{}", prompts[0]);
+    // The same caller-selected excerpt reaches both requests, escaped and in
+    // its own block, so the follow-up keeps the selected context.
+    let excerpt_block = "<project_excerpt>\nbuild notes &amp; &lt;commands&gt;\n</project_excerpt>";
+    assert!(prompts[0].contains(excerpt_block), "{}", prompts[0]);
+    assert!(follow_up.contains(excerpt_block), "{follow_up}");
 
     // Only the second reply's Task: line yields a draft through the shared path.
     assert_eq!(second.task(), Some("run cargo test --offline"));
@@ -747,6 +761,7 @@ fn clarify_rejects_an_oversize_answer_before_the_completion_runs() {
         &f.data_dir,
         &f.project,
         Intent::Build,
+        None,
         "Which workflow?",
         &answer,
         |_| {
