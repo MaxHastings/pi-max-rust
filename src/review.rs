@@ -411,9 +411,10 @@ pub fn review_search(needle: &str, matches: &[SearchMatch]) -> Option<()> {
 /// text, without claiming the file changed - the quote may have been invented
 /// from the start), a cited location the file does not reach, a file that could
 /// not be read under the existing read caps, a location the disclosed search
-/// results did not include, and a location the reply fenced no original-and-
-/// replacement pair for. The last three are reported as unverified, never as a
-/// wrong quote. The body also
+/// results did not include, and a location the reply named without an attributable
+/// original - fenced no text at all, a lone fence, or blocks with no before/after
+/// distinction. The last three are reported as unverified, never as a wrong quote, and
+/// an unrecognizable quote is never reported as a reply that named none. The body also
 /// states that a still-matching line is not proof the proposed change works,
 /// that nothing was sent, and that nothing was changed.
 pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (String, String) {
@@ -483,10 +484,11 @@ pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (St
                     .to_string()
             }
             QuotedLineStatus::NothingQuoted => {
-                "the reply fenced text at this location but nothing in its own span can be \
-                 attributed as the quoted original: a lone fence is just as likely to be a \
-                 replacement, and blocks that are all the same text have no before to tell from \
-                 their after, so a reversed pair is never called a match - unverified, not wrong"
+                "the reply named this location but nothing can be attributed as the quoted \
+                 original here: it fenced no text at all (the wording sat inline, so no quote \
+                 could be recognized), or a lone fence is just as likely to be a replacement, or \
+                 blocks that are all the same text have no before to tell from their after, so a \
+                 reversed pair is never called a match - unverified, not wrong"
                     .to_string()
             }
         };

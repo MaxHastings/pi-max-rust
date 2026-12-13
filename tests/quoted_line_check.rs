@@ -293,6 +293,126 @@ fn a_replacement_only_citation_does_not_borrow_the_next_citations_blocks() {
     );
 }
 
+/// The reported false confidence: the reply wrote the pair after-before, so the
+/// first block is the proposed text, and the file already holds that text at the
+/// cited line. Without the order guard the replacement would be read as the quoted
+/// original and reported as a confirmed quote. The guard reads the reply's own
+/// lead-ins, so nothing is attributed and the pair is unverified - while a pair
+/// written before-then-after in the same file is still checked usefully.
+#[test]
+fn an_after_before_pair_is_unverified_not_a_confirmed_quote() {
+    // The after leads: its lead-in marks it as the replacement, so the first block
+    // is not a quoted original.
+    let reply = concat!(
+        "Quote of the line to change, notes.txt:2:\n",
+        "after:\n",
+        "```\n",
+        "the after line\n",
+        "```\n",
+        "before:\n",
+        "```\n",
+        "the before line\n",
+        "```"
+    );
+    let named = quoted_lines_named_by(reply);
+    assert_eq!(named.len(), 1, "{named:?}");
+    // Reversed order: no original is attributed, so there is nothing to compare.
+    assert_eq!(named[0].line_number, 2);
+    assert_eq!(named[0].original, None);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "the before line\nthe after line\n",
+    )
+    .expect("fixture");
+    let disclosed = vec![
+        hit("notes.txt", 1, "the before line"),
+        hit("notes.txt", 2, "the after line"),
+    ];
+    let checks = verify_quoted_lines(dir.path(), &named, &disclosed);
+    // The file does hold the after text at line 2, but that text was never quoted
+    // as an original here: unverified, never a match.
+    assert_eq!(checks[0].1, QuotedLineStatus::NothingQuoted);
+    assert_ne!(checks[0].1, QuotedLineStatus::StillMatches);
+    // Nothing was read or written for it: the file's bytes are untouched.
+    assert_eq!(
+        std::fs::read(dir.path().join("notes.txt")).expect("file still readable"),
+        b"the before line\nthe after line\n"
+    );
+
+    // A clear pair stays useful: the same wording, written before-then-after, is
+    // attributed and gets a real verdict against the same file.
+    let ordered = concat!(
+        "Quote of the line to change, notes.txt:1:\n",
+        "before:\n",
+        "```\n",
+        "the before line\n",
+        "```\n",
+        "after:\n",
+        "```\n",
+        "the after line\n",
+        "```"
+    );
+    let named_ordered = quoted_lines_named_by(ordered);
+    assert_eq!(named_ordered.len(), 1, "{named_ordered:?}");
+    assert_eq!(
+        named_ordered[0].original.as_deref(),
+        Some("the before line")
+    );
+    let checks_ordered = verify_quoted_lines(dir.path(), &named_ordered, &disclosed);
+    assert_eq!(checks_ordered[0].1, QuotedLineStatus::StillMatches);
+}
+
+/// The reported failure: the reply named its before-line **inline** rather than in a
+/// fence - `currently reads `Shortcut one` and would become `New`` - so the span holds no
+/// block. Dropping the citation there made the window report "the reply named no quoted
+/// before-line", which claims no quotes existed when the truth is only that none could be
+/// recognized. The citation is now reported, with nothing attributed, so it comes back
+/// unverified. A reply that cites no location at all is still the honest zero case.
+#[test]
+fn an_inline_citation_is_reported_unverified_not_as_no_quoted_line() {
+    let reply =
+        "The wording at `docs/guide.md:1` currently reads `Shortcut one` and would become `New`.";
+    let named = quoted_lines_named_by(reply);
+    // The citation is kept, so the window cannot say the reply named no quoted line.
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].relative_path, "docs/guide.md");
+    assert_eq!(named[0].line_number, 1);
+    // Nothing is attributed: the inline text is not a fenced quote, so it is not read
+    // as the quoted original and the pair stays unverified.
+    assert_eq!(named[0].original, None);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("docs")).expect("docs dir");
+    std::fs::write(dir.path().join("docs/guide.md"), "Shortcut one\n").expect("fixture");
+    let disclosed = vec![hit("docs/guide.md", 1, "Shortcut one")];
+    let checks = verify_quoted_lines(dir.path(), &named, &disclosed);
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    // Unverified, never a match: the file does hold the inline text at that line, but
+    // nothing here attributes it as a quoted original.
+    assert_eq!(checks[0].1, QuotedLineStatus::NothingQuoted);
+    assert_ne!(checks[0].1, QuotedLineStatus::StillMatches);
+    // Nothing was read for it and nothing was written.
+    assert_eq!(
+        std::fs::read(dir.path().join("docs/guide.md")).expect("file still readable"),
+        b"Shortcut one\n"
+    );
+
+    // A nearby case: a clear fenced pair in the same shape still gets a real verdict,
+    // so reporting the inline citation does not weaken a useful pair.
+    let fenced = "The wording at `docs/guide.md:1`:\n```\nShortcut one\n```\n```\nNew\n```";
+    let named_fenced = quoted_lines_named_by(fenced);
+    assert_eq!(named_fenced.len(), 1, "{named_fenced:?}");
+    assert_eq!(named_fenced[0].original.as_deref(), Some("Shortcut one"));
+    let checks_fenced = verify_quoted_lines(dir.path(), &named_fenced, &disclosed);
+    assert_eq!(checks_fenced[0].1, QuotedLineStatus::StillMatches);
+
+    // A reply that cites no location at all still names nothing, so the honest zero
+    // case survives and is never confused with an unrecognizable inline quote.
+    assert!(quoted_lines_named_by("No location was cited in this reply.").is_empty());
+}
+
 /// A reversed or no-op pair: the citation's span fences two blocks that are the
 /// same text, so there is no before to tell from the after. Nothing is attributed,
 /// and the pair is unverified rather than a match against the current line.

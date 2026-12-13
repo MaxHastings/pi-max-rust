@@ -740,6 +740,16 @@ pub struct NamedQuote {
 /// - A span whose blocks are **all the same text** yields `None`: it carries no
 ///   before/after distinction, so nothing is attributed and a reversed or
 ///   no-op pair is never read as a quoted original that matches.
+/// - A span whose own wording puts the blocks the **other way round** - the lead-in
+///   above the first fence says `after:` / `replacement:` where `before:` / `original:`
+///   was expected - yields `None` too: the pair is reversed, so the first block is
+///   the proposed text and comparing it with the file would call a replacement a
+///   confirmed quote.
+/// - A span holding **no fenced block at all** - the reply wrote its before-line
+///   inline, as in "currently reads `Shortcut one` and would become `New`" - still
+///   yields a named location with `None`. The citation is reported rather than
+///   dropped, because dropping it lets a window claim the reply named no quoted
+///   before-line, when the truth is only that no quote could be recognized.
 ///
 /// Prose is never read as a quote, and an unclear or reversed pair is left
 /// unverified rather than called a match.
@@ -767,12 +777,10 @@ pub fn quoted_lines_named_by(reply: &str) -> Vec<NamedQuote> {
             .iter()
             .position(Option::is_some)
             .map_or(lines.len(), |offset| index + 1 + offset);
-        // No fenced block in the span: the reply cited a location but fenced no
-        // text there, so it is not a pair this check can report.
+        // A span with no fenced block still names a location. The reply cited it,
+        // so it is reported with nothing attributed - unverified - instead of being
+        // dropped, which would read as the reply having named no quoted before-line.
         let blocks = fenced_blocks(&lines[index + 1..end]);
-        if blocks.is_empty() {
-            continue;
-        }
         named.push(NamedQuote {
             relative_path,
             line_number,
@@ -807,11 +815,24 @@ fn citation_in_token(token: &str) -> Option<(String, usize)> {
     Some((path.to_string(), number.parse().ok()?))
 }
 
-/// The raw contents of every fenced block in `lines`, in order. An unterminated
-/// fence is dropped, so a block the reply never closes is not read as quoted text,
-/// and a fence holding no text at all is dropped too, so an empty block cannot
-/// stand in for a quoted line or break the before/after comparison below.
-fn fenced_blocks(lines: &[&str]) -> Vec<String> {
+/// One fenced block in a citation's span, with the wording the reply wrote
+/// immediately above its opening fence. The lead-in is what the order guard below
+/// reads; it is evidence about order only, never a quote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FencedBlock {
+    /// The block's text, fence lines excluded.
+    text: String,
+    /// The reply's own lines directly above the opening fence, lowercased and
+    /// joined. Empty when the fence opens the span with no wording before it.
+    lead_in: String,
+}
+
+/// The raw contents of every fenced block in `lines`, in order, each with the
+/// wording written just above its opening fence. An unterminated fence is dropped,
+/// so a block the reply never closes is not read as quoted text, and a fence
+/// holding no text at all is dropped too, so an empty block cannot stand in for a
+/// quoted line or break the before/after comparison below.
+fn fenced_blocks(lines: &[&str]) -> Vec<FencedBlock> {
     let mut blocks = Vec::new();
     let mut index = 0;
     while index < lines.len() {
@@ -819,6 +840,22 @@ fn fenced_blocks(lines: &[&str]) -> Vec<String> {
             index += 1;
             continue;
         }
+        // The wording this block was led in with: the contiguous run of non-fence
+        // lines straight above the opening fence, so prose between two blocks
+        // labels the block after it and never the block before it.
+        let mut lead_in_start = index;
+        while lead_in_start > 0 && !is_fence_line(lines[lead_in_start - 1]) {
+            lead_in_start -= 1;
+        }
+        // The citation line itself is not a label: it names a location, so it is
+        // left out and only the reply's own wording around the fence is read.
+        let lead_in = lines[lead_in_start..index]
+            .iter()
+            .copied()
+            .filter(|line| cited_location(line).is_none())
+            .map(|line| line.to_lowercase())
+            .collect::<Vec<String>>()
+            .join("\n");
         let mut block: Vec<&str> = Vec::new();
         index += 1;
         while index < lines.len() && !is_fence_line(lines[index]) {
@@ -831,15 +868,49 @@ fn fenced_blocks(lines: &[&str]) -> Vec<String> {
         }
         // An empty fence quotes no text, so it is not a block at all.
         if block.iter().any(|line| !line.trim().is_empty()) {
-            blocks.push(block.join("\n"));
+            blocks.push(FencedBlock {
+                text: block.join("\n"),
+                lead_in,
+            });
         }
+        // The closing fence belongs to this block, so the next block opens after
+        // it. Without this, a fence line closing one block would open the next, and
+        // a label written between two fences would be fenced as text.
+        index += 1;
     }
     blocks
+}
+
+/// Words that mark a block as the *proposed* text rather than the quoted original.
+/// Only these are consulted for order, never for what a block says.
+const AFTER_MARKERS: &[&str] = &[
+    "after:",
+    "after ",
+    "replacement",
+    "replace ",
+    "new:",
+    "new ",
+];
+
+/// Words that mark a block as the quoted original. Consulted for order only.
+const BEFORE_MARKERS: &[&str] = &["before:", "before ", "original", "old:", "old ", "current:"];
+
+/// Whether `lead_in` carries a word marking the block as the proposed text.
+fn marks_after(lead_in: &str) -> bool {
+    AFTER_MARKERS.iter().any(|marker| lead_in.contains(marker))
+}
+
+/// Whether `lead_in` carries a word marking the block as the quoted original.
+fn marks_before(lead_in: &str) -> bool {
+    BEFORE_MARKERS.iter().any(|marker| lead_in.contains(marker))
 }
 
 /// The text read as the quoted original: the first block's single non-blank line,
 /// and only when the citation's own span fenced a second, *different* block after
 /// it.
+///
+/// No block at all - an inline before-line with no fence - yields `None`: nothing is
+/// attributed, and the location the reply cited is still reported as unverified.
 ///
 /// A lone fence is refused on purpose. With nothing but shape to go on, one block
 /// after a citation is just as likely to be the replacement as the original, so
@@ -850,17 +921,40 @@ fn fenced_blocks(lines: &[&str]) -> Vec<String> {
 /// A span whose blocks are all identical is refused too: there is no before and no
 /// after to tell apart, so a reversed pair - or a replacement that happens to be
 /// the current line - is left unverified instead of reported as an original that
-/// matches. This ordering is a limitation of shape alone, not proof; it is why an
-/// unclear pair is never called a match.
-fn original_from(blocks: &[String]) -> Option<String> {
+/// matches.
+///
+/// The **order guard**: when the reply's own lead-ins contradict the assumed order,
+/// nothing is attributed. If the wording above the first fence marks that block as
+/// the replacement (`after:`, `replacement:`, `new:`) or the wording above the
+/// second marks it as the original (`before:`, `original:`, `old:`), the pair is
+/// written after-before, so the first block is the proposed text. Attributing it
+/// would let a replacement that equals the current line be reported as a confirmed
+/// quote - false confidence - so the pair is left unverified instead.
+///
+/// This is still shape-and-wording only, not proof: a pair written with no order
+/// wording is assumed to run before-then-after, and that assumption is a limitation
+/// of the check rather than a verified fact. It is why a `StillMatches` is never
+/// presented as proof the proposed change works, and why an unclear pair is never
+/// called a match.
+///
+/// Text a reply wrote inline rather than fenced is never attributed: no fence means
+/// no block, so such a pair is `None` here and reported as unverified, not as a
+/// quote the reply never made.
+fn original_from(blocks: &[FencedBlock]) -> Option<String> {
     if blocks.len() < 2 {
         return None;
     }
     // No before/after distinction in the span: nothing can be attributed.
-    if blocks.windows(2).all(|pair| pair[0] == pair[1]) {
+    if blocks.windows(2).all(|pair| pair[0].text == pair[1].text) {
+        return None;
+    }
+    // The order guard: the reply's own wording says the first block is the
+    // replacement, so there is no quoted original to attribute.
+    if marks_after(&blocks[0].lead_in) || marks_before(&blocks[1].lead_in) {
         return None;
     }
     let non_blank: Vec<&str> = blocks[0]
+        .text
         .lines()
         .filter(|line| !line.trim().is_empty())
         .collect();
@@ -903,12 +997,14 @@ pub enum QuotedLineStatus {
     /// so no file was read for it at all. The reply's own text never authorizes
     /// a read beyond what the search returned.
     Undisclosed,
-    /// The reply fenced text at this location but nothing in its own span can be
-    /// attributed as the quoted original, so there is nothing to compare with the
-    /// file. A lone fence is refused rather than guessed at, because it is just as
-    /// likely to be a replacement; so is a span whose blocks are all the same
-    /// text, because a reversed or no-op pair has no before to tell from its
-    /// after. Either way the pair is unverified, never a match.
+    /// The reply named this location but nothing in its own span can be attributed
+    /// as the quoted original, so there is nothing to compare with the file. Either
+    /// the reply fenced no text here at all - its before-line sat inline, so no quote
+    /// could be recognized - or it fenced text that cannot be read as a quoted
+    /// original: a lone fence is just as likely to be a replacement, and blocks that
+    /// are all the same text have no before to tell from their after. Either way the
+    /// pair is unverified, never a match, and it is reported rather than dropped: an
+    /// unrecognizable quote is not a reply that named none.
     NothingQuoted,
 }
 
@@ -921,8 +1017,9 @@ pub enum QuotedLineStatus {
 /// quoted location outside that set is [`QuotedLineStatus::Undisclosed`] and
 /// **no file is read for it**, so model text never authorizes a read beyond what
 /// the search returned; a location the reply fenced no original-and-replacement
-/// pair for is [`QuotedLineStatus::NothingQuoted`], unverified rather than
-/// attributed to whichever fence came first.
+/// pair for - or fenced nothing at all, leaving its before-line inline - is
+/// [`QuotedLineStatus::NothingQuoted`], reported as unverified rather than dropped,
+/// so a window never says the reply named no quoted before-line when one was cited.
 ///
 /// For a disclosed location with a quoted original, the distinct file is read
 /// once under the **search** read ceiling ([`MAX_SEARCH_FILE_BYTES`]) - the same
