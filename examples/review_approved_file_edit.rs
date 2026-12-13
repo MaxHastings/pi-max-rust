@@ -22,7 +22,18 @@
 //! never printed, only the revision), and the run then continues into the existing
 //! discovery call with no second launch. Cancel or Escape in the direction window
 //! returns before `discover`: nothing was saved, no discovery request was sent,
-//! nothing was written, and the run ends with success.
+//! nothing was written, and the run ends with success. The window also carries a
+//! third button, Ask for an edit: an explicit click saves no direction, runs no
+//! discovery turn and carries no text of its own, and opens a second window whose
+//! editor starts empty whatever the saved direction says. That window names this
+//! file and states exactly what the send would carry - only the instruction typed
+//! there and this file's contents, never a saved or unsaved direction - and needs
+//! its own explicit Send before anything is sent. Only that send's instruction
+//! reaches `propose_file_edit` for this file, so the reply comes back as a diff
+//! proposal and nothing is written until that proposal is approved. Cancel or
+//! Escape in that window sends nothing and ends the run, and the file is rechecked
+//! against its pinned bytes before the request, so the proposal is built from the
+//! contents the reviewer saw.
 //!
 //! While the direction window is open the reviewer can still be editing, so the
 //! run does not trust what it read before the Save click: the file is rechecked
@@ -92,8 +103,10 @@
 //! mismatched readback exits with failure; a cancel ends with `file bytes
 //! unchanged` and exits with success, proving the reviewed change was never
 //! applied. A run blocked before proposing says no edit request was
-//! sent, not that nothing at all was sent: the discovery turn already done sent this
-//! file's original contents as its reviewed excerpt. Once a write has landed and been
+//! sent, not that nothing at all was sent - and what *was* sent is said only when it
+//! happened: on the Save path the discovery turn already done sent this file's
+//! original contents as its reviewed excerpt, while on the Ask for an edit path no
+//! request went out and the account says nothing was sent. Once a write has landed and been
 //! verified, no later ending may claim that nothing at all was written: each says it
 //! wrote nothing *this round* and names the earlier saves as standing, so an earlier
 //! save survives a cancel, a failed follow-up or a refused later write. The two
@@ -117,8 +130,9 @@ use std::process::ExitCode;
 use pi_max::chat::complete;
 use pi_max::proposal::{discover, propose_file_edit, revise_file_edit, Intent};
 use pi_max::review::{
-    review_direction_for_file, review_follow_up_for_file, review_verified_outcome,
-    stale_direction_texts, FollowUp, StaleWhileDeciding, VerifiedOutcome,
+    review_direction_for_file, review_follow_up_for_file, review_instruction_for_file,
+    review_verified_outcome, sent_before_note, stale_direction_texts, DirectionChoice, FollowUp,
+    StaleWhileDeciding, VerifiedOutcome,
 };
 use pi_max::{
     apply_workspace_change, pin_workspace_file, read_project_goal, read_workspace_file,
@@ -207,12 +221,15 @@ fn run() -> Result<(), String> {
             goal.revision
         );
     }
-    // The native window blocks this main thread. Some(text) comes only from an
-    // explicit Save click with a non-blank direction, and it is exactly what was
-    // typed; Cancel, Escape and the close all return None, and the run ends here
-    // before discovery: no request is sent and nothing is written.
-    match review_direction_for_file(&target, &goal.text) {
-        Some(text) => {
+    // The native window blocks this main thread. `Saved(text)` comes only from an
+    // explicit Save click with a non-blank direction and is exactly what was typed.
+    // `AskForEdit` carries no text at all - it is only the choice of that path, so
+    // the saved direction seeded in this window's editor is never handed on as an
+    // instruction; the instruction is typed fresh in the window opened below.
+    // Cancel, Escape and the close all return None, and the run ends here: no
+    // request is sent and nothing is written.
+    let typed_instruction = match review_direction_for_file(&target, &goal.text) {
+        Some(DirectionChoice::Saved(text)) => {
             // The save carries the revision just read, so a direction saved by
             // something else while this window was open is refused rather than
             // overwritten, and the run stops there with a window instead of
@@ -239,6 +256,37 @@ fn run() -> Result<(), String> {
             if let Err(err) = verify_workspace_pin(&project, &relative, &pinned, &current) {
                 return stopped_while_deciding(&target, true, true, &err.to_string());
             }
+            // The Save path continues through discovery and the draft window.
+            None
+        }
+        Some(DirectionChoice::AskForEdit) => {
+            // This path saves no direction and runs no discovery turn. Nothing from
+            // the direction window is carried into the request, so the instruction
+            // is typed fresh in a window that starts empty and says exactly what its
+            // send carries. The file is still rechecked against its pinned bytes so
+            // the proposal is built from the contents the reviewer saw.
+            if let Err(err) = verify_workspace_pin(&project, &relative, &pinned, &current) {
+                return stopped_while_deciding(&target, true, false, &err.to_string());
+            }
+            println!(
+                "Ask for an edit: no direction was saved and nothing has been sent. The next \n\
+                 window starts empty; it names the file, says only the instruction you type there \n\
+                 and the current contents of {} would be sent, and sends only when you click \n\
+                 Send there. Nothing is written until you approve that diff.",
+                args[2]
+            );
+            // Offline until the reviewer types and clicks Send: nothing reaches the
+            // model on this window's opening, and cancelling it sends nothing.
+            match review_instruction_for_file(&target) {
+                Some(instruction) => Some(instruction),
+                None => {
+                    println!(
+                        "Cancel or Escape in the instruction window: no instruction was sent, no \n\
+                         edit request was made, and nothing was written."
+                    );
+                    return Ok(());
+                }
+            }
         }
         None => {
             println!(
@@ -247,73 +295,108 @@ fn run() -> Result<(), String> {
             );
             return Ok(());
         }
-    }
-
-    // One read-only discovery turn from the saved direction: the prompt carries
-    // the direction, the root's entry names and the chosen file's text.
-    let proposal = discover(
-        &data_dir,
-        &project,
-        Intent::Build,
-        Some(&current),
-        |prompt| complete(&url, &model, &token, prompt),
-    )
-    .map_err(|err| err.to_string())?;
-    print_proposal(&proposal);
-
-    // Without a proposed task there is nothing to review or approve, so nothing
-    // further runs and nothing is written. Still no silent exit: the outcome is
-    // shown in a window, and the re-read proves the file kept its bytes.
-    let draft = match proposal.draft() {
-        Some(draft) => draft,
-        None => {
-            println!("No task proposed: no window opened, no edit requested, nothing written.");
-            return end_without_edit(
-                &project,
-                &relative,
-                args[2].as_str(),
-                &target,
-                &current,
-                "No change",
-                "The model proposed no task, so no edit was requested and nothing was sent for an edit.",
-            );
-        }
     };
 
-    // Say what the next click does before the window is opened, so the terminal and
-    // the window agree: this one file and the task text go to the model, and the
-    // reply comes back here as a proposal.
-    println!(
-        "Start task in the next window sends the task text you review there ({} characters) and the \
-         current contents of {} to the model as a proposal, and opens its diff here. Nothing is \
-         executed and nothing is written until you approve that diff.",
-        draft.task().chars().count(),
-        args[2]
-    );
+    // What already left this process before the edit loop starts, so a blocked round
+    // accounts for it honestly instead of assuming the round number: only the Save path
+    // ran a discovery turn that sent this file's contents, while the Ask for an edit
+    // path has sent nothing at all, and a block before proposing sends nothing more.
+    let earlier_send = typed_instruction.is_none().then(|| {
+        format!(
+            "The discovery turn already done sent this file's {} characters as its reviewed \
+             excerpt and asked for no edit.",
+            current.chars().count()
+        )
+    });
 
-    // The file-bound draft window names this file and what Start task does with it,
-    // and blocks this main thread: one Start task click is exactly one approval of
-    // the reviewed text, and that approved text is the one instruction the edit
-    // loop uses - never replaced by a fix note.
-    let approved = match review_draft_for_file(&target, draft) {
-        Some(approved) => approved,
-        None => {
-            println!("Cancelled in the draft window: no task approved, no edit requested, nothing written.");
-            return end_without_edit(
-                &project,
-                &relative,
-                args[2].as_str(),
-                &target,
-                &current,
-                "Declined",
-                "Cancel or Escape in the draft window approved no task: no edit was requested and nothing was sent for an edit.",
+    // What the edit loop's first request carries. On the Ask for an edit path it is
+    // the instruction the reviewer typed and explicitly sent in the fresh window,
+    // which stands in place of the discovery turn and the draft window; on the Save
+    // path the approved task text arrives through discovery and the file-bound draft
+    // review as before.
+    let mut request = match typed_instruction {
+        Some(instruction) => {
+            println!(
+                "Ask for an edit: sending your typed instruction ({} characters) and the \
+                 current contents of {} to the model as one proposal. Nothing is written \
+                 until you approve the diff.",
+                instruction.chars().count(),
+                args[2]
             );
+            instruction
+        }
+        None => {
+            // One read-only discovery turn from the saved direction: the prompt
+            // carries the direction, the root's entry names and the chosen file's
+            // text.
+            let proposal = discover(
+                &data_dir,
+                &project,
+                Intent::Build,
+                Some(&current),
+                |prompt| complete(&url, &model, &token, prompt),
+            )
+            .map_err(|err| err.to_string())?;
+            print_proposal(&proposal);
+
+            // Without a proposed task there is nothing to review or approve, so
+            // nothing further runs and nothing is written. Still no silent exit:
+            // the outcome is shown in a window, and the re-read proves the file
+            // kept its bytes.
+            let draft = match proposal.draft() {
+                Some(draft) => draft,
+                None => {
+                    println!(
+                        "No task proposed: no window opened, no edit requested, nothing written."
+                    );
+                    return end_without_edit(
+                        &project,
+                        &relative,
+                        args[2].as_str(),
+                        &target,
+                        &current,
+                        "No change",
+                        "The model proposed no task, so no edit was requested and nothing was sent for an edit.",
+                    );
+                }
+            };
+
+            // Say what the next click does before the window is opened, so the
+            // terminal and the window agree: this one file and the task text go
+            // to the model, and the reply comes back here as a proposal.
+            println!(
+                "Start task in the next window sends the task text you review there ({} characters) and the \
+                 current contents of {} to the model as a proposal, and opens its diff here. Nothing is \
+                 executed and nothing is written until you approve that diff.",
+                draft.task().chars().count(),
+                args[2]
+            );
+
+            // The file-bound draft window names this file and what Start task does
+            // with it, and blocks this main thread: one Start task click is exactly
+            // one approval of the reviewed text, and that approved text is the one
+            // instruction the edit loop uses - never replaced by a fix note.
+            let approved = match review_draft_for_file(&target, draft) {
+                Some(approved) => approved,
+                None => {
+                    println!("Cancelled in the draft window: no task approved, no edit requested, nothing written.");
+                    return end_without_edit(
+                        &project,
+                        &relative,
+                        args[2].as_str(),
+                        &target,
+                        &current,
+                        "Declined",
+                        "Cancel or Escape in the draft window approved no task: no edit was requested and nothing was sent for an edit.",
+                    );
+                }
+            };
+            approved.text().to_owned()
         }
     };
     // The instruction the next request carries. A Continue click replaces it with
     // the follow-up the reviewer approves in its own window, so no old approval
     // carries into a new request.
-    let mut request = approved.text().to_owned();
     // The approved text is model output the reviewer edited, so it is escaped here too.
     println!("Approved task: {}", display_safe(&request));
     // How many approved writes have landed and been verified in this run. Before
@@ -353,14 +436,13 @@ fn run() -> Result<(), String> {
         // the refusal says no edit request was sent rather than that nothing at all
         // left this process.
         verify_workspace_pin(&project, &relative, &pinned, &current).map_err(|err| {
-            // The discovery turn is only what sent anything on the first round:
-            // in a later round this file's reviewed excerpt was the previous save.
+            // What was sent before the block is the caller's own account, and only
+            // on the first round: a later round's excerpt is the previous save, so
+            // no extra claim is added there. On the Ask for an edit path the account
+            // is `None` and the window says nothing was sent, never that a discovery
+            // turn sent contents.
             let earlier = if round == 1 {
-                format!(
-                    " The discovery turn already done sent this file's {} characters as its \
-                     reviewed excerpt and asked for no edit.",
-                    current.chars().count()
-                )
+                sent_before_note(earlier_send.as_deref())
             } else {
                 String::new()
             };

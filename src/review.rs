@@ -523,6 +523,55 @@ pub fn direction_outcome(save_clicked: bool, typed: &str) -> Option<String> {
     }
 }
 
+/// The buttons the file-bound direction window offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectionButton {
+    /// Cancel: the Escape target; nothing is accepted.
+    Cancel,
+    /// Save: the typed direction becomes the project's direction.
+    Save,
+    /// Ask for an edit: no direction is saved and no discovery turn runs, and the
+    /// instruction is typed and sent in the box [`review_instruction_for_file`]
+    /// opens next.
+    AskForEdit,
+}
+
+/// What a real click on the file-bound direction window resolved to.
+///
+/// [`DirectionChoice::Saved`] carries exactly what was typed, spaces, tabs, blank
+/// lines and the trailing newline included. [`DirectionChoice::AskForEdit`] carries
+/// no text at all: it is only the choice of that path. The direction window seeds
+/// its editor with the saved direction, which is right for revising a direction and
+/// wrong for an instruction, so its own text is never handed on as a request - the
+/// instruction is typed fresh in the box [`review_instruction_for_file`] opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectionChoice {
+    /// Save with a non-blank direction, exactly as typed.
+    Saved(String),
+    /// Ask for an edit: no direction is saved, and the instruction is typed fresh.
+    AskForEdit,
+}
+
+/// The answer the file-bound direction window gives, split out so it can be
+/// checked without a window.
+///
+/// `Some(Saved)` only from a Save click with a non-blank direction, and
+/// `Some(AskForEdit)` from an Ask for an edit click, carrying nothing: that path
+/// takes no text from this window, because the instruction is typed and sent in
+/// its own box. `None` covers Cancel and a blank Save, so a blank Save is refused
+/// and the box stays open with the edits rather than being accepted as a direction.
+pub fn direction_choice(button: DirectionButton, typed: &str) -> Option<DirectionChoice> {
+    match button {
+        DirectionButton::Cancel => None,
+        DirectionButton::Save if typed.trim().is_empty() => None,
+        DirectionButton::Save => Some(DirectionChoice::Saved(typed.to_string())),
+        // The Ask for an edit click only chooses the path. The window it opens
+        // starts empty, so the text in this editor - the saved direction, or an
+        // unsaved edit of it - never reaches the model and needs no review here.
+        DirectionButton::AskForEdit => Some(DirectionChoice::AskForEdit),
+    }
+}
+
 /// Review this project's direction in a native macOS window, blocking the calling
 /// main thread.
 ///
@@ -610,6 +659,24 @@ pub fn stale_direction_texts(check: &StaleWhileDeciding<'_>) -> Option<(String, 
     Some(("Stopped before sending".to_string(), detail))
 }
 
+/// What a run stopped before sending may add about what already left this
+/// process, decided without a window.
+///
+/// A blocked round says no edit request was sent by this round, and then it may add
+/// what was sent before the block - but only what actually happened. `sent` is the
+/// caller's own account (`Some`) or the statement that nothing was sent at all
+/// (`None`): a run that ran no discovery turn must never be told a discovery turn
+/// sent this file's contents, which is false and alarming on the path where the
+/// reviewer's instruction is still unsent. The caller's account is carried
+/// verbatim, so this never rewording or contradicting it, and the empty case says
+/// nothing was sent without naming any request.
+pub fn sent_before_note(sent: Option<&str>) -> String {
+    match sent {
+        Some(what) => format!(" {what}"),
+        None => " Nothing has been sent to the model by this run.".to_string(),
+    }
+}
+
 /// The direction window itself, with `message` as the headline and `informative`
 /// as the body.
 ///
@@ -655,16 +722,54 @@ fn show_direction(message: &str, informative: &str, current: &str) -> Option<Str
             Some(direction) => return Some(direction),
             None => show_direction_feedback(
                 &mtm,
+                "No direction saved",
                 &format!("Nothing was saved.\n\n{DIRECTION_NOTE}\n\nYour edits were kept."),
             ),
         }
     }
 }
 
+/// What the fresh instruction box says about what its send carries.
+///
+/// One account of the send, by the button that makes it: the instruction the
+/// reviewer types in this box and this file's current contents, and nothing else -
+/// not the saved direction and not an unsaved edit of it. The reply is a proposal
+/// needing its own Approve, so this box cannot write anything, and a blank
+/// instruction is refused rather than sent as a request.
+const INSTRUCTION_BOX_NOTE: &str = "Send sends the instruction you type here and this \
+     file's current contents to the model as one proposal, and its reply comes back as a \
+     diff needing its own Approve. Nothing is written until you approve that diff. An \
+     empty instruction keeps this box open.";
+
+/// The words the fresh instruction box uses: a short headline naming the file being
+/// edited, and a body that answers what the send carries, what is *not* sent, how a
+/// blank instruction is treated and how to end without sending.
+///
+/// The body states that the box starts empty and that no project direction - saved
+/// or unsaved - is part of the send, because the direction window seeds its editor
+/// from the saved direction and a reviewer who chose Ask for an edit must not read
+/// that prefill as their instruction. The resolved path appears exactly once, in
+/// the body, so two identically named files stay apart, and the send is described
+/// once, by its own button.
+pub fn instruction_box_texts(target: &ChangeTarget<'_>) -> (String, String) {
+    (
+        format!("Ask for an edit of {}.", target.label),
+        format!(
+            "{INSTRUCTION_BOX_NOTE}\n\nThis box starts empty, so neither a saved nor an \
+             unsaved project direction is sent - only what you type here and this file's \
+             contents, as one request about {resolved}. Cancel or Escape accepts nothing and \
+             ends the run.",
+            resolved = target.resolved.display()
+        ),
+    )
+}
+
 /// The words the file-bound direction window uses: a short headline naming the
-/// file the direction is about, and a body that says what Save leads to - the
-/// direction, the root's entry names and this file's contents going to the model,
-/// and only a proposal coming back - before the decision is made.
+/// file the direction is about, and a body that says what each button leads to -
+/// Save keeps the typed direction and discovery then sends it, the root's entry
+/// names and this file's contents to the model, while Ask for an edit saves no
+/// direction and opens a fresh box where the instruction is typed and sent - before
+/// the decision is made.
 ///
 /// Same rules as [`draft_file_texts`]: the resolved path appears exactly once, in
 /// the body, so the headline stays short and a nested path still tells two
@@ -677,9 +782,11 @@ pub fn direction_file_texts(target: &ChangeTarget<'_>) -> (String, String) {
         format!(
             "Save keeps the text you typed as this project's direction, and discovery then \
              sends that direction, the project root's entry names and this file's contents \
-             ({resolved}) to the model. Its reply comes back as a proposal only: nothing is \
-             executed and nothing is written until you approve it separately. An empty \
-             direction keeps this box open. Cancel or Escape accepts nothing.",
+             ({resolved}) to the model. Ask for an edit saves no direction and opens a fresh \
+             box: there you type the instruction, see exactly what will be sent, and send it \
+             explicitly. Both replies come back as a proposal only: nothing is \
+             executed and nothing is written until you approve the proposal separately. An \
+             empty direction keeps this box open. Cancel or Escape accepts nothing.",
             resolved = target.resolved.display()
         ),
     )
@@ -688,31 +795,225 @@ pub fn direction_file_texts(target: &ChangeTarget<'_>) -> (String, String) {
 /// Review this project's direction in a native macOS window bound to one named
 /// file, blocking the calling main thread.
 ///
-/// Same window and answers as [`review_direction`] - Cancel first as the Escape
-/// target, Save second, the editor focused, and the typed text kept after a
-/// refused Save - with the wording from [`direction_file_texts`]: the headline
-/// names the file, and the body says what Save leads to before the click, so the
-/// reviewer sees which file is involved and what will go to the model before
-/// deciding. `Some(text)` still comes only from an explicit Save click with a
-/// non-blank direction, and is exactly what was typed.
-pub fn review_direction_for_file(target: &ChangeTarget<'_>, current: &str) -> Option<String> {
+/// Same window shape as [`review_direction`] - Cancel first as the default button
+/// and the Escape target, the editor focused, and the typed text kept after a
+/// refused click - with one more button, Ask for an edit third, and the wording
+/// from [`direction_file_texts`]: the headline names the file, and the body says
+/// what Save and Ask for an edit each lead to before the click, so the reviewer
+/// sees which file is involved and what will go to the model before deciding.
+/// [`DirectionChoice::Saved`] carries exactly what was typed; [`DirectionChoice::AskForEdit`]
+/// carries no text, because the instruction is typed fresh in the box
+/// [`review_instruction_for_file`] opens next rather than read off this window's
+/// seeded prefill. Cancel, Escape, the window close and running off the main thread
+/// all return `None`, and a blank Save keeps the box open with the edits. Nothing
+/// is sent from this window, and nothing here reads or writes a file: the choice is
+/// only returned to the caller.
+pub fn review_direction_for_file(
+    target: &ChangeTarget<'_>,
+    current: &str,
+) -> Option<DirectionChoice> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here.
+    prepare_application(&app);
     let (message, informative) = direction_file_texts(target);
-    show_direction(&message, &informative, current)
+    show_direction_for_file(&mtm, &message, &informative, current)
 }
 
-/// Report that no direction was saved, then let the user keep editing.
+/// The three-button direction window itself, with `message` as the headline and
+/// `informative` as the body.
 ///
-/// Same keep-editing alert as [`show_feedback`], headed for the direction box:
-/// nothing was refused as a task here, so the task wording does not apply.
-fn show_direction_feedback(mtm: &MainThreadMarker, message: &str) {
+/// Cancel first as the Escape target, Save second, Ask for an edit third. The
+/// decision is made by [`direction_choice`], the same window-free function the
+/// tests check: a blank Save keeps the box open with the edits, only Cancel ends
+/// the window without an answer, and the Ask for an edit click returns no text at
+/// all so nothing seeded here can be mistaken for an instruction.
+fn show_direction_for_file(
+    mtm: &MainThreadMarker,
+    message: &str,
+    informative: &str,
+    current: &str,
+) -> Option<DirectionChoice> {
+    // The typed text from an earlier refused attempt, so a blank click keeps the
+    // edits instead of dropping back to `current`.
+    let mut typed = current.to_string();
+
+    loop {
+        let (scroll_view, text_view) = editor(mtm, &typed);
+        let alert = NSAlert::new(*mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&NSString::from_str(message));
+        alert.setInformativeText(&NSString::from_str(informative));
+        alert.setAccessoryView(Some(&scroll_view));
+
+        // Cancel first, so it is the default button and the Escape target; Save
+        // and Ask for an edit each need an explicit click.
+        let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let _save: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Save"));
+        let _ask: Retained<NSButton> =
+            alert.addButtonWithTitle(&NSString::from_str("Ask for an edit"));
+
+        alert.layout();
+        focus_editor(&alert.window(), &text_view);
+
+        let response = alert.runModal();
+        let button = if response == NSAlertSecondButtonReturn {
+            DirectionButton::Save
+        } else if response == NSAlertThirdButtonReturn {
+            DirectionButton::AskForEdit
+        } else {
+            // Cancel, Escape and the window close: nothing is accepted.
+            return None;
+        };
+
+        // Read the text back before deciding, so a blank attempt still carries
+        // what was typed into the next iteration.
+        typed = task_text(&text_view);
+        match direction_choice(button, &typed) {
+            Some(choice) => return Some(choice),
+            // Only a blank Save reaches here: Ask for an edit carries no text, so
+            // there is nothing to refuse on that path and the fresh box explains
+            // its own blank attempts.
+            None => show_direction_feedback(
+                mtm,
+                "No direction saved",
+                &format!("Nothing was saved.\n\n{DIRECTION_NOTE}\n\nYour edits were kept."),
+            ),
+        }
+    }
+}
+
+/// Ask for a fresh instruction for one named project file, blocking the calling
+/// main thread, and return it when it is sent.
+///
+/// The window is the same shape as the follow-up box: Cancel first as the Escape
+/// target, an editable box, and the send second. Its editor starts empty whatever
+/// the saved direction says, so the instruction is typed fresh instead of being
+/// read off the direction window's seeded prefill, and the body from
+/// [`instruction_box_texts`] names exactly what the send carries - that instruction
+/// and this file's contents - and that no project direction is sent, before the
+/// click.
+///
+/// `Some(instruction)` comes only from an explicit Send click with a non-blank
+/// instruction, exactly as typed. Cancel, Escape, the window close and running off
+/// the main thread all return `None`: nothing is sent and the run ends with
+/// whatever it already saved intact. Nothing is sent from this window and nothing
+/// here reads or writes a file: the instruction is only returned to the caller.
+pub fn review_instruction_for_file(target: &ChangeTarget<'_>) -> Option<String> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here.
+    prepare_application(&app);
+    instruction_box(&mtm, target)
+}
+
+/// The fresh instruction box for `target`, blocking the calling main thread.
+///
+/// The same editable send box as the follow-up form - Cancel first as the Escape
+/// target, Send instruction second, the box starting empty on every iteration - so
+/// the saved direction is never seeded here, which is the whole point of this
+/// window: the instruction is the reviewer's own. A refused blank Send keeps what
+/// was typed rather than clearing it, so nothing is sent as a request by accident
+/// and nothing typed is dropped.
+fn instruction_box(mtm: &MainThreadMarker, target: &ChangeTarget<'_>) -> Option<String> {
+    let (message, informative) = instruction_box_texts(target);
+    send_box(
+        mtm,
+        &message,
+        &informative,
+        "Send instruction",
+        "No instruction sent",
+        INSTRUCTION_BOX_NOTE,
+    )
+}
+
+/// Report that nothing was accepted from a box, then let the user keep editing.
+///
+/// One keep-editing alert for every box that carries the reviewer's own text:
+/// `heading` names what was not accepted and `message` says so, then a single
+/// Keep editing button lets the edits stay. Nothing was approved or refused as a
+/// task in any of these boxes, so the task wording never applies here.
+fn show_keep_editing(mtm: &MainThreadMarker, heading: &str, message: &str) {
     let alert = NSAlert::new(*mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str("No direction saved"));
+    alert.setMessageText(&NSString::from_str(heading));
     alert.setInformativeText(&NSString::from_str(message));
     alert.addButtonWithTitle(&NSString::from_str("Keep editing"));
     alert.layout();
     raise(&alert.window());
     alert.runModal();
+}
+
+/// Report that nothing was accepted from the direction window, then let the user
+/// keep editing.
+///
+/// The same keep-editing alert as [`show_feedback`], headed for whichever button
+/// was clicked: nothing was refused as a task here, so the task wording does not
+/// apply.
+fn show_direction_feedback(mtm: &MainThreadMarker, heading: &str, message: &str) {
+    show_keep_editing(mtm, heading, message);
+}
+
+/// One editable send box, shared by every form where the send carries only the
+/// reviewer's own typed text: the fresh instruction box and the follow-up box.
+///
+/// One loop, so the two accounts cannot drift. Cancel is added first, so it is the
+/// default button and the Escape target, and `send_label` is added second and needs
+/// its own explicit click; the editor holds the keyboard focus. `Some(text)` comes
+/// only from that send click with a non-blank text, exactly as typed. Cancel, Escape
+/// and the window close all return `None`, so nothing is sent. A blank
+/// send is refused with a window headed `not_sent_heading` over `note`, and the
+/// typed edits are kept for the next attempt instead of being dropped.
+///
+/// Nothing here sends anything or reads or writes a file: the text is only returned.
+fn send_box(
+    mtm: &MainThreadMarker,
+    message: &str,
+    informative: &str,
+    send_label: &str,
+    not_sent_heading: &str,
+    note: &str,
+) -> Option<String> {
+    // Every form starting here opens empty: nothing pre-seeded - no saved direction,
+    // no earlier request - can be read as part of what the send carries.
+    let mut typed = String::new();
+
+    loop {
+        let (scroll_view, text_view) = editor(mtm, &typed);
+        let alert = NSAlert::new(*mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&NSString::from_str(message));
+        alert.setInformativeText(&NSString::from_str(informative));
+        alert.setAccessoryView(Some(&scroll_view));
+
+        // Cancel first, so it is the default button and the Escape target; the send
+        // needs its own explicit click.
+        let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let _send: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str(send_label));
+
+        alert.layout();
+        focus_editor(&alert.window(), &text_view);
+
+        if alert.runModal() != NSAlertSecondButtonReturn {
+            return None;
+        }
+
+        // Read the text back before deciding, so a blank attempt still carries
+        // what was typed into the next iteration.
+        typed = task_text(&text_view);
+        match fix_note_from_typed(&typed) {
+            Some(text) => return Some(text),
+            // Nothing was approved or refused as a task here, so the task wording
+            // does not apply: nothing was sent and the edits were kept.
+            None => show_keep_editing(
+                mtm,
+                not_sent_heading,
+                &format!("Nothing was sent.\n\n{note}\n\nYour edits were kept."),
+            ),
+        }
+    }
 }
 
 /// The outcome window's headline and body: the headline is the decision with the
@@ -1003,22 +1304,11 @@ pub fn review_verified_outcome(
     ))
 }
 
-/// Report that no follow-up was sent, then let the user keep editing.
-///
-/// Same keep-editing alert as [`show_note_feedback`], headed for the follow-up
-/// box: nothing was approved or refused here, so the task wording does not apply.
-fn show_follow_up_feedback(mtm: &MainThreadMarker, message: &str) {
-    let alert = NSAlert::new(*mtm);
-    alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str("No follow-up sent"));
-    alert.setInformativeText(&NSString::from_str(message));
-    alert.addButtonWithTitle(&NSString::from_str("Keep editing"));
-    alert.layout();
-    raise(&alert.window());
-    alert.runModal();
-}
-
 /// The follow-up box for `target`, blocking the calling main thread.
+///
+/// The same editable send box as the instruction box - [`send_box`] - with its own
+/// headline, send label and note, so the two accounts stay distinct while the
+/// window's shape and its consent checks stay one piece of code.
 ///
 /// Send next request with a non-blank follow-up returns [`FollowUp::Sent`] with
 /// the typed text unchanged; Cancel, Escape or the window close returns
@@ -1027,43 +1317,16 @@ fn show_follow_up_feedback(mtm: &MainThreadMarker, message: &str) {
 /// so no blank request goes out by accident.
 fn follow_up_box(mtm: &MainThreadMarker, target: &ChangeTarget<'_>) -> FollowUp {
     let (message, informative) = follow_up_texts(target);
-    // The typed text from an earlier refused attempt, so a blank attempt keeps
-    // the edits instead of dropping them.
-    let mut typed = String::new();
-
-    loop {
-        let (scroll_view, text_view) = editor(mtm, &typed);
-        let alert = NSAlert::new(*mtm);
-        alert.setAlertStyle(NSAlertStyle::Informational);
-        alert.setMessageText(&NSString::from_str(&message));
-        alert.setInformativeText(&NSString::from_str(&informative));
-        alert.setAccessoryView(Some(&scroll_view));
-
-        // Cancel first, so it is the default button and the Escape target; the
-        // send needs an explicit click.
-        let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-        let _send: Retained<NSButton> =
-            alert.addButtonWithTitle(&NSString::from_str("Send next request"));
-
-        alert.layout();
-        focus_editor(&alert.window(), &text_view);
-
-        if alert.runModal() != NSAlertSecondButtonReturn {
-            return FollowUp::Cancelled;
-        }
-
-        // Read the text back before deciding, so a blank attempt still carries
-        // what was typed into the next iteration.
-        typed = task_text(&text_view);
-        match fix_note_from_typed(&typed) {
-            Some(follow_up) => return FollowUp::Sent(follow_up),
-            // Nothing was approved here either, so "Task not approved" would be
-            // wrong: the follow-up was not sent and the edits were kept.
-            None => show_follow_up_feedback(
-                mtm,
-                &format!("Nothing was sent.\n\n{FOLLOW_UP_NOTE}\n\nYour edits were kept."),
-            ),
-        }
+    match send_box(
+        mtm,
+        &message,
+        &informative,
+        "Send next request",
+        "No follow-up sent",
+        FOLLOW_UP_NOTE,
+    ) {
+        Some(follow_up) => FollowUp::Sent(follow_up),
+        None => FollowUp::Cancelled,
     }
 }
 
@@ -1525,6 +1788,191 @@ mod tests {
     }
 
     #[test]
+    fn the_file_bound_direction_window_offers_save_ask_for_an_edit_and_cancel() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = direction_file_texts(&target);
+        // The headline still names the file and stays short enough to read.
+        assert_eq!(message, "Set this project's direction for notes.txt.");
+        assert!(message.chars().count() <= 60, "{message}");
+        // The resolved path is named once, in the body, so a nested path still
+        // tells two identically named files apart.
+        assert_eq!(
+            message.matches("/tmp/demo/project/notes.txt").count(),
+            0,
+            "{message}"
+        );
+        assert_eq!(
+            informative.matches("/tmp/demo/project/notes.txt").count(),
+            1,
+            "{informative}"
+        );
+        // Both buttons are named and what each leads to is stated before the click.
+        assert!(
+            informative.contains("Save keeps the text you typed as this project's direction"),
+            "{informative}"
+        );
+        assert!(
+            informative.contains("Ask for an edit saves no direction"),
+            "{informative}"
+        );
+        // The Ask path opens a fresh box where the instruction is typed and sent,
+        // so the body says so instead of claiming this window's text is the request.
+        assert!(informative.contains("opens a fresh box"), "{informative}");
+        assert!(informative.contains("send it explicitly"), "{informative}");
+        // One account of the send: only Save is described with "sends", so the
+        // two buttons cannot contradict each other.
+        assert_eq!(informative.matches("sends").count(), 1, "{informative}");
+        // Both replies are proposals only, and nothing is written until approved.
+        assert!(
+            informative.contains("Both replies come back as a proposal only"),
+            "{informative}"
+        );
+        assert!(
+            informative.contains("nothing is written until you approve"),
+            "{informative}"
+        );
+        // A blank attempt keeps the box open, and cancelling accepts nothing.
+        assert!(informative.contains("keeps this box open"), "{informative}");
+        assert!(
+            informative.contains("Cancel or Escape accepts nothing"),
+            "{informative}"
+        );
+        // No write is promised from the window itself.
+        assert!(!informative.contains("writes this change"), "{informative}");
+        // The fresh box says what is actually sent, and that no direction is.
+        let (box_message, box_informative) = instruction_box_texts(&target);
+        assert!(box_message.contains("notes.txt"), "{box_message}");
+        assert!(
+            box_informative.contains("neither a saved nor an unsaved project direction is sent"),
+            "{box_informative}"
+        );
+        assert!(
+            box_informative.contains("Nothing is written until you approve"),
+            "{box_informative}"
+        );
+
+        // The decision is checkable without a window: Cancel accepts nothing,
+        // and a blank Save is refused.
+        assert_eq!(direction_choice(DirectionButton::Cancel, "anything"), None);
+        assert_eq!(direction_choice(DirectionButton::Save, ""), None);
+        assert_eq!(direction_choice(DirectionButton::Save, "   \n\t "), None);
+
+        // A real direction comes back verbatim under its own button.
+        let typed = "  rewrite the loop with an early return\t\n\nkeep the tests passing\n";
+        assert_eq!(
+            direction_choice(DirectionButton::Save, typed),
+            Some(DirectionChoice::Saved(typed.to_string())),
+            "{typed:?}"
+        );
+
+        // The Ask for an edit click carries no text at all, whatever is in the
+        // editor, so the seeded direction cannot travel on as an instruction.
+        assert_eq!(
+            direction_choice(DirectionButton::AskForEdit, typed),
+            Some(DirectionChoice::AskForEdit)
+        );
+        assert_eq!(
+            direction_choice(DirectionButton::AskForEdit, ""),
+            Some(DirectionChoice::AskForEdit)
+        );
+        assert_ne!(
+            direction_choice(DirectionButton::Save, typed),
+            direction_choice(DirectionButton::AskForEdit, typed)
+        );
+    }
+
+    #[test]
+    fn the_ask_for_an_edit_box_carries_no_direction_text_and_names_its_send() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        // The direction window's seeded text is never the request: the Ask choice
+        // carries nothing, so a saved direction cannot reach the model from there.
+        let saved = "  port all of Pi-Max to Rust\n";
+        assert_eq!(
+            direction_choice(DirectionButton::AskForEdit, saved),
+            Some(DirectionChoice::AskForEdit)
+        );
+        assert!(!matches!(
+            direction_choice(DirectionButton::AskForEdit, saved),
+            Some(DirectionChoice::Saved(_))
+        ));
+
+        let (message, informative) = instruction_box_texts(&target);
+        // The file is named, and the headline stays short enough to read.
+        assert_eq!(message, "Ask for an edit of notes.txt.");
+        assert!(message.chars().count() <= 60, "{message}");
+        assert_eq!(
+            message.matches("/tmp/demo/project/notes.txt").count(),
+            0,
+            "{message}"
+        );
+        // Exactly what goes to the model, stated once, by the button that sends it.
+        assert!(
+            informative.contains(
+                "Send sends the instruction you type here and this file's current contents"
+            ),
+            "{informative}"
+        );
+        assert_eq!(informative.matches("sends").count(), 1, "{informative}");
+        assert_eq!(
+            informative.matches("/tmp/demo/project/notes.txt").count(),
+            1,
+            "{informative}"
+        );
+        // What is *not* sent: the box starts empty, so neither a saved nor an
+        // unsaved project direction is part of the request.
+        assert!(informative.contains("starts empty"), "{informative}");
+        assert!(
+            informative.contains("neither a saved nor an unsaved project direction is sent"),
+            "{informative}"
+        );
+        // The send is explicit and still needs its own approval: a proposal only.
+        assert!(
+            informative.contains("needing its own Approve"),
+            "{informative}"
+        );
+        assert!(
+            informative.contains("Nothing is written until you approve"),
+            "{informative}"
+        );
+        assert!(!informative.contains("writes this change"), "{informative}");
+        // A blank instruction is refused rather than sent as a request.
+        assert!(informative.contains("keeps this box open"), "{informative}");
+        assert_eq!(fix_note_from_typed(""), None);
+        assert_eq!(fix_note_from_typed("   \n\t "), None);
+        // Cancelling sends nothing and ends the run.
+        assert!(
+            informative.contains("Cancel or Escape accepts nothing"),
+            "{informative}"
+        );
+        // Brief enough to read under the editor, as the other boxes are.
+        assert!(
+            INSTRUCTION_BOX_NOTE.chars().count() <= 320,
+            "{INSTRUCTION_BOX_NOTE}"
+        );
+        // Longer than the follow-up box's cap because this one has to say what is
+        // *not* sent as well: still two short paragraphs, not a wall of text.
+        assert!(informative.chars().count() <= 500, "{informative}");
+        // The fresh instruction box is not the direction window: the two accounts
+        // stay distinct, so a direction prefill cannot be read as an instruction.
+        assert_ne!(
+            instruction_box_texts(&target),
+            direction_file_texts(&target)
+        );
+
+        // The fresh instruction is not the saved direction: only what the box is
+        // given is sent, verbatim.
+        let typed = "  make the fox blue\t\n\nsecond line\n";
+        assert_eq!(fix_note_from_typed(typed), Some(typed.to_string()));
+        assert_ne!(typed, saved, "{typed:?}");
+    }
+
+    #[test]
     fn a_changed_file_while_deciding_stops_before_sending() {
         let target = ChangeTarget {
             label: "notes.txt",
@@ -1626,6 +2074,33 @@ mod tests {
             direction_saved: true,
         };
         assert_eq!(stale_direction_texts(&steady), None);
+    }
+
+    #[test]
+    fn a_run_that_sent_nothing_is_not_credited_with_a_discovery_turn() {
+        // The Ask for an edit path ran no discovery turn, so nothing was sent: the
+        // account must not name a request that never went out.
+        let none = sent_before_note(None);
+        assert!(
+            none.contains("Nothing has been sent to the model by this run"),
+            "{none}"
+        );
+        assert!(!none.contains("discovery"), "{none}");
+        assert!(!none.contains("characters"), "{none}");
+        assert!(none.chars().count() <= 80, "{none}");
+
+        // The nearby case, the Save path: the caller's own account is carried as it
+        // stands, with one separating space and no second claim added.
+        let sent = sent_before_note(Some(
+            "The discovery turn already done sent this file's 42 characters as its reviewed excerpt.",
+        ));
+        assert_eq!(
+            sent,
+            " The discovery turn already done sent this file's 42 characters as its \
+             reviewed excerpt."
+        );
+        // One account of the send, not a second claim beside it.
+        assert_eq!(sent.matches("sent").count(), 1, "{sent}");
     }
 
     #[test]
