@@ -374,6 +374,16 @@ const MAX_PREVIEW_BYTES: usize = MAX_EXCERPT_LENGTH * 3 + 1;
 /// file that did open successfully is still refused after the fact. Callers
 /// facing hostile concurrent edits should not treat these checks as a guarantee.
 pub fn read_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result<String> {
+    Ok(resolve_workspace_file(workspace_root, relative)?.1)
+}
+
+/// Resolve `relative` inside the canonical workspace root and read it.
+///
+/// Returns the resolved path together with its text, so callers that validate
+/// and then act on the same file (see [`apply_workspace_change`]) can stage a
+/// replacement against the exact path the checks passed, instead of resolving
+/// the path a second time where the link could have been swapped in between.
+fn resolve_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result<(PathBuf, String)> {
     let root = fs::canonicalize(workspace_root)?;
     let target = root.join(relative);
     let resolved = fs::canonicalize(&target)?;
@@ -391,7 +401,15 @@ pub fn read_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result
             "workspace file is not a regular file",
         ));
     }
-    let file = File::open(&resolved)?;
+    let text = read_regular_utf8(&resolved)?;
+    Ok((resolved, text))
+}
+
+/// Open, verify and read a regular file with the preview reader's rules:
+/// the handle's metadata is rechecked after open, the size is bounded to
+/// `MAX_PREVIEW_BYTES`, and the bytes must be valid UTF-8.
+fn read_regular_utf8(path: &Path) -> io::Result<String> {
+    let file = File::open(path)?;
     // Recheck the handle in case the path changed between the check and open.
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -433,6 +451,112 @@ pub fn preview_workspace_change(
 ) -> io::Result<String> {
     let current = read_workspace_file(workspace_root, relative)?;
     Ok(unified_diff(&current, new_text))
+}
+
+/// Write an approved edit of one workspace file after a preview.
+///
+/// The same escaping-path, regular-file, UTF-8 and size rules as
+/// [`read_workspace_file`] apply, because the current content is read through
+/// that reader. The write happens only if the file's current content still
+/// equals `previewed_text`, the exact text the reviewer saw when the preview
+/// was rendered; if the file changed since the preview, nothing is written and
+/// a conflict error is returned instead. When the write proceeds, exactly
+/// `approved_text` is written and no other file is created or removed.
+///
+/// The write is an atomic replacement, not an in-place edit: a unique temp file
+/// in the file's own directory is staged with the approved text, synced, then
+/// renamed over the original. The original inode stays intact until the rename,
+/// so on a failed save (or even a partial staging failure) the original bytes
+/// remain exactly as they were, and hard links to the original inode - possibly
+/// outside the workspace - keep the old content instead of being clobbered. The
+/// replacement carries the original file's permissions, including executable
+/// bits, and a read-only original is refused with a permission error rather
+/// than silently replaced.
+///
+/// Size rule: `approved_text` must stay under the preview ceiling (currently
+/// 48,001 bytes). A file at or over that ceiling is refused by the reader, so
+/// writing one would strand a workspace file that nothing in this crate can
+/// read back; such text is rejected before anything is written.
+///
+/// Concurrency caveat: the previewed-text recheck and the rename are separate
+/// steps, so the protection is best-effort. A hostile concurrent edit landing
+/// between the final recheck and the rename is still replaced, and a symlink
+/// swapped after the escape check still points the rename outside the root -
+/// the checks and the rename are not atomic. The guard set used for
+/// project-direction saves deliberately does not apply here: workspace edits
+/// are per-file user actions, not serialized background saves, so no
+/// global save-in-progress limit exists for them.
+///
+/// Metadata scope: the replacement carries the original file's permissions.
+/// On platforms with a full `Permissions` implementation (Unix-like) that
+/// includes the mode bits, so executable bits survive; on platforms where
+/// `Permissions` only carries the read-only flag, nothing beyond that flag is
+/// preserved. A file already marked read-only is refused before anything is
+/// written, rather than silently replaced.
+pub fn apply_workspace_change(
+    workspace_root: &Path,
+    relative: &Path,
+    previewed_text: &str,
+    approved_text: &str,
+) -> io::Result<()> {
+    // Reject text that could not be read back through the preview reader, so a
+    // successful apply never leaves an unreadable workspace file behind.
+    if approved_text.len() >= MAX_PREVIEW_BYTES {
+        return Err(too_large_error());
+    }
+    // Reuse the preview reader's checks (escape, regular-file, UTF-8, size) and
+    // keep the resolved path it validated: the rename targets that exact path,
+    // not a second resolution where the link could have been swapped.
+    let (resolved, current) = resolve_workspace_file(workspace_root, relative)?;
+    if current != previewed_text {
+        return Err(changed_since_preview_error());
+    }
+    let meta = fs::metadata(&resolved)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "workspace file is not a regular file",
+        ));
+    }
+    // Keep read-only files protected: a rename would replace them anyway.
+    if meta.permissions().readonly() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "workspace file is read-only",
+        ));
+    }
+    let dir = resolved
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no parent"))?;
+    // Unique temp file in the same directory; sync_all before the rename so a
+    // failed save leaves the original bytes and every hard link untouched.
+    let mut temp_file = NamedTempFile::new_in(dir)?;
+    temp_file.write_all(approved_text.as_bytes())?;
+    temp_file.as_file().sync_all()?;
+    // Carry the original file's permissions onto the replacement so the rename
+    // cannot silently strip them. On platforms without a full `Permissions`
+    // representation, `set_permissions` reports an error rather than faking it.
+    fs::set_permissions(temp_file.path(), meta.permissions())?;
+    // Final revision recheck now that the payload is fully staged. Read the
+    // resolved path itself - the same path the rename will use - rather than
+    // re-resolving the relative path, so the comparison and the rename cannot
+    // disagree about which file they refer to.
+    if read_regular_utf8(&resolved)? != previewed_text {
+        return Err(changed_since_preview_error());
+    }
+    // Best-effort directory sync; failures must not fail the save.
+    temp_file.persist(&resolved).map_err(|err| err.error)?;
+    if let Ok(handle) = File::open(dir) {
+        let _ = handle.sync_all();
+    }
+    Ok(())
+}
+
+fn changed_since_preview_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "workspace file changed since the preview",
+    )
 }
 
 fn too_large_error() -> io::Error {
