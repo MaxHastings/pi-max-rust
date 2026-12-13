@@ -147,6 +147,13 @@ with the conversation.
 
 ## Testing a proposal before applying
 
+Failed or interrupted checks stay visible beside the approval controls.
+**Apply despite failed check** accepts the exact proposal with those
+failures outstanding. Each check clears its warning only after a successful
+rerun of the same suite. A library check cannot clear a failed project
+check. If a new check never starts, the previous result still applies.
+A revision starts a new review with no check results.
+
 ### Swift proposals
 
 Choose **Check Swift proposal** and **Read Swift inputs** to inspect

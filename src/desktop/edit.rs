@@ -93,6 +93,7 @@ pub(super) struct Review {
     retired: bool,
     diff_only: bool,
     checked: Option<super::check::CheckedInputs>,
+    failed_checks: std::collections::BTreeSet<&'static str>,
     id: u64,
     target: Edit,
     proposed: Candidate,
@@ -427,6 +428,7 @@ impl Edit {
             retired: false,
             diff_only: false,
             checked: None,
+            failed_checks: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             target: self,
             proposed,
@@ -441,8 +443,28 @@ impl Edit {
 impl Review {
     pub(super) fn record_check(&mut self, id: &str, inputs: super::check::CheckedInputs) {
         if !self.retired && self.id.to_string() == id {
+            // Only completion of the same check can supersede its failure.
+            // Command output and failures to start carry no such authority.
+            if inputs.success {
+                self.failed_checks.remove(inputs.label());
+            } else {
+                self.failed_checks.insert(inputs.label());
+            }
             self.checked = Some(inputs);
         }
+    }
+
+    pub(super) fn check_warning(&self) -> Option<String> {
+        (!self.failed_checks.is_empty()).then(|| {
+            format!(
+                "Failed or interrupted · {}",
+                self.failed_checks
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
     }
 
     pub(super) fn test_copy(
@@ -528,6 +550,9 @@ impl Review {
             "diff": self.diff,
             "proposed": self.proposed.text,
         });
+        if let Some(warning) = self.check_warning() {
+            fields["checkWarning"] = json!(warning);
+        }
         if let Some(text) = &self.explanation {
             fields["explanation"] = json!(text);
         }
@@ -554,6 +579,7 @@ impl Review {
             "explanation",
             "syntax",
             "diagnostic",
+            "checkWarning",
         ] {
             if input[key] != fields[key] {
                 return Err("The approval does not match the displayed proposal.".into());
@@ -621,6 +647,63 @@ impl Review {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn approval_must_include_outstanding_failures_for_this_proposal() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("item");
+        fs::write(&path, "before").unwrap();
+        let draft = || {
+            Edit::open(t.path(), "item", "improve", "", "")
+                .unwrap()
+                .review(r#"{"first":1,"last":1,"lines":["after"]}"#)
+                .unwrap()
+        };
+        let record = |review: &mut Review, library_only, success| {
+            review.record_check(
+                &review.id.to_string(),
+                super::super::check::CheckedInputs {
+                    digest: "a".repeat(64),
+                    swift: false,
+                    library_only,
+                    success,
+                },
+            );
+        };
+        let mut review = draft();
+        let stale = review.fields();
+        record(&mut review, false, false);
+        record(&mut review, true, true);
+        assert_eq!(
+            review.fields()["checkWarning"],
+            "Failed or interrupted · Project tests"
+        );
+        assert!(review.apply(&stale).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "before");
+        let mut review = draft();
+        record(&mut review, false, false);
+        record(&mut review, true, false);
+        assert_eq!(
+            review.fields()["checkWarning"],
+            "Failed or interrupted · Library only, Project tests"
+        );
+        record(&mut review, false, true);
+        assert_eq!(
+            review.fields()["checkWarning"],
+            "Failed or interrupted · Library only"
+        );
+        record(&mut review, true, true);
+        assert!(review.fields().get("checkWarning").is_none());
+        record(&mut review, true, false);
+        let corrected = review
+            .retire()
+            .review(r#"{"first":1,"last":1,"lines":["corrected"]}"#)
+            .unwrap();
+        assert!(corrected.check_warning().is_none());
+        let approval = corrected.fields();
+        corrected.apply(&approval).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "corrected");
+    }
+
     #[test]
     fn focused_edit_of_large_source_preserves_unshared_rows_and_rechecks_identity() {
         let t = tempfile::tempdir().unwrap();
@@ -1164,6 +1247,7 @@ mod tests {
             "explanation",
             "syntax",
             "diagnostic",
+            "checkWarning",
         ] {
             let r = review();
             let mut input = r.fields();

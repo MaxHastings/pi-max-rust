@@ -515,6 +515,16 @@ pub(super) struct CheckedInputs {
 }
 
 impl CheckedInputs {
+    pub fn label(&self) -> &'static str {
+        if self.swift {
+            "Swift type check"
+        } else if self.library_only {
+            "Library only"
+        } else {
+            "Project tests"
+        }
+    }
+
     pub fn matches(&self, root: &Path, file: &str) -> Result<bool, String> {
         if self.swift {
             return Ok(proposal::Proposal::swift_digest(root, file)? == self.digest);
@@ -584,6 +594,7 @@ impl Run {
         } else {
             String::new()
         };
+        let mut warning = None;
         let link = match (&self.reference, &self.candidate, exit) {
             (Some(reference), _, Some(_)) => reference.outcome(&self.root),
             (_, Some(copy), Some(code)) => {
@@ -597,6 +608,7 @@ impl Run {
                             swift: self.swift,
                         },
                     );
+                    warning = review.check_warning();
                 }
                 if self.swift {
                     format!("Swift type check on a copy with the proposal for {}. No linking, app launch or tests. Working files may differ.",copy.file)
@@ -608,7 +620,7 @@ impl Run {
         };
         Ok((
             exit.is_some(),
-            json!({"status":status,"link":link,"output":text,"summary":summary,"scratch":self.scratch,
+            json!({"status":status,"link":link,"checkWarning":warning.unwrap_or_default(),"output":text,"summary":summary,"scratch":self.scratch,
             "partial":partial.to_string(),
             "failed":exit.is_some_and(|code| !code.success()).to_string(),
             "done":exit.is_some().to_string()}),
@@ -713,7 +725,12 @@ mod tests {
                 swift: false,
             },
         );
-        let (_, applied) = review.apply(&approval).unwrap();
+        let acceptance = review.fields();
+        assert_eq!(
+            acceptance["checkWarning"],
+            "Failed or interrupted · Library only"
+        );
+        let (_, applied) = review.apply(&acceptance).unwrap();
         let open = || Plan::open(profile.path(), &root).unwrap();
         let mut plan = open();
         let start = plan.fields();

@@ -110,14 +110,10 @@ impl<'a> Plan<'a> {
         if let Some(c) = &self.comparison {
             result["comparison"] = json!(c.file);
             if let Some(inputs) = &c.inputs {
-                let suite = if inputs.swift {
+                let suite = inputs.label();
+                if inputs.swift {
                     result["swiftInputs"] = json!("yes");
-                    "Swift type check"
-                } else if inputs.library_only {
-                    "Library only"
-                } else {
-                    "Project tests"
-                };
+                }
                 let outcome = if inputs.swift && inputs.success {
                     "Compiler exited successfully"
                 } else if inputs.success {

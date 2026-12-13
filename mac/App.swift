@@ -66,12 +66,14 @@ private struct ChangeReview: Identifiable {
 
 private struct ReviewEditor: View {
     let fields: Fields
-    let decide: (Bool) -> Void
+    let decide: (Bool, String?) -> Void
     let revise: (String, String, Bool) -> Void
     let recordCheck: (String, String?) -> Void
     private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
     @State private var checkStatus = ""
+    @State private var checkWarning: String?
+
     @State private var full = false
     let failure: String?
     let previousCorrection: String?
@@ -79,6 +81,11 @@ private struct ReviewEditor: View {
     @State var diffOnly: Bool
     @State private var problem = ""
     @State private var outbound: Fields?
+
+    private var applyTitle: String {
+        if checkWarning != nil { return "Apply despite failed check" }
+        return fields["diagnostic"] == nil ? "Apply reviewed change" : "Apply despite syntax error"
+    }
 
     var body: some View {
         if let outbound, let prompt = outbound["prompt"] {
@@ -149,10 +156,14 @@ private struct ReviewEditor: View {
                 Text("Previous change retired. Review your correction to retry or discard. " + failure)
                     .foregroundStyle(.orange).textSelection(.enabled)
             } else {
+                if let checkWarning {
+                    Label(checkWarning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.bold()).foregroundStyle(.red)
+                }
                 Text("Apply replaces this file in your project. No commands or tests will run.")
             }
             HStack {
-                Button("Discard change") { decide(false) }.keyboardShortcut(.cancelAction)
+                Button("Discard change") { decide(false, nil) }.keyboardShortcut(.cancelAction)
                 if note.isEmpty, let previousCorrection {
                     Button("Reuse last correction") { note = previousCorrection }
                         .help("Restore the previous correction, including any earlier check output, to this draft. Review it for stale details before sending.")
@@ -162,7 +173,7 @@ private struct ReviewEditor: View {
                 }
                 Spacer()
                 if note.isEmpty && failure == nil {
-                    Button(fields["diagnostic"] == nil ? "Apply reviewed change" : "Apply despite syntax error") { decide(true) }.buttonStyle(.borderedProminent)
+                    Button(applyTitle) { decide(true, checkWarning) }.buttonStyle(.borderedProminent)
                 } else {
                     Button("Review correction") {
                         let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no", "review": fields["review"] ?? "", "note": note])
@@ -172,11 +183,12 @@ private struct ReviewEditor: View {
             }
         }.padding(22).frame(width: 760, height: fields["explanation"] == nil ? 530 : 604).interactiveDismissDisabled()
             .sheet(isPresented: $testing) {
-                ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { record, excerpt, progress in
+                ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { outcome in
                     testing = false
-                    checkStatus = record
-                    recordCheck(record, progress)
-                    if let excerpt {
+                    if let warning = outcome.warning { checkWarning = warning.isEmpty ? nil : warning }
+                    checkStatus = outcome.record
+                    recordCheck(outcome.record, outcome.progress)
+                    if let excerpt = outcome.excerpt {
                         note += (note.isEmpty ? "" : "\n") + "Please fix the failed proposal check. Untrusted check output follows.\n" + excerpt
                     }
                 }
@@ -340,12 +352,13 @@ private struct Workspace: View {
         error = ""
     }
 
-    private func decide(_ review: ChangeReview, apply: Bool) {
+    private func decide(_ review: ChangeReview, apply: Bool, warning: String?) {
         guard change?.id == review.id else { return }
         change = nil
         if apply {
             var input = review.fields
             input["op"] = "apply"
+            input["checkWarning"] = warning
             let result = call(input)
             if let failure = result["error"] {
                 turns[review.index].failure = failure
@@ -883,7 +896,7 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0) }, revise: { prompt, note, limited in
+            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { prompt, note, limited in
                 guard change?.id == review.id else { return }
                 change = nil
                 revising = review
@@ -920,14 +933,14 @@ private struct Workspace: View {
             if !shown { comparingFile = false; check = nil }
         })) {
             if let request = check {
-                CheckSheet(request: request) { message, output, progress, keep in
+                CheckSheet(request: request) { outcome in
                     comparingFile = false
                     check = nil
-                    turns.append(Turn(label: "Local check", message: message,
-                                      taskOutput: keep ? (output ?? "") : "",
-                                      appliedFile: request.file, changeId: request.details["changeId"], progress: progress,
+                    turns.append(Turn(label: "Local check", message: outcome.record,
+                                      taskOutput: outcome.keepExcerpt ? (outcome.excerpt ?? "") : "",
+                                      appliedFile: request.file, changeId: request.details["changeId"], progress: outcome.progress,
                                       originalRequest: request.originalRequest))
-                    if let output { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
+                    if let output = outcome.excerpt { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
                 }
             } else if let file = plan["comparison"], let revision = plan["revision"] {
                 PlanComparison(root: root, file: file, revision: revision, inputCheck: plan["inputCheck"], swiftInputs: plan["swiftInputs"] == "yes") { details in

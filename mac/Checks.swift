@@ -6,19 +6,27 @@ struct CheckRequest {
     let originalRequest: String?
 }
 
+struct CheckOutcome {
+    let record: String
+    let excerpt: String?
+    let progress: String?
+    let keepExcerpt: Bool
+    // No completion leaves prior warnings in place. A completed check
+    // returns the full set of remaining failures, possibly empty.
+    let warning: String?
+}
+
 struct ProposalCheck: View {
     let review: String
     let swiftFile: Bool
-    let finish: (String, String?, String?) -> Void
+    let finish: (CheckOutcome) -> Void
     @State private var details: Fields?
     @State private var error = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         if let details {
-            CheckSheet(request: CheckRequest(details: details, file: nil, originalRequest: nil)) { record, excerpt, progress, _ in
-                finish(record, excerpt, progress)
-            }
+            CheckSheet(request: CheckRequest(details: details, file: nil, originalRequest: nil), finish: finish)
         } else {
             VStack(alignment: .leading, spacing: 15) {
                 Text(swiftFile ? "Type-check the Swift proposal" : "Test this proposal before applying").font(.title2.bold())
@@ -40,7 +48,7 @@ struct ProposalCheck: View {
 
 struct CheckSheet: View {
     let request: CheckRequest
-    let finish: (String, String?, String?, Bool) -> Void
+    let finish: (CheckOutcome) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var running = false
     @State private var result: Fields = [:]
@@ -93,7 +101,8 @@ struct CheckSheet: View {
             progress = nil
         }
         let record = completed == nil ? status : (details["command"] ?? "") + "\n" + status
-        finish(record, output, progress, keepExcerpt && output != nil)
+        finish(CheckOutcome(record: record, excerpt: output, progress: progress,
+                            keepExcerpt: keepExcerpt && output != nil, warning: result["checkWarning"]))
     }
 
     private func start() {
