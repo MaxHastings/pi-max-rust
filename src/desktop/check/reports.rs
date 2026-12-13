@@ -1,4 +1,4 @@
-//! Observe complete libtest reports before the display buffer evicts them.
+//! Observe Cargo diagnostics and libtest reports before the display buffer evicts them.
 //! Project code shares this stream. Only process exit determines success.
 
 const MAX_LINE: usize = 4096;
@@ -8,11 +8,19 @@ pub(super) struct Reports {
     line: Vec<u8>,
     skipping: bool,
     counts: Counts,
+    diagnostic: Vec<u8>,
 }
 
 impl Reports {
     pub fn append(&mut self, bytes: &[u8]) {
         for piece in bytes.split_inclusive(|b| *b == b'\n') {
+            // Once an error starts, keep a contiguous, bounded window even
+            // across partial, non-UTF8 or oversized lines.
+            if !self.diagnostic.is_empty() && !self.counts.announced {
+                let room = super::MAX_OUTPUT - self.diagnostic.len();
+                self.diagnostic
+                    .extend_from_slice(&piece[..piece.len().min(room)]);
+            }
             if self.line.len() + piece.len() > MAX_LINE {
                 self.skipping = true;
                 self.counts.incomplete = true;
@@ -23,13 +31,33 @@ impl Reports {
             if piece.ends_with(b"\n") {
                 if !self.skipping {
                     match std::str::from_utf8(&self.line) {
-                        Ok(text) => self.counts.observe(text.trim()),
+                        Ok(text) => {
+                            self.counts.observe(text.trim());
+                            if !self.counts.announced
+                                && self.diagnostic.is_empty()
+                                && (text.starts_with("error[E")
+                                    || (text.starts_with("error: ")
+                                        && !text.starts_with("error: test failed")))
+                            {
+                                self.diagnostic.extend_from_slice(&self.line);
+                            }
+                        }
                         Err(_) => self.counts.incomplete = true,
                     }
                 }
                 self.skipping = false;
                 self.line.clear();
             }
+        }
+    }
+
+    // Keep the tail for test failures, even if test output looks like an
+    // error. Project-generated text never determines the actual exit status.
+    pub fn diagnostic(&self) -> &[u8] {
+        if self.counts.announced {
+            b""
+        } else {
+            &self.diagnostic
         }
     }
 

@@ -419,19 +419,23 @@ impl Output {
     }
 
     fn text(&mut self) -> String {
-        String::from_utf8_lossy(self.bytes.make_contiguous())
-            .chars()
-            .map(|c| {
-                if (c.is_control() && !matches!(c, '\n' | '\t'))
-                    || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-                {
-                    '�'
-                } else {
-                    c
-                }
-            })
-            .collect()
+        display_output(self.bytes.make_contiguous())
     }
+}
+
+fn display_output(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .map(|c| {
+            if (c.is_control() && !matches!(c, '\n' | '\t'))
+                || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            {
+                '�'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 // Keep the local log intact. Only the draft for disclosure substitutes
@@ -574,16 +578,23 @@ impl Run {
             _ => String::new(),
         };
         let failed = exit.is_some_and(|code| !code.success());
-        let excerpt = if failed {
-            excerpt_source(&text, &self.scratch, &self.root)
+        let (excerpt, diagnostic) = if failed {
+            (
+                excerpt_source(&text, &self.scratch, &self.root),
+                excerpt_source(
+                    &display_output(output.reports.diagnostic()),
+                    &self.scratch,
+                    &self.root,
+                ),
+            )
         } else {
-            String::new()
+            (String::new(), String::new())
         };
         Ok((
             exit.is_some(),
             json!({"status":status,"link":link,"checkWarning":warning.unwrap_or_default(),"output":text,"summary":summary,"scratch":self.scratch,
             "partial":partial.to_string(),
-            "failed":failed.to_string(),"excerptSource":excerpt,
+            "failed":failed.to_string(),"excerptSource":excerpt,"firstDiagnostic":diagnostic,
             "done":exit.is_some().to_string()}),
         ))
     }
@@ -891,6 +902,45 @@ mod tests {
         assert!(
             proposal::Proposal::swift(&root, "1", "../Secret.swift", "before", "after").is_err()
         );
+    }
+
+    #[test]
+    fn cargo_diagnostic_survives_eviction_without_losing_the_tail() {
+        let start = b"error[E0425]: missing item\n --> src/lib.rs:21\n";
+        for split in 0..=start.len() {
+            let mut out = Output::default();
+            out.append(b"Compiling crate\nwarning: example error: skipped\n");
+            out.append(&start[..split]);
+            out.append(&start[split..]);
+            out.append(&vec![b'x'; MAX_OUTPUT]);
+            out.append(b"\nerror: could not compile crate\n");
+            assert_eq!(out.reports.diagnostic().len(), MAX_OUTPUT);
+            assert!(out.reports.diagnostic().starts_with(start));
+            let tail = out.text();
+            assert!(!tail.contains("missing item"));
+            assert!(tail.ends_with("error: could not compile crate\n"));
+        }
+    }
+
+    #[test]
+    fn cargo_keeps_test_failures_and_treats_diagnostics_as_untrusted() {
+        let mut out = Output::default();
+        out.append(b"error: unexpected token\n --> /path/project/file.rs\n\x1b\xff\n");
+        let source = excerpt_source(
+            &display_output(out.reports.diagnostic()),
+            Path::new("/path/build"),
+            Path::new("/path/project"),
+        );
+        assert_eq!(
+            source,
+            "error: unexpected token\n --> <project>/file.rs\n\u{fffd}\u{fffd}\n"
+        );
+        out.append(b"running 1 test\nerror[E0123]: printed by a test\nassertion failed\nerror: test failed, to rerun pass --lib\n");
+        assert!(out.reports.diagnostic().is_empty());
+        assert!(out.text().contains("assertion failed"));
+        let mut failed = Output::default();
+        failed.append(b"assertion failed\nerror: test failed, to rerun pass --lib\n");
+        assert!(failed.reports.diagnostic().is_empty());
     }
 
     #[test]

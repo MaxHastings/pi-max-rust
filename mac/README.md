@@ -320,9 +320,17 @@ complete result, Native shows an unknown execution count or labels
 earlier totals as partial. A compiler failure before the first test
 count shows no test summary. Only complete reports can establish that
 a suite ran zero tests. Project code can print arbitrary
-text. Only the process exit determines Cargo status. After failure,
-Prepare correction starts with the last 16 lines. **Add earlier lines**
-prepends up to 16 more at a time, keeping your edits. Known project and build
+text. Only the process exit determines Cargo status.
+
+For a failed build before tests start, Native also keeps up to 32 KiB
+from the first recognized Cargo or Rust compiler error in memory.
+**Prepare correction** starts with its first 16 lines, even if that error
+has scrolled out of the displayed log. **Add later lines** extends the
+draft. Choose **Use log ending** instead to start from the tail.
+Recognition uses complete plain-text lines starting with `error[E` or
+`error: ` up to 4 KiB. Test failures, unrecognized output or missing
+diagnostics start with the last 16 lines. **Add earlier lines** prepends
+up to 16 more at a time, keeping your edits. Known project and build
 paths are shortened in the draft. Edit out any remaining private details
 before choosing Use excerpt. Review the entire request and target before
 sending. Closing without using an excerpt puts only the command and status

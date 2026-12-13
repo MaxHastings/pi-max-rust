@@ -55,8 +55,17 @@ struct CheckSheet: View {
     @State private var excerpt = ""
     @State private var remainingLines: [Substring] = []
 
+    @State private var forward = false
+
+    private func prepare(_ output: String, fromStart: Bool) {
+        forward = fromStart
+        remainingLines = output.split(separator: "\n", omittingEmptySubsequences: false)
+        if remainingLines.last == "" { remainingLines.removeLast() }
+        extendExcerpt()
+    }
+
     private func extendExcerpt() {
-        if swiftCheck {
+        if forward {
             let lines = remainingLines.prefix(16)
             excerpt += (excerpt.isEmpty ? "" : "\n") + lines.joined(separator: "\n")
             remainingLines.removeFirst(lines.count)
@@ -203,7 +212,7 @@ struct CheckSheet: View {
                     HStack {
                         Text("Known project and build paths are shortened in this draft. Check for other private data before sharing.")
                         if !remainingLines.isEmpty {
-                            Button(swiftCheck ? "Add later lines" : "Add earlier lines") { extendExcerpt() }
+                            Button(forward ? "Add later lines" : "Add earlier lines") { extendExcerpt() }
                                 .help("Include up to 16 more lines from the local output.")
                         }
                     }
@@ -218,10 +227,12 @@ struct CheckSheet: View {
                         Button("Close") { close() }
                         if result["failed"] == "true", let output = result["excerptSource"], !output.isEmpty {
                             if excerpt.isEmpty {
-                                Button("Prepare correction…") {
-                                    remainingLines = output.split(separator: "\n", omittingEmptySubsequences: false)
-                                    if remainingLines.last == "" { remainingLines.removeLast() }
-                                    extendExcerpt()
+                                if let diagnostic = result["firstDiagnostic"], !diagnostic.isEmpty {
+                                    Text("First error available").foregroundStyle(.secondary)
+                                    Button("Use log ending…") { prepare(output, fromStart: false) }
+                                    Button("Prepare correction…") { prepare(diagnostic, fromStart: true) }
+                                } else {
+                                    Button("Prepare correction…") { prepare(output, fromStart: swiftCheck) }
                                 }
                             } else {
                                 Button("Use excerpt") { close(output: excerpt) }
