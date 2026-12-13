@@ -57,6 +57,25 @@
 //! `apply_workspace_change` re-resolves the path and compares its current bytes
 //! with the pinned original, so an outside edit is refused and nothing is written.
 //!
+//! The verified outcome window offers a second button, Continue, and says which
+//! button was clicked. OK - and Escape or the window close - ends the run; an
+//! explicit Continue click sends nothing and writes nothing either, and only asks
+//! the run to go on in this same process. Continue is offline until the reviewer
+//! chooses again: the chosen file is read and pinned again, the terminal says
+//! exactly what the next request would carry, and a follow-up window then opens
+//! with an editable box, where nothing leaves this process until an explicit Send
+//! next request click. Cancel or Escape there sends nothing and ends the run, and
+//! the write this run already made still stands. Only an approved follow-up is
+//! sent, as a new instruction for this file, and the reply comes back under its own
+//! diff window and its own Approve, so a follow-up approval is a fresh task
+//! approval and the write still needs its own fresh click.
+//!
+//! That fresh task also has its own result: the follow-up's verified outcome window
+//! lists only the requests made for the follow-up, while the requested fixes the
+//! previous task collected stay in that task's own report. A correction typed under
+//! the earlier task - even one the new instruction contradicts - is therefore never
+//! listed again as if it applied to the new task's change.
+//!
 //! Outcomes are carried in the exit code and reported in one native window after
 //! the decision: a saved change reads back equal to the proposal and exits with
 //! success, and its window headlines the scope - only the file write is saved
@@ -74,7 +93,11 @@
 //! unchanged` and exits with success, proving the reviewed change was never
 //! applied. A run blocked before proposing says no edit request was
 //! sent, not that nothing at all was sent: the discovery turn already done sent this
-//! file's original contents as its reviewed excerpt. The two endings that never reach an
+//! file's original contents as its reviewed excerpt. Once a write has landed and been
+//! verified, no later ending may claim that nothing at all was written: each says it
+//! wrote nothing *this round* and names the earlier saves as standing, so an earlier
+//! save survives a cancel, a failed follow-up or a refused later write. The two
+//! endings that never reach an
 //! edit - a cancelled draft and a reply proposing no task - are reported the same way,
 //! as Declined and No change, rather than ending with one line on a terminal the
 //! reviewer may not be looking at. A failed re-read is never reported as either a save
@@ -94,7 +117,8 @@ use std::process::ExitCode;
 use pi_max::chat::complete;
 use pi_max::proposal::{discover, propose_file_edit, revise_file_edit, Intent};
 use pi_max::review::{
-    review_direction_for_file, review_verified_outcome, stale_direction_texts, StaleWhileDeciding,
+    review_direction_for_file, review_follow_up_for_file, review_verified_outcome,
+    stale_direction_texts, FollowUp, StaleWhileDeciding, VerifiedOutcome,
 };
 use pi_max::{
     apply_workspace_change, pin_workspace_file, read_project_goal, read_workspace_file,
@@ -147,9 +171,9 @@ fn run() -> Result<(), String> {
     // Read the file once through the workspace reader and pin it: these bytes are
     // the one original the whole run uses - as the discovery excerpt and as the
     // edit target - and no round writes before approval.
-    let current = read_workspace_file(&project, &relative)
+    let mut current = read_workspace_file(&project, &relative)
         .map_err(|err| format!("could not read workspace file {}: {err}", args[2]))?;
-    let pinned = pin_workspace_file(&project, &relative)
+    let mut pinned = pin_workspace_file(&project, &relative)
         .map_err(|err| format!("could not pin workspace file {}: {err}", args[2]))?;
     println!(
         "Current contents of {} ({} characters).",
@@ -284,9 +308,17 @@ fn run() -> Result<(), String> {
             );
         }
     };
-    let request = approved.text().to_owned();
+    // The instruction the next request carries. A Continue click replaces it with
+    // the follow-up the reviewer approves in its own window, so no old approval
+    // carries into a new request.
+    let mut request = approved.text().to_owned();
     // The approved text is model output the reviewer edited, so it is escaped here too.
     println!("Approved task: {}", display_safe(&request));
+    // How many approved writes have landed and been verified in this run. Before
+    // the first one it is zero, and "nothing was written by this run" is true;
+    // after it, that claim would be false however the run ends, so every later
+    // outcome scopes its write claim to this round with `write_account`.
+    let mut saved_writes = 0usize;
 
     // What a later round is correcting: the proposal that was on screen and the
     // note the reviewer typed for it. `None` until a Request fix is answered.
@@ -294,12 +326,23 @@ fn run() -> Result<(), String> {
     // Every requested fix note, in the order it was given and unchanged, so the
     // verified outcome can show the reviewer's own requests in full on the way to
     // this round without implying any of them was refused.
+    //
+    // These belong to the one task now in review. A follow-up is a new task, so the
+    // list is emptied at that boundary and the new task starts with no requests of
+    // its own: a task's result carries only its own requests.
     let mut declined_fix_notes: Vec<String> = Vec::new();
 
     // One window per round, under the same approved-task request and the same
     // pinned original bytes throughout.
     let mut round = 1;
     loop {
+        // Rebuilt from the pin this round is about, so a Continue that refreshed
+        // the pin is reported against the file it resolved to now.
+        let target = ChangeTarget {
+            label: args[2].as_str(),
+            resolved: pinned.resolved(),
+        };
+
         println!("\nRound {round}:");
 
         // Recheck the pin before anything is proposed or sent: if the file holds
@@ -308,13 +351,24 @@ fn run() -> Result<(), String> {
         // the refusal says no edit request was sent rather than that nothing at all
         // left this process.
         verify_workspace_pin(&project, &relative, &pinned, &current).map_err(|err| {
+            // The discovery turn is only what sent anything on the first round:
+            // in a later round this file's reviewed excerpt was the previous save.
+            let earlier = if round == 1 {
+                format!(
+                    " The discovery turn already done sent this file's {} characters as its \
+                     reviewed excerpt and asked for no edit.",
+                    current.chars().count()
+                )
+            } else {
+                String::new()
+            };
             blocked(
                 &target,
                 &format!(
                     "The run was blocked before proposing because {err}. No edit request was sent \
-                     and nothing was written: the discovery turn already done sent this file's \
-                     {} characters as its reviewed excerpt and asked for no edit.",
-                    current.chars().count()
+                     by this round. {}{earlier}",
+                    write_account(saved_writes),
+                    earlier = earlier
                 ),
             )
         })?;
@@ -339,7 +393,8 @@ fn run() -> Result<(), String> {
                     blocked(
                         &target,
                         &format!(
-                            "The correction request failed: {err}. Nothing was written by this run."
+                            "The correction request failed: {err}. {}",
+                            write_account(saved_writes)
                         ),
                     )
                 })?;
@@ -355,7 +410,8 @@ fn run() -> Result<(), String> {
                 blocked(
                     &target,
                     &format!(
-                        "The proposal request failed: {err}. Nothing was written by this run."
+                        "The proposal request failed: {err}. {}",
+                        write_account(saved_writes)
                     ),
                 )
             })?,
@@ -364,7 +420,8 @@ fn run() -> Result<(), String> {
             blocked(
                 &target,
                 &format!(
-                    "The run was blocked after the proposal arrived because {err}. Nothing was written by this run."
+                    "The run was blocked after the proposal arrived because {err}. {}",
+                    write_account(saved_writes)
                 ),
             )
         })?;
@@ -374,13 +431,19 @@ fn run() -> Result<(), String> {
         let diff = unified_diff(&current, &proposed);
         if diff.is_empty() {
             // Nothing to approve, so nothing is written: the file keeps its bytes.
-            println!("Proposed text equals the current contents: no diff, nothing was written.");
+            println!(
+                "Proposed text equals the current contents: no diff, nothing was written by this round."
+            );
             match report_unchanged(&project, &relative, args[2].as_str(), &current) {
                 Ok(()) => {
                     review_outcome(
                         &target,
                         "No change",
-                        "The proposed text equals the current contents, so there was nothing to approve and nothing was written.",
+                        &format!(
+                            "The proposed text equals the current contents, so there was nothing to \
+                             approve and nothing was written by this round. {}",
+                            write_account(saved_writes)
+                        ),
                     );
                     return Ok(());
                 }
@@ -407,8 +470,15 @@ fn run() -> Result<(), String> {
             Some(FixReview::Approved) => {
                 // Recheck at the approval moment: the same file, and the same
                 // bytes the reviewer just saw, or nothing is written.
-                verify_workspace_pin(&project, &relative, &pinned, &current)
-                    .map_err(|err| blocked(&target, &format!("Approve was not applied: {err}")))?;
+                verify_workspace_pin(&project, &relative, &pinned, &current).map_err(|err| {
+                    blocked(
+                        &target,
+                        &format!(
+                            "Approve was not applied: {err}. {}",
+                            write_account(saved_writes)
+                        ),
+                    )
+                })?;
                 match apply_workspace_change(&project, &relative, &current, &proposed) {
                     Ok(()) => {
                         println!(
@@ -421,6 +491,9 @@ fn run() -> Result<(), String> {
                         match report_after(&project, &relative, args[2].as_str(), &proposed) {
                             Readback::Verified => {
                                 println!("The change was applied.");
+                                // Counted here, at the moment the readback proves it, so every
+                                // later outcome in this run knows a write has landed.
+                                saved_writes += 1;
                                 // The window headlines the scope - only the file write is
                                 // verified, not the task - and shows the reviewer's own
                                 // wording verbatim and unclipped in a read-only scrollable
@@ -434,13 +507,150 @@ fn run() -> Result<(), String> {
                                 // scrolls in the view instead of taking over the window.
                                 // Nothing here is executed and no step is suggested as
                                 // safe, so the window never overstates the run.
-                                review_verified_outcome(
+                                match review_verified_outcome(
                                     &target,
                                     &diff,
                                     &request,
                                     round,
                                     &declined_fix_notes,
-                                );
+                                ) {
+                                    // The click itself sent nothing and wrote nothing:
+                                    // it only reads and pins the file again, says what
+                                    // the next request would carry, and then asks for a
+                                    // follow-up in its own window. Nothing reaches the
+                                    // model until that box is approved, and the reply
+                                    // still needs its own Approve to write anything.
+                                    Some(VerifiedOutcome::Continue) => {
+                                        println!(
+                                            "Continue: that click sent nothing and wrote nothing. \
+                                             Re-reading and re-pinning {} for the next round.",
+                                            args[2]
+                                        );
+                                        let reread = read_workspace_file(&project, &relative)
+                                            .map_err(|err| {
+                                                format!(
+                                                    "could not re-read workspace file {}: {err}",
+                                                    args[2]
+                                                )
+                                            })?;
+                                        let repinned = pin_workspace_file(&project, &relative)
+                                            .map_err(|err| {
+                                                format!(
+                                                    "could not pin workspace file {}: {err}",
+                                                    args[2]
+                                                )
+                                            })?;
+                                        // The write just landed, so the bytes on disk are
+                                        // what the next diff is shown against and what its
+                                        // Approve would replace, and the pin records that
+                                        // same file again.
+                                        current = reread;
+                                        pinned = repinned;
+                                        // The window the rest of this branch names is built
+                                        // from the pin this round resolved to, so it reports
+                                        // the file as it stands now.
+                                        let next_target = ChangeTarget {
+                                            label: args[2].as_str(),
+                                            resolved: pinned.resolved(),
+                                        };
+                                        // Nothing carries over from the round just
+                                        // approved: no correction is queued, and the next
+                                        // round needs its own Approve to write anything.
+                                        correction = None;
+
+                                        // What the next request would carry, stated before
+                                        // the window opens so the reviewer can see it and
+                                        // still choose. No request is made here.
+                                        println!(
+                                            "The next request would send, and nothing else: your \
+                                             follow-up, which you type in the next window, plus the \
+                                             current contents of {} ({} characters). Its reply \
+                                             comes back as a new proposal needing its own Approve, \
+                                             so that send writes nothing either.",
+                                            args[2],
+                                            current.chars().count()
+                                        );
+
+                                        // Offline until the reviewer chooses: Send next
+                                        // request is the only way to a request, and Cancel,
+                                        // Escape and the window close send nothing and end
+                                        // the run with this run's earlier save intact.
+                                        match review_follow_up_for_file(&next_target) {
+                                            Some(FollowUp::Sent(follow_up)) => {
+                                                // The follow-up is a new instruction, so it
+                                                // gets a fresh request and its own diff window.
+                                                println!(
+                                                    "Follow-up approved: sending it now with the \
+                                                     current contents of {} ({} characters). Nothing \
+                                                     is written by this send.",
+                                                    args[2],
+                                                    current.chars().count()
+                                                );
+                                                request = follow_up;
+                                                // A new task starts here, so it starts with an
+                                                // empty request list: the notes the previous task
+                                                // collected were already shown in that task's own
+                                                // result window and are dropped now, so this task's
+                                                // result lists only what this task asked for. The
+                                                // write this run saved is untouched.
+                                                declined_fix_notes.clear();
+                                                println!(
+                                                    "New task: its result will list only requests \
+                                                     made for it. The previous task's requested \
+                                                     fixes stay in that task's own report, and the \
+                                                     writes this run already saved stand."
+                                                );
+                                                round += 1;
+                                                continue;
+                                            }
+                                            Some(FollowUp::Cancelled) | None => {
+                                                println!(
+                                                    "Cancel or Escape in the follow-up box: no \
+                                                     follow-up was sent, so no request was made by \
+                                                     this round. {}",
+                                                    write_account(saved_writes)
+                                                );
+                                                match report_unchanged(
+                                                    &project,
+                                                    &relative,
+                                                    args[2].as_str(),
+                                                    &current,
+                                                ) {
+                                                    Ok(()) => {
+                                                        review_outcome(
+                                                            &next_target,
+                                                            "Ended",
+                                                            &format!(
+                                                                "Cancel or Escape in the follow-up \
+                                                                 box sent nothing and no request was \
+                                                                 made by this round. {} The file \
+                                                                 keeps the bytes this round \
+                                                                 re-read.",
+                                                                write_account(saved_writes)
+                                                            ),
+                                                        );
+                                                        return Ok(());
+                                                    }
+                                                    Err(err) => {
+                                                        review_outcome(
+                                                            &next_target,
+                                                            "Ended",
+                                                            &format!(
+                                                                "Cancel or Escape in the follow-up box \
+                                                                 sent nothing and no request was made \
+                                                                 by this round. {}. However, {err}",
+                                                                write_account(saved_writes)
+                                                            ),
+                                                        );
+                                                        return Err(err);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // OK, Escape and the window close end the run.
+                                    Some(VerifiedOutcome::Done) | None => {}
+                                }
                             }
                             Readback::Mismatched => {
                                 review_outcome(
@@ -478,24 +688,27 @@ fn run() -> Result<(), String> {
                         }
                     }
                     Err(err) => {
-                        // Conflict: the file changed after the round started, so
-                        // the write was refused and nothing was written by this run.
+                        // Conflict: the file changed after the round started, so this
+                        // write was refused - but an earlier approved save in the same run
+                        // still stands, so the claim is scoped to this round.
                         println!("Conflict: could not apply the change to {}: {err}", args[2]);
-                        println!("nothing was written by this run.");
+                        println!("{}", write_account(saved_writes));
                         let recheck =
                             report_unchanged(&project, &relative, args[2].as_str(), &current);
                         let (detail, failure) = match &recheck {
                             Ok(()) => (
                                 format!(
-                                    "The write to {} was refused: {err}. Nothing was written by this run.",
-                                    pinned.resolved().display()
+                                    "The write to {} was refused: {err}. {}",
+                                    pinned.resolved().display(),
+                                    write_account(saved_writes)
                                 ),
                                 format!("the approved change to {} was refused: {err}", args[2]),
                             ),
                             Err(again) => (
                                 format!(
-                                    "The write to {} was refused: {err}. Nothing was written by this run. However, {again}",
-                                    pinned.resolved().display()
+                                    "The write to {} was refused: {err}. {}. However, {again}",
+                                    pinned.resolved().display(),
+                                    write_account(saved_writes)
                                 ),
                                 format!(
                                     "the approved change to {} was refused: {err}; also, {again}",
@@ -530,13 +743,20 @@ fn run() -> Result<(), String> {
                 // Cancel, Escape or the window close ends the whole run: no
                 // approval, no fix, no write. The re-read proves the file still
                 // holds its own bytes, and both answers get a window.
-                println!("Cancel or Escape: nothing approved and nothing was written.");
+                println!(
+                    "Cancel or Escape: nothing approved, and nothing was written by this round. {}",
+                    write_account(saved_writes)
+                );
                 match report_unchanged(&project, &relative, args[2].as_str(), &current) {
                     Ok(()) => {
                         review_outcome(
                             &target,
                             "Declined",
-                            "Cancel or Escape accepted nothing: nothing was written, and the file still holds its reviewed bytes.",
+                            &format!(
+                                "Cancel or Escape accepted nothing, and nothing was written by this \
+                                 round. The file still holds its reviewed bytes. {}",
+                                write_account(saved_writes)
+                            ),
                         );
                         return Ok(());
                     }
@@ -583,6 +803,24 @@ fn stopped_while_deciding(
     println!("{detail}");
     review_outcome(target, &headline, &format!("{detail} {reason}"));
     Err(reason.to_string())
+}
+
+/// What a stopped round may honestly claim about writes.
+///
+/// Before the first approved write lands, `saved_writes` is zero and "nothing was
+/// written by this run" is true. Once one has landed it is not: that save stands
+/// whatever happens next, so a cancel, a failed follow-up or a refused later write
+/// is reported as writing nothing *this round*, with the earlier saves named as
+/// still in place rather than swept away by a blanket claim.
+fn write_account(saved_writes: usize) -> String {
+    match saved_writes {
+        0 => "Nothing was written by this run.".to_string(),
+        1 => "Nothing was written by this round; the write this run already saved stands."
+            .to_string(),
+        count => format!(
+            "Nothing was written by this round; the {count} writes this run already saved stand."
+        ),
+    }
 }
 
 fn print_proposal(proposal: &pi_max::proposal::Proposal) {

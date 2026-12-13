@@ -841,6 +841,88 @@ fn outcome_view_texts(
     )
 }
 
+/// What the verified outcome window's buttons said.
+///
+/// `Done` is the final acknowledgement that ends the run, and `Continue` is the
+/// reviewer asking to go on in this same process. The window itself does nothing
+/// either way: it sends no request and writes no file, and what the caller does
+/// next - re-read and re-pin, propose again, or end the run - is the caller's
+/// choice, made from its own approvals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifiedOutcome {
+    /// OK was clicked, or the window was answered without Continue: the run ends.
+    Done,
+    /// Continue was clicked: the caller may go on, sending and writing nothing.
+    Continue,
+}
+
+/// The answer the outcome window gives, split out so it can be checked without a
+/// window.
+///
+/// Only an explicit Continue click continues. Everything else - OK, Escape and the
+/// window close - ends the run, so a reviewer cannot be put back into the loop by
+/// accident.
+pub fn verified_outcome_choice(continue_clicked: bool) -> VerifiedOutcome {
+    if continue_clicked {
+        VerifiedOutcome::Continue
+    } else {
+        VerifiedOutcome::Done
+    }
+}
+
+/// What the outcome window says about the second button, so the reviewer knows
+/// what Continue does before clicking it.
+///
+/// One account of the click and what it does not do: it goes back to the caller's
+/// loop, which reads and pins the file again, and the click itself sends nothing
+/// and writes nothing. OK is named as the way to end the run, so the two buttons
+/// cannot be read as one.
+const CONTINUE_NOTE: &str =
+    "Continue goes back to the edit loop, which reads and pins the file again and then opens a \
+     follow-up box that sends nothing and writes nothing until you choose there. OK ends the \
+     run.";
+
+/// What the follow-up box sends and what still needs its own approval, stated
+/// once and in full: the follow-up the reviewer types and this file's current
+/// contents go to the model as one request. The reply is only a new proposal, so
+/// a follow-up can never write on its own, and an empty follow-up is refused
+/// rather than sent as a blank request.
+pub const FOLLOW_UP_NOTE: &str = "Send next request sends the follow-up you type and this \
+     file's current contents to the model; the reply comes back as a new proposal needing its \
+     own Approve, and nothing is written until you approve it. An empty follow-up keeps this \
+     box open.";
+
+/// How the follow-up box was answered, split out so the decision is checkable
+/// without a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FollowUp {
+    /// Send next request was clicked with a real follow-up, carried back verbatim.
+    Sent(String),
+    /// Cancel, Escape or the window close: no follow-up, so nothing is sent.
+    Cancelled,
+}
+
+/// The words the follow-up box uses: a short headline naming the file whose next
+/// change is being asked for, and a body that answers what Send next request
+/// carries, what still needs approval, how a blank follow-up is treated, and how
+/// to end the run without sending.
+///
+/// Ending is described as ending the run *and keeping what it already saved*, so
+/// cancelling a follow-up is never read as undoing an earlier approved write - the
+/// earlier save stands whatever the reviewer chooses here. The resolved path
+/// appears once, in the body, so a nested path still tells two identically named
+/// files apart, and the send is described once, by its button.
+pub fn follow_up_texts(target: &ChangeTarget<'_>) -> (String, String) {
+    (
+        format!("Ask for the next change to {}.", target.label),
+        format!(
+            "{FOLLOW_UP_NOTE}\n\nBoth go to the model as one request about {resolved}. Cancel \
+             or Escape ends the run and keeps whatever this run already saved.",
+            resolved = target.resolved.display()
+        ),
+    )
+}
+
 /// Show the verified outcome window with the approved task text, blocking the
 /// calling main thread.
 ///
@@ -857,32 +939,43 @@ fn outcome_view_texts(
 /// the labelled request list is the reviewer's own wording, never a check this
 /// app ran.
 ///
-/// Exactly one window is shown per call, with a single OK button that only
-/// dismisses it; off the main thread nothing is shown. With no requested fix the
-/// view holds the approved task alone - no diff, no headings and no mention of
-/// fixes - and the status points to only that, exactly as before.
+/// Exactly one window is shown per call, with OK first as the final acknowledgement
+/// and Continue second, and the answer says which of the two was clicked: OK,
+/// Escape and the window close are [`VerifiedOutcome::Done`], and only an explicit
+/// Continue click is [`VerifiedOutcome::Continue`]. Nothing is shown, and the run
+/// is reported as done, off the main thread.
+///
+/// This function sends nothing and writes nothing for either answer: the Continue
+/// click only returns a signal for the caller to act on, and what the caller does
+/// next - re-read and re-pin, ask for a follow-up in [`review_follow_up_for_file`],
+/// and send only once that box is approved - is decided outside this window.
+///
+/// `declined_fix_notes` is the request list of the one task this window reports, and
+/// nothing else: a caller that goes on to a later task in the same run passes that
+/// later task's requests only, so a correction typed under an earlier task is never
+/// listed here as if it applied to this task's change.
 pub fn review_verified_outcome(
     target: &ChangeTarget<'_>,
     approved_change: &str,
     approved_task: &str,
     round: usize,
     declined_fix_notes: &[String],
-) {
+) -> Option<VerifiedOutcome> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
-    let mtm = match MainThreadMarker::new() {
-        Some(mtm) => mtm,
-        None => return,
-    };
+    let mtm = MainThreadMarker::new()?;
     let app = NSApplication::sharedApplication(mtm);
     // Same foreground setup as every other window here, so the outcome is
     // visible even when the launching terminal is hidden.
     prepare_application(&app);
 
     let (message, detail) = verified_outcome_texts(target, round, declined_fix_notes);
+    // What the second button does is stated in the body, below the verification,
+    // so the status text still carries only the app's own check.
+    let informative = format!("{detail}\n\n{CONTINUE_NOTE}");
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Informational);
     alert.setMessageText(&NSString::from_str(&message));
-    alert.setInformativeText(&NSString::from_str(&detail));
+    alert.setInformativeText(&NSString::from_str(&informative));
     // Below the status, in the same read-only scrollable view used for diffs: the
     // approved task alone when nothing was asked to change, or the final change,
     // the task and the requested fixes each under its own line once a request was
@@ -894,12 +987,110 @@ pub fn review_verified_outcome(
     );
     alert.setAccessoryView(Some(&scroll_view));
 
-    // One final acknowledgement: the decision behind this window is already made.
+    // OK stays first, so it is the default button and the Escape target and the
+    // decision behind this window is only acknowledged; Continue is added second
+    // and needs an explicit click.
     let _ok: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("OK"));
+    let _continue: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Continue"));
 
     alert.layout();
     raise(&alert.window());
+
+    // Only the explicit Continue click continues; OK, Return, Escape and the
+    // window close all end the run.
+    Some(verified_outcome_choice(
+        alert.runModal() == NSAlertSecondButtonReturn,
+    ))
+}
+
+/// Report that no follow-up was sent, then let the user keep editing.
+///
+/// Same keep-editing alert as [`show_note_feedback`], headed for the follow-up
+/// box: nothing was approved or refused here, so the task wording does not apply.
+fn show_follow_up_feedback(mtm: &MainThreadMarker, message: &str) {
+    let alert = NSAlert::new(*mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str("No follow-up sent"));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.addButtonWithTitle(&NSString::from_str("Keep editing"));
+    alert.layout();
+    raise(&alert.window());
     alert.runModal();
+}
+
+/// The follow-up box for `target`, blocking the calling main thread.
+///
+/// Send next request with a non-blank follow-up returns [`FollowUp::Sent`] with
+/// the typed text unchanged; Cancel, Escape or the window close returns
+/// [`FollowUp::Cancelled`], so nothing is sent and the run ends with the earlier
+/// saves intact. An empty or blank follow-up keeps this box open with the edits,
+/// so no blank request goes out by accident.
+fn follow_up_box(mtm: &MainThreadMarker, target: &ChangeTarget<'_>) -> FollowUp {
+    let (message, informative) = follow_up_texts(target);
+    // The typed text from an earlier refused attempt, so a blank attempt keeps
+    // the edits instead of dropping them.
+    let mut typed = String::new();
+
+    loop {
+        let (scroll_view, text_view) = editor(mtm, &typed);
+        let alert = NSAlert::new(*mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&NSString::from_str(&message));
+        alert.setInformativeText(&NSString::from_str(&informative));
+        alert.setAccessoryView(Some(&scroll_view));
+
+        // Cancel first, so it is the default button and the Escape target; the
+        // send needs an explicit click.
+        let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let _send: Retained<NSButton> =
+            alert.addButtonWithTitle(&NSString::from_str("Send next request"));
+
+        alert.layout();
+        focus_editor(&alert.window(), &text_view);
+
+        if alert.runModal() != NSAlertSecondButtonReturn {
+            return FollowUp::Cancelled;
+        }
+
+        // Read the text back before deciding, so a blank attempt still carries
+        // what was typed into the next iteration.
+        typed = task_text(&text_view);
+        match fix_note_from_typed(&typed) {
+            Some(follow_up) => return FollowUp::Sent(follow_up),
+            // Nothing was approved here either, so "Task not approved" would be
+            // wrong: the follow-up was not sent and the edits were kept.
+            None => show_follow_up_feedback(
+                mtm,
+                &format!("Nothing was sent.\n\n{FOLLOW_UP_NOTE}\n\nYour edits were kept."),
+            ),
+        }
+    }
+}
+
+/// Ask for the next change to one named project file, blocking the calling main
+/// thread, and return the reviewer's choice.
+///
+/// The window is the same shape as the fix box: Cancel first as the Escape
+/// target, an editable box for the follow-up, and the send second. The body
+/// says what Send next request carries - the typed follow-up and this file's
+/// current contents - that the reply comes back as a new proposal needing its own
+/// Approve, and that nothing is written until that proposal is approved, so the
+/// reviewer sees what would be sent before choosing.
+///
+/// [`FollowUp::Sent`] comes only from an explicit send click with a non-blank
+/// follow-up and is exactly what was typed. Cancel, Escape, the window close and
+/// running off the main thread all return `None`, and cancelling the box is
+/// [`FollowUp::Cancelled`]: the run ends with whatever it already saved intact.
+///
+/// Nothing is sent from this window: no request is made, no file is read or
+/// written, and the returned follow-up is only a signal for the caller to send.
+pub fn review_follow_up_for_file(target: &ChangeTarget<'_>) -> Option<FollowUp> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here.
+    prepare_application(&app);
+    Some(follow_up_box(&mtm, target))
 }
 
 /// Show one native outcome window after a decision, blocking the calling main
@@ -1799,6 +1990,138 @@ mod tests {
         assert!(!detail.contains("keep the owl"), "{detail}");
         assert!(!message.contains("keep the owl"), "{message}");
         assert!(detail.contains("No test or command was run"), "{detail}");
+    }
+
+    #[test]
+    fn only_an_explicit_continue_click_continues_and_the_run_ends_otherwise() {
+        // The second button is the only way back into the loop: OK, Escape and
+        // the window close are all Done, and nothing is sent or written by either.
+        assert_eq!(verified_outcome_choice(true), VerifiedOutcome::Continue);
+        assert_eq!(verified_outcome_choice(false), VerifiedOutcome::Done);
+        // The two answers are distinct, so a caller cannot mistake one for the other.
+        assert_ne!(verified_outcome_choice(true), VerifiedOutcome::Done);
+
+        // The status text never mentions the buttons, so continuing cannot read as
+        // something the window sent or wrote.
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (_, detail) = verified_outcome_texts(&target, 1, &[]);
+        assert!(!detail.contains("Continue"), "{detail}");
+        assert!(detail.contains("No test or command was run"), "{detail}");
+
+        // The note under the status says what Continue does, that the click itself
+        // sends and writes nothing, and that OK ends the run - one account each.
+        assert!(
+            CONTINUE_NOTE.contains("reads and pins the file again"),
+            "{CONTINUE_NOTE}"
+        );
+        assert!(CONTINUE_NOTE.contains("sends nothing"), "{CONTINUE_NOTE}");
+        assert!(CONTINUE_NOTE.contains("writes nothing"), "{CONTINUE_NOTE}");
+        assert!(CONTINUE_NOTE.contains("OK ends the run"), "{CONTINUE_NOTE}");
+        assert!(CONTINUE_NOTE.chars().count() <= 220, "{CONTINUE_NOTE}");
+        // No write is promised from this window either way.
+        assert!(
+            !CONTINUE_NOTE.contains("writes this change"),
+            "{CONTINUE_NOTE}"
+        );
+    }
+
+    #[test]
+    fn the_follow_up_box_shows_what_would_be_sent_and_needs_a_fresh_approval() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = follow_up_texts(&target);
+        // Which file the next change is about, and short enough to read.
+        assert_eq!(message, "Ask for the next change to notes.txt.");
+        assert!(message.chars().count() <= 60, "{message}");
+        assert_eq!(
+            message.matches("/tmp/demo/project/notes.txt").count(),
+            0,
+            "{message}"
+        );
+        // What the send carries, in one account: the typed follow-up and this
+        // file's current contents.
+        assert!(
+            informative.contains("sends the follow-up you type and this file's current contents"),
+            "{informative}"
+        );
+        assert_eq!(informative.matches("sends").count(), 1, "{informative}");
+        // Where it goes: named once, so two identically named files stay apart.
+        assert_eq!(
+            informative.matches("/tmp/demo/project/notes.txt").count(),
+            1,
+            "{informative}"
+        );
+        // A follow-up cannot write on its own: the reply is a new proposal and
+        // only its Approve writes.
+        assert!(informative.contains("new proposal"), "{informative}");
+        assert!(informative.contains("own Approve"), "{informative}");
+        assert!(
+            informative.contains("nothing is written until you approve"),
+            "{informative}"
+        );
+        // A blank follow-up is refused and keeps the edits.
+        assert!(informative.contains("keeps this box open"), "{informative}");
+        // Cancelling ends the run without sending, and does not undo a save:
+        // the earlier writes stand whatever the reviewer chooses here.
+        assert!(
+            informative.contains("Cancel or Escape ends the run"),
+            "{informative}"
+        );
+        assert!(
+            informative.contains("keeps whatever this run already saved"),
+            "{informative}"
+        );
+        // No write is promised from the box itself.
+        assert!(!informative.contains("writes this change"), "{informative}");
+        // Brief enough to read under the editor without pushing buttons off screen.
+        assert!(FOLLOW_UP_NOTE.chars().count() <= 300, "{FOLLOW_UP_NOTE}");
+        assert!(informative.chars().count() <= 420, "{informative}");
+
+        // The decision is checkable without a window: only a real follow-up is
+        // sent, and it comes back exactly as typed.
+        let typed = "  now make the fox blue\t\n\nsecond line\n";
+        assert_eq!(fix_note_from_typed(typed), Some(typed.to_string()));
+        assert_eq!(fix_note_from_typed("   \n\t "), None);
+    }
+
+    #[test]
+    fn continuing_only_signals_and_the_follow_up_choices_stay_distinct() {
+        // What this test proves, and no more: the outcome window's account of
+        // Continue names the follow-up box and promises no send or write of its
+        // own, and the follow-up box's two answers are distinct values. Actual
+        // sending happens outside these checks, so nothing here is claimed to
+        // have observed a request being sent or withheld. Nothing in this test
+        // touches the disk: the demo path below is only text in the wording.
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        assert!(
+            CONTINUE_NOTE.contains("opens a follow-up box"),
+            "{CONTINUE_NOTE}"
+        );
+        assert!(CONTINUE_NOTE.contains("sends nothing"), "{CONTINUE_NOTE}");
+        assert!(CONTINUE_NOTE.contains("writes nothing"), "{CONTINUE_NOTE}");
+        assert!(CONTINUE_NOTE.chars().count() <= 220, "{CONTINUE_NOTE}");
+
+        // The two answers stay distinct: cancelling the box is a different value
+        // from an approved send, and the run keeps what it already saved.
+        assert_ne!(FollowUp::Cancelled, FollowUp::Sent("more".to_string()));
+        let (message, informative) = follow_up_texts(&target);
+        assert!(message.contains("notes.txt"), "{message}");
+        assert!(
+            informative.contains("keeps whatever this run already saved"),
+            "{informative}"
+        );
+        // The one no-send guarantee that is checkable without a window: a blank
+        // follow-up never reaches the send branch, so no blank request can go out.
+        assert_eq!(fix_note_from_typed(""), None);
+        assert_eq!(fix_note_from_typed("   \n\t "), None);
     }
 
     #[test]
