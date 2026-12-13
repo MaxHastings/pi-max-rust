@@ -416,17 +416,22 @@ private struct Workspace: View {
         let details = call(["op": "check_preview", "root": root, "suite": "library"])
         if let problem = details["error"] { error = problem; return }
         error = ""
-        check = CheckRequest(details: details, file: turn?.appliedFile, appliedProgress: turn?.progress)
+        check = CheckRequest(details: details, file: turn?.appliedFile, appliedProgress: turn?.progress, originalRequest: turn?.originalRequest)
     }
 
-    private func correct(_ file: String, output: String) {
+    private func correct(_ file: String, output: String, originalRequest: String?) {
         clearEdit()
         target = file
         focus = ""
         includePlan = false
         editingFile = true
         checkOutput = output
-        answer = "Fix the reported failure while preserving unrelated work."
+        let fix = "Fix the reported failure while preserving unrelated work."
+        if let goal = originalRequest, !goal.isEmpty {
+            answer = goal.hasPrefix(fix) ? goal : fix + "\n\n" + goal
+        } else {
+            answer = fix
+        }
     }
 
     private func explain(_ turn: Turn) {
@@ -589,7 +594,7 @@ private struct Workspace: View {
                                     HStack {
                                         Button("Test project…") { reviewTests(turn) }
                                             .disabled(busy || editingFile || !answer.isEmpty)
-                                        Button("Request fix…") { evidence = EvidenceSelection(fixFile: file) }
+                                        Button("Request fix…") { evidence = EvidenceSelection(fixFile: file, originalRequest: turn.originalRequest) }
                                             .disabled(busy || editingFile || !answer.isEmpty)
                                             .help("Use output from a check you ran separately.")
                                     }
@@ -837,13 +842,13 @@ private struct Workspace: View {
             CheckSheet(request: request) { message, output, progress in
                 check = nil
                 turns.append(Turn(label: "Local check", message: message, progress: progress))
-                if let output { correct(request.file ?? "", output: output) }
+                if let output { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
             }
         }
         .sheet(item: $evidence) { selection in
             EvidenceEditor(root: root, selection: selection) { text, files in
                 if let file = selection.fixFile {
-                    correct(file, output: text)
+                    correct(file, output: text, originalRequest: selection.originalRequest)
                     return
                 }
                 answer += (answer.isEmpty ? "" : "\n\n") + text

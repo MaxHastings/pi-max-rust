@@ -106,6 +106,12 @@ before choosing Use excerpt. Review the entire request and target before
 sending. Closing without using an excerpt puts only the command and status
 in the session timeline. Run again explicitly to check a correction.
 
+When you start from an applied change with Test project or Request fix,
+the editable correction includes that change’s original request. Check
+it before sharing, especially if the goal has changed. Previous model
+suggestions, correction notes and investigation excerpts stay out.
+Starting from Cargo tests alone has no associated request.
+
 If the target is unclear, choose Investigate failure in the edit draft.
 Review the task and trim the check output to at most 2,400 bytes. Choose
 folders and extensions, then Read locally. No path in a log grants access.

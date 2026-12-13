@@ -29,6 +29,7 @@ private enum Source: String, CaseIterable {
 struct EvidenceSelection: Identifiable {
     let id = UUID()
     var fixFile: String?
+    var originalRequest: String?
     var suffix = ""
     var query = ""
 }

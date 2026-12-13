@@ -5,6 +5,7 @@ struct CheckRequest: Identifiable {
     let details: Fields
     let file: String?
     let appliedProgress: String?
+    let originalRequest: String?
 }
 
 struct CheckSheet: View {
