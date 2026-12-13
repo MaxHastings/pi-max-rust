@@ -30,17 +30,16 @@ pub(super) fn check(file: &str, original: &str, proposed: &str) -> Result<Value,
         std::thread::Builder::new()
             .stack_size(128 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let before = if diagnostic(language, original).is_none() {
-                    "Original parsed."
-                } else {
-                    "Original failed to parse."
+                let before = match diagnostic(language, original) {
+                    Some(reason) => format!("Original failed to parse. {reason}"),
+                    None => "Original parsed.".to_owned(),
                 };
                 match diagnostic(language, proposed) {
                     Some(reason) => {
                         let message = format!("{language} proposal failed to parse. {reason}");
-                        json!({"status":format!("{before} {message}"),"diagnostic":message})
+                        json!({"status":format!("{before}\n{message}"),"diagnostic":message})
                     }
-                    None => json!({"status":format!("{before} {language} proposal parsed.")}),
+                    None => json!({"status":format!("{before}\n{language} proposal parsed.")}),
                 }
             })
             .map_err(|_| "Could not start the syntax check.")?
@@ -52,6 +51,30 @@ pub(super) fn check(file: &str, original: &str, proposed: &str) -> Result<Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distinguishes_existing_errors_from_proposed_errors() {
+        let repaired = check("a.rs", "fn f() {\n let = 1;\n}", "fn f() {}").unwrap();
+        let status = repaired["status"].as_str().unwrap();
+        assert!(status.contains("Original failed to parse. line 2, column"));
+        assert!(status.ends_with("Rust proposal parsed."));
+        assert!(repaired.get("diagnostic").is_none());
+
+        let valid = check("a.json", "[]", "[,]").unwrap();
+        assert!(valid["status"]
+            .as_str()
+            .unwrap()
+            .starts_with("Original parsed."));
+        let both = check("a.json", "[\n,]", "[,]").unwrap();
+        let status = both["status"].as_str().unwrap();
+        assert!(status.contains("line 2 column"));
+        assert!(status.ends_with(both["diagnostic"].as_str().unwrap()));
+        assert!(both["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains("line 1 column"));
+        assert!(!both["diagnostic"].as_str().unwrap().contains("line 2"));
+    }
+
     #[test]
     fn compares_snapshots_without_resolving_names_or_expanding_macros() {
         let report = check("a.rs", "fn f() {}", "fn f() {\n let = 1;\n}").unwrap();
