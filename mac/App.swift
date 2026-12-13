@@ -118,6 +118,16 @@ private struct ReviewEditor: View {
         }
     }
 
+    private func reviewText(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: title).font(.callout.bold())
+            ScrollView {
+                Text(verbatim: text).frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -126,12 +136,13 @@ private struct ReviewEditor: View {
                 Text(verbatim: fields["lines"] ?? "").foregroundStyle(.secondary)
             }
             Text(verbatim: fields["path"] ?? "").textSelection(.enabled)
-            if let explanation = fields["explanation"] {
-                ScrollView {
-                    Text(verbatim: "Qwen’s explanation · " + explanation)
-                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                }.frame(maxHeight: 72)
-            }
+            HStack(alignment: .top, spacing: 14) {
+                reviewText("Original edit request", fields["instruction"] ?? "Request unavailable")
+                if let explanation = fields["explanation"] {
+                    Divider()
+                    reviewText("Qwen’s explanation", explanation)
+                }
+            }.frame(height: 86)
             Picker("Show", selection: $full) {
                 Text("Changes").tag(false)
                 Text("Proposed file").tag(true)
@@ -200,7 +211,7 @@ private struct ReviewEditor: View {
                     }.buttonStyle(.borderedProminent).disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.padding(22).frame(width: 760, height: fields["explanation"] == nil ? 530 : 604).interactiveDismissDisabled()
+        }.padding(22).frame(width: 760, height: 604).interactiveDismissDisabled()
             .sheet(isPresented: $testing) {
                 ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { outcome in
                     testing = false

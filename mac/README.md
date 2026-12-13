@@ -336,6 +336,11 @@ budget. In that case, review one section at a time. Review edit request shows th
 to send and any attached plan. Standalone edits omit Direction, the plan and previous messages. A successful edit
 proposal ends the prior reply context. Send does not authorize a write.
 
+Review file change shows the original edit request alongside Qwen’s
+explanation when provided. Each scrolls independently above the diff.
+The request stays the same across corrections. It can differ from the
+project Direction. A selected plan and check output are separate context.
+
 One proposal can change several separate ranges within the shared lines,
 for example a function and its regression test. Each range refers to the
 original file. Native rejects overlapping or out-of-order edits. Review

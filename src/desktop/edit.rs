@@ -1292,6 +1292,8 @@ mod tests {
         let next = second.id.to_string();
         assert_eq!(first.fields()["proposalLabel"], "file · proposal 1");
         assert_eq!(second.fields()["proposalLabel"], "file · proposal 2");
+        assert_eq!(first.fields()["instruction"], "edit request");
+        assert_eq!(second.fields()["instruction"], "edit request");
         assert!(second.revision(&id, "feedback", "").is_err());
         let prompt = second.revision(&next, "feedback", "").unwrap();
         for term in [
