@@ -8,7 +8,7 @@ pub(crate) fn stream(
     model: &str,
     token: &str,
     prompt: &str,
-    mut update: impl FnMut(&str),
+    mut update: impl FnMut(&str) -> bool,
 ) -> Result<String, ProposalError> {
     let mut request = request_body(model, prompt);
     request["stream"] = json!(true);
@@ -21,11 +21,13 @@ pub(crate) fn stream(
     if !response.status().is_success() {
         return Err(sanitize(TRANSPORT_FAILED));
     }
-    update("");
+    if !update("") {
+        return Err(sanitize(NO_USABLE_REPLY));
+    }
     decode(response.into_body().into_reader(), update)
 }
 
-fn decode(input: impl Read, mut update: impl FnMut(&str)) -> Result<String, ProposalError> {
+fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<String, ProposalError> {
     let bad = || sanitize(NO_USABLE_REPLY);
     let mut reply = String::new();
     let mut stopped = false;
@@ -85,7 +87,9 @@ fn decode(input: impl Read, mut update: impl FnMut(&str)) -> Result<String, Prop
             let text = content.as_str().ok_or_else(bad)?;
             if !text.is_empty() {
                 reply.push_str(text);
-                update(text);
+                if !update(text) {
+                    return Err(bad());
+                }
             }
         }
     }
@@ -114,11 +118,29 @@ mod tests {
         .concat();
         let mut chunks = Vec::new();
         assert_eq!(
-            decode(data.as_bytes(), |piece| chunks.push(piece.to_owned())).unwrap(),
+            decode(data.as_bytes(), |piece| {
+                chunks.push(piece.to_owned());
+                true
+            })
+            .unwrap(),
             " Hi 🌱"
         );
         assert_eq!(chunks, [" Hi", " 🌱"]);
     }
+    #[test]
+    fn discarded_stream_stops_at_the_next_update() {
+        let data = chunk(json!({"content":"first"}), Value::Null)
+            + &chunk(json!({"content":"late"}), json!("stop"))
+            + "data: [DONE]\n";
+        let mut calls = 0;
+        assert!(decode(data.as_bytes(), |_| {
+            calls += 1;
+            false
+        })
+        .is_err());
+        assert_eq!(calls, 1);
+    }
+
     #[test]
     fn incomplete_oversized_and_tool_streams_fail_closed() {
         let start = chunk(json!({"content":"partial"}), Value::Null);
@@ -130,7 +152,7 @@ mod tests {
             chunk(json!({}), json!("length")) + "data: [DONE]\n",
             ":".repeat(MAX_RESPONSE_BYTES),
         ] {
-            assert!(decode(format!("{start}{tail}").as_bytes(), |_| {}).is_err());
+            assert!(decode(format!("{start}{tail}").as_bytes(), |_| true).is_err());
         }
     }
 }

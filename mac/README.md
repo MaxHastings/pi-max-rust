@@ -14,7 +14,11 @@ text. The app has no command runner or project editing tools.
 
 The conversation shows actual response progress and provisional answer text.
 Scroll up to pause following, then use Jump to latest to catch up. You can type
-during a run. Nothing is queued or sent automatically. Once a turn completes,
+during a run. Stop reply discards the active turn locally and lets you continue
+from the last completed exchange. It keeps your new draft or restores the
+submitted question or reply if the draft is empty. Stop cannot retract a sent
+request. The server may continue processing it and the connection may wait
+for the next update or timeout. Nothing is queued or sent automatically. Once a turn completes,
 Review reply shows the original request, completed exchanges and your new
 message. Cancel keeps your draft. Only Send continues. Failed or incomplete
 answers do not enter the next prompt. A new Build or Maintain request starts

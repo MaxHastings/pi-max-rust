@@ -9,7 +9,7 @@ use std::{
     ffi::{c_char, CStr, CString},
     fs,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Default)]
@@ -17,7 +17,7 @@ struct Session {
     preview: Option<String>,
     fresh: bool,
     conversation: Option<String>,
-    running: bool,
+    running: Option<Arc<()>>,
     receiving: bool,
     delta: String,
 }
@@ -49,6 +49,29 @@ fn question(text: &str) -> Result<String, String> {
 }
 
 impl Session {
+    // A stopped HTTP reader may still be waiting on transport. Only its own
+    // live request can publish a delta or commit a completed conversation.
+    fn owns(&self, run: &Arc<()>) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, run))
+    }
+
+    fn update(&mut self, run: &Arc<()>, piece: &str) -> bool {
+        if !self.owns(run) {
+            return false;
+        }
+        self.receiving = true;
+        self.delta.push_str(piece);
+        true
+    }
+
+    fn stop(&mut self) {
+        self.running = None;
+        self.receiving = false;
+        self.delta.clear();
+    }
+
     fn preview(&mut self, prompt: String) -> Result<Value, String> {
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
             return Err("Request exceeds 16,000 UTF-16 units. Shorten your reply or start a fresh Build or Maintain request.".into());
@@ -122,7 +145,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             json!({"delta":std::mem::take(&mut state.delta),"phase":if state.receiving{"Receiving response"}else{"Waiting for Qwen"}}),
         );
     }
-    if state.running {
+    if op == "stop" {
+        if state.running.is_none() {
+            return Err("No active request.".into());
+        }
+        state.stop();
+        return Ok(json!({}));
+    }
+    if state.running.is_some() {
         return Err("A request is in progress.".into());
     }
     let preview = state.preview.take();
@@ -149,18 +179,17 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let config = fs::read_to_string(home.join(".config/opencode/strata-remote/serve-web.sh"))
             .map_err(|_| "Cannot open local Strata configuration.")?;
         let token = key(&config).ok_or("No unique Strata key found.")?;
-        state.running = true;
+        let run = Arc::new(());
+        state.running = Some(run.clone());
         drop(state);
         let response = chat::stream::stream(URL, MODEL, token, &prompt, |piece| {
-            if let Ok(mut current) = session() {
-                current.receiving = true;
-                current.delta.push_str(piece);
-            }
+            session().is_ok_and(|mut current| current.update(&run, piece))
         });
         let mut state = session()?;
-        state.running = false;
-        state.receiving = false;
-        state.delta.clear();
+        if !state.owns(&run) {
+            return Err("Stopped.".into());
+        }
+        state.stop();
         let reply = response.map_err(|e| e.to_string())?;
         state.finish(prompt, &reply);
         return Ok(json!({"reply":reply}));
@@ -261,6 +290,27 @@ unsafe extern "C" fn pm_free(ptr: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_reader_cannot_feed_or_finish_the_next_turn() {
+        let old = Arc::new(());
+        let mut state = Session {
+            running: Some(old.clone()),
+            conversation: Some("completed".into()),
+            ..Default::default()
+        };
+        assert!(state.update(&old, "partial"));
+        state.stop();
+        assert!(state.delta.is_empty());
+        assert!(!state.receiving);
+        assert_eq!(state.conversation.as_deref(), Some("completed"));
+        let new = Arc::new(());
+        state.running = Some(new.clone());
+        assert!(!state.owns(&old));
+        assert!(!state.update(&old, "late"));
+        assert!(state.update(&new, "new"));
+        assert_eq!(state.delta, "new");
+    }
+
     #[test]
     fn questions_never_import_a_previous_turn_or_require_a_goal() {
         let mut state = Session {

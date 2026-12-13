@@ -113,7 +113,8 @@ private struct Workspace: View {
     @State private var editingPlan: PlanDraft?
     private var planText: String { plan["text"] ?? "" }
     @State private var request: Fields?
-    @State private var busy = false
+    @State private var activeTurn: UUID?
+    private var busy: Bool { activeTurn != nil }
     @State private var error = ""
     @State private var action = ""
     @State private var turns: [Turn] = []
@@ -194,6 +195,17 @@ private struct Workspace: View {
         request = nil
     }
 
+    private func stopReply() {
+        guard let index = turns.indices.last, turns[index].id == activeTurn,
+              call(["op": "stop"])["error"] == nil else { return }
+        if (turns[index].label == "Ask" || turns[index].label == "Reply") && answer.isEmpty {
+            answer = turns[index].message
+        }
+        turns[index].response = ""
+        turns[index].failure = "Stopped locally. This turn was excluded from the conversation. Qwen may still finish the request."
+        activeTurn = nil
+    }
+
     private func send(_ prompt: String) {
         request = nil
         let typed = action == "Reply" || action == "Ask"
@@ -201,13 +213,14 @@ private struct Workspace: View {
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
         answer = ""
-        busy = true
+        let id = turns[index].id
+        activeTurn = id
         phase = "Waiting for Qwen"
         Task {
             let polling = Task { @MainActor in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(100))
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, activeTurn == id else { return }
                     let progress = call(["op": "progress"])
                     phase = progress["phase"] ?? phase
                     turns[index].response += progress["delta"] ?? ""
@@ -217,6 +230,7 @@ private struct Workspace: View {
                 call(["op": "send", "prompt": prompt])
             }.value
             polling.cancel()
+            guard activeTurn == id else { return }
             if let failure = result["error"] {
                 if typed && answer.isEmpty { answer = message }
                 turns[index].response = ""
@@ -226,7 +240,7 @@ private struct Workspace: View {
                 canReply = true
                 newQuestion = false
             }
-            busy = false
+            activeTurn = nil
         }
     }
 
@@ -246,7 +260,7 @@ private struct Workspace: View {
                             Text(verbatim: turn.message).textSelection(.enabled)
                                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                                 .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                            let active = busy && turn.id == turns.last?.id
+                            let active = turn.id == activeTurn
                             HStack(spacing: 8) {
                                 Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
                                 Text("Qwen").fontWeight(.semibold)
@@ -306,8 +320,13 @@ private struct Workspace: View {
                 .lineLimit(2...6).textFieldStyle(.plain)
                 .accessibilityLabel(asking && !busy ? "Your question" : "Your reply")
             HStack {
-                if !busy { Button("Project files…") { showingEvidence = true } }
-                Text(busy ? "Review your draft after Qwen finishes." :
+                if busy {
+                    Button("Stop reply", action: stopReply)
+                        .help("Discard this turn locally. The request has already been sent.")
+                } else {
+                    Button("Project files…") { showingEvidence = true }
+                }
+                Text(busy ? "Your draft stays here." :
                         asking ? "Only this draft goes to Qwen." : "Includes the current conversation.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
