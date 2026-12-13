@@ -20,6 +20,16 @@ optional `excerpt` is text the caller already read: it is escaped inside its own
 block and rejected over 16,000 UTF-16 units before the provider runs. No other file is read,
 and a turn with no supported recommendation returns no task, so only Start task approves.
 
+## Optional chat transport
+
+Behind the `chat` feature, `pi_max::chat::complete(url, model, token, prompt)` sends one POST and can
+be passed to `discover` or `build` as the `complete` callback. The closure trusts the full URL it is
+given: it is used exactly as supplied, TLS verification is left to the caller, and the borrowed token
+is sent only as an `Authorization` header to that URL. Plain HTTP has no TLS, so prompt and token
+travel in the clear; use it only over an already protected connection. Only a completed `stop`
+assistant text reply passes the response checks; anything else fails closed as a sanitized error.
+Test it with `cargo test --offline --all-features`.
+
 ## Desktop workflow
 
 You open a local project and optionally enter a project direction. Build, Maintain, and

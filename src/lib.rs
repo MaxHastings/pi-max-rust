@@ -11,6 +11,9 @@
 
 pub mod proposal;
 
+#[cfg(feature = "chat")]
+pub mod chat;
+
 pub use proposal::{
     build, build_prompt, discover, ApprovedTask, Draft, Intent, Proposal, ProposalError,
     MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
