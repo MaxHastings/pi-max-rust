@@ -15,7 +15,7 @@ pub(super) struct Plan<'a> {
 
 fn failure(e: GoalError) -> String {
     match e {
-        GoalError::Conflict(_) => "Another save is in progress. Try again.".into(),
+        GoalError::Conflict(message) => message.into(),
         GoalError::Invalid => "The saved plan is unreadable. It was left unchanged.".into(),
         GoalError::Io(e) => format!("Could not access this plan: {e}"),
     }

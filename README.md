@@ -8,7 +8,12 @@ This checkout holds the library that stores the project direction. The caller su
 the project root and a separate profile directory. Directions are saved per project under
 that profile. Reading a direction returns its text and a revision. The revision is a SHA-256
 hash of the file contents and can repeat. Saving passes the latest revision, and a stale
-write is rejected. There is no deletion API. Saving blank text with the current revision
+write is rejected. On Unix, cooperating Pi-Max processes briefly lock the
+profile's project-directions directory for the final revision check and
+replacement of directions and plans. A simultaneous save in the same profile
+can require a retry, even on a different project. External writers ignoring
+this advisory lock and other platforms have only a best-effort revision check
+across processes. There is no deletion API. Saving blank text with the current revision
 clears a nonempty direction. Run `cargo test --offline`.
 
 ## Discovery proposals

@@ -94,7 +94,7 @@ impl From<io::Error> for GoalError {
 
 const STALE_REVISION: &str =
     "Project direction changed. Close and reopen the editor to load the latest direction.";
-const SAVE_IN_PROGRESS: &str = "A project direction save is in progress.";
+const SAVE_IN_PROGRESS: &str = "Another save is in progress. Try again.";
 
 fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -261,6 +261,15 @@ fn save_inner(
     let mut temp_file = NamedTempFile::new_in(&dir)?;
     temp_file.write_all(payload.as_bytes())?;
     temp_file.as_file().sync_all()?;
+    // A replacement changes the file inode. Lock the stable parent instead,
+    // only across the final check, replacement and readback. Don't block the UI.
+    #[cfg(unix)]
+    let directory = File::open(&dir)?;
+    #[cfg(unix)]
+    directory.try_lock().map_err(|err| match err {
+        fs::TryLockError::WouldBlock => GoalError::Conflict(SAVE_IN_PROGRESS),
+        fs::TryLockError::Error(err) => GoalError::Io(err),
+    })?;
     if read_goal(file_path)?.revision != revision {
         return Err(GoalError::Conflict(STALE_REVISION));
     }

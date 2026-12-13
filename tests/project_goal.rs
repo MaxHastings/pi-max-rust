@@ -245,3 +245,29 @@ fn resaving_electron_normalized_text_is_a_noop() {
         save_project_goal(&t.data_dir, &t.project_b, nel_pasted, &nel_saved.revision).unwrap();
     assert_eq!(resaved, nel_saved);
 }
+
+#[cfg(unix)]
+#[test]
+fn busy_profile_blocks_replacement_until_the_other_writer_finishes() {
+    let t = temp("busy");
+    let initial = read_project_goal(&t.data_dir, &t.project_a).unwrap();
+    let save = |text, rev| save_project_goal(&t.data_dir, &t.project_a, text, rev);
+    let first = save("first", &initial.revision).unwrap();
+    let lock = fs::File::open(t.data_dir.join("project-directions")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(matches!(
+        save("next", &first.revision),
+        Err(GoalError::Conflict(_))
+    ));
+    assert_eq!(read_project_goal(&t.data_dir, &t.project_a).unwrap(), first);
+    drop(lock);
+    let latest = save("next", &first.revision).unwrap();
+    assert!(matches!(
+        save("old draft", &first.revision),
+        Err(GoalError::Conflict(_))
+    ));
+    assert_eq!(
+        read_project_goal(&t.data_dir, &t.project_a).unwrap(),
+        latest
+    );
+}
