@@ -8,6 +8,10 @@
 //! `{"text": "..."}`. The revision is the sha256 hex of the raw file content
 //! (empty string hash when the file is missing), and saves are guarded by a
 //! revision check plus an atomic replacement with a final revision recheck.
+//!
+//! The approved task follows the same layout: for each project
+//! `<data_dir>/project-directions/<sha256(realpath(workspace))>.approved-task.json`
+//! holds `{"text": "..."}`, next to the direction file for that same project.
 
 pub mod proposal;
 
@@ -22,7 +26,7 @@ pub use review::review_draft;
 
 pub use proposal::{
     build, build_prompt, create_task, discover, ApprovedTask, Draft, Intent, Proposal,
-    ProposalError, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
+    ProposalError, SavedTask, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
 };
 
 use std::collections::HashSet;
@@ -110,12 +114,36 @@ fn normalize_goal(text: &str) -> String {
     out
 }
 
-fn goal_path(data_dir: &Path, workspace_path: &Path) -> Result<PathBuf, GoalError> {
+/// Per-project file names, all keyed by the sha256 of the canonical workspace
+/// path so the direction and the approved task of one project share a prefix.
+const DIRECTION_FILE: &str = ".json";
+const APPROVED_TASK_FILE: &str = ".approved-task.json";
+
+/// The profile directory holding every per-project file.
+fn directions_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("project-directions")
+}
+
+/// The sha256 hex key naming one project's files, matching the reference.
+fn project_key(workspace_path: &Path) -> Result<String, io::Error> {
     let project = fs::canonicalize(workspace_path)?;
-    let key = sha256_hex(project.to_string_lossy().as_bytes());
-    Ok(data_dir
-        .join("project-directions")
-        .join(format!("{key}.json")))
+    Ok(sha256_hex(project.to_string_lossy().as_bytes()))
+}
+
+fn project_file(
+    data_dir: &Path,
+    workspace_path: &Path,
+    suffix: &str,
+) -> Result<PathBuf, io::Error> {
+    Ok(directions_dir(data_dir).join(format!("{}{suffix}", project_key(workspace_path)?)))
+}
+
+fn goal_path(data_dir: &Path, workspace_path: &Path) -> Result<PathBuf, GoalError> {
+    Ok(project_file(data_dir, workspace_path, DIRECTION_FILE)?)
+}
+
+fn approved_task_path(data_dir: &Path, workspace_path: &Path) -> Result<PathBuf, TaskError> {
+    Ok(project_file(data_dir, workspace_path, APPROVED_TASK_FILE)?)
 }
 
 fn read_goal(file_path: &Path) -> Result<ProjectGoal, GoalError> {
@@ -188,7 +216,7 @@ fn save_inner(
     if goal == current.text {
         return Ok(current);
     }
-    let dir = data_dir.join("project-directions");
+    let dir = directions_dir(data_dir);
     fs::create_dir_all(&dir)?;
     let payload = json!({ "text": goal }).to_string();
     // Unique temp file in the same directory; sync_all before the rename so
@@ -208,6 +236,82 @@ fn save_inner(
         let _ = handle.sync_all();
     }
     read_goal(file_path)
+}
+
+/// Failure modes for the per-project approved-task file.
+#[derive(Debug)]
+pub enum TaskError {
+    /// Reading, writing or replacing the file failed.
+    Io(io::Error),
+    /// The saved file could not be understood.
+    Invalid,
+}
+
+impl fmt::Display for TaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TaskError::Io(err) => write!(f, "{err}"),
+            TaskError::Invalid => write!(f, "Saved approved task is invalid."),
+        }
+    }
+}
+
+impl std::error::Error for TaskError {}
+
+impl From<io::Error> for TaskError {
+    fn from(err: io::Error) -> Self {
+        TaskError::Io(err)
+    }
+}
+
+/// Read the project's saved task record, or `None` when none was saved.
+///
+/// Reopening is read-only and unvalidated: whatever the file holds (blank,
+/// over-long or completely different text) comes back as the exact [`SavedTask`]
+/// text and grants no permission to act. Only `Draft::start_task` approves a
+/// task, and a [`SavedTask`] cannot be turned into an `ApprovedTask`.
+///
+/// No file is created and nothing else is read.
+pub fn read_approved_task(
+    data_dir: &Path,
+    workspace_path: &Path,
+) -> Result<Option<SavedTask>, TaskError> {
+    let content = match fs::read(approved_task_path(data_dir, workspace_path)?) {
+        Ok(content) => content,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(TaskError::Io(err)),
+    };
+    let parsed: Value = serde_json::from_slice(&content).map_err(|_| TaskError::Invalid)?;
+    match parsed.get("text") {
+        Some(Value::String(text)) => Ok(Some(SavedTask::new(text.clone()))),
+        _ => Err(TaskError::Invalid),
+    }
+}
+
+/// Save the approved task for a project next to its direction file, replacing any
+/// earlier one with an atomic rename. Returns the saved task unchanged.
+pub fn save_approved_task(
+    data_dir: &Path,
+    workspace_path: &Path,
+    task: &ApprovedTask,
+) -> Result<ApprovedTask, TaskError> {
+    let file_path = approved_task_path(data_dir, workspace_path)?;
+    let dir = directions_dir(data_dir);
+    fs::create_dir_all(&dir)?;
+    let payload = json!({ "text": task.text() }).to_string();
+    // Unique temp file in the same directory, synced before the rename so a
+    // concurrent reader never sees a half-written task.
+    let mut temp_file = NamedTempFile::new_in(&dir)?;
+    temp_file.write_all(payload.as_bytes())?;
+    temp_file.as_file().sync_all()?;
+    temp_file
+        .persist(file_path)
+        .map_err(|err| TaskError::Io(err.error))?;
+    // Best-effort directory sync; failures must not fail the save.
+    if let Ok(handle) = File::open(&dir) {
+        let _ = handle.sync_all();
+    }
+    Ok(task.clone())
 }
 
 /// Entry names hidden from the project listing.

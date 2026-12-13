@@ -340,12 +340,39 @@ impl Draft {
 
 /// An immutable approved task. It carries exactly the last edited text,
 /// including internal newlines, and offers no further mutation.
+///
+/// [`Draft::start_task`] is the only way to produce one: nothing on disk, and
+/// nothing in [`SavedTask`], can hand back an [`ApprovedTask`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovedTask {
     text: String,
 }
 
 impl ApprovedTask {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The exact text found in a project's saved task record when the profile dir
+/// is reopened.
+///
+/// Reopening is read-only: this shows what was saved, including text that was
+/// never approved (blank, over-long or entirely different), and offers no
+/// mutation and no approval path. Only [`Draft::start_task`] grants permission
+/// to act, and a [`SavedTask`] can never become an [`ApprovedTask`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedTask {
+    text: String,
+}
+
+impl SavedTask {
+    /// Rebuild the record from the file content, unvalidated and unchanged.
+    pub(crate) fn new(text: String) -> Self {
+        SavedTask { text }
+    }
+
+    /// The exact saved text, exactly as it was read from the file.
     pub fn text(&self) -> &str {
         &self.text
     }
