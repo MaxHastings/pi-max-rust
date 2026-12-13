@@ -447,7 +447,7 @@ pub const MAX_PREVIEW_BYTES: usize = MAX_EXCERPT_LENGTH * 3 + 1;
 /// file that did open successfully is still refused after the fact. Callers
 /// facing hostile concurrent edits should not treat these checks as a guarantee.
 pub fn read_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result<String> {
-    Ok(resolve_workspace_file(workspace_root, relative)?.1)
+    Ok(resolve_workspace_file(workspace_root, relative, MAX_PREVIEW_BYTES)?.1)
 }
 
 /// Resolve `relative` inside the canonical workspace root and read it.
@@ -456,7 +456,11 @@ pub fn read_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result
 /// and then act on the same file (see [`apply_workspace_change`]) can stage a
 /// replacement against the exact path the checks passed, instead of resolving
 /// the path a second time where the link could have been swapped in between.
-fn resolve_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result<(PathBuf, String)> {
+fn resolve_workspace_file(
+    workspace_root: &Path,
+    relative: &Path,
+    cap: usize,
+) -> io::Result<(PathBuf, String)> {
     let root = fs::canonicalize(workspace_root)?;
     let target = root.join(relative);
     let resolved = fs::canonicalize(&target)?;
@@ -474,26 +478,19 @@ fn resolve_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result<
             "workspace file is not a regular file",
         ));
     }
-    let text = read_regular_utf8(&resolved)?;
+    let text = read_regular_utf8(&resolved, cap)?;
     Ok((resolved, text))
 }
 
-/// Open, verify and read a regular file with the preview reader's rules:
-/// the handle's metadata is rechecked after open, the size is bounded to
-/// `MAX_PREVIEW_BYTES`, and the bytes must be valid UTF-8.
-fn read_regular_utf8(path: &Path) -> io::Result<String> {
+fn read_regular_utf8(path: &Path, cap: usize) -> io::Result<String> {
     read_bounded_utf8(
         path,
-        MAX_PREVIEW_BYTES as u64,
+        cap as u64,
         "workspace file exceeds the preview size limit",
     )
 }
 
-/// Open, verify and read a regular file under a byte ceiling: the handle's
-/// metadata is rechecked after open, the size is bounded to `cap`, and the
-/// bytes must be valid UTF-8. Only `read_workspace_file` and
-/// `search_workspace_text` read through this; previews and writes stay capped
-/// at `MAX_PREVIEW_BYTES`.
+/// Bound both the metadata check and the actual read, even if the file grows.
 fn read_bounded_utf8(path: &Path, cap: u64, too_large_message: &str) -> io::Result<String> {
     let file = File::open(path)?;
     // Recheck the handle in case the path changed between the check and open.
@@ -591,15 +588,31 @@ pub fn apply_workspace_change(
     previewed_text: &str,
     approved_text: &str,
 ) -> io::Result<()> {
-    // Reject text that could not be read back through the preview reader, so a
-    // successful apply never leaves an unreadable workspace file behind.
-    if approved_text.len() >= MAX_PREVIEW_BYTES {
+    apply_with_cap(
+        workspace_root,
+        relative,
+        previewed_text,
+        approved_text,
+        MAX_PREVIEW_BYTES,
+    )
+}
+
+// Local review surfaces can use a different read ceiling. Use the same
+// exclusive cap for both revision checks and for the bytes written.
+fn apply_with_cap(
+    workspace_root: &Path,
+    relative: &Path,
+    previewed_text: &str,
+    approved_text: &str,
+    cap: usize,
+) -> io::Result<()> {
+    if approved_text.len() >= cap {
         return Err(too_large_error());
     }
     // Reuse the preview reader's checks (escape, regular-file, UTF-8, size) and
     // keep the resolved path it validated: the rename targets that exact path,
     // not a second resolution where the link could have been swapped.
-    let (resolved, current) = resolve_workspace_file(workspace_root, relative)?;
+    let (resolved, current) = resolve_workspace_file(workspace_root, relative, cap)?;
     if current != previewed_text {
         return Err(changed_since_preview_error());
     }
@@ -633,7 +646,7 @@ pub fn apply_workspace_change(
     // resolved path itself - the same path the rename will use - rather than
     // re-resolving the relative path, so the comparison and the rename cannot
     // disagree about which file they refer to.
-    if read_regular_utf8(&resolved)? != previewed_text {
+    if read_regular_utf8(&resolved, cap)? != previewed_text {
         return Err(changed_since_preview_error());
     }
     // Best-effort directory sync; failures must not fail the save.

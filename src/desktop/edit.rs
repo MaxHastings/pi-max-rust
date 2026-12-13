@@ -1,12 +1,16 @@
 //! The selected file and its original bytes come only from the local editor.
 //! A model response supplies text, never a destination or authority to write.
-use crate::{pin_workspace_file, verify_workspace_pin, WorkspacePin};
+use crate::{verify_workspace_pin, WorkspacePin};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::ops::RangeInclusive;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+// A local focus can sit inside a full investigation snapshot. Neither the
+// snapshot nor the review diff is automatically attached to a model request.
+const EDIT_CAP: usize = super::investigation::MAX_BYTES + 1;
 
 #[derive(Clone)]
 pub(super) struct Edit {
@@ -188,8 +192,8 @@ fn replacement(
     if result.trim().is_empty() || result.ends_with('\n') != original.ends_with('\n') {
         return Err("The change would empty the file or alter its final newline.".into());
     }
-    if result.len() >= crate::MAX_PREVIEW_BYTES {
-        return Err("Proposed file exceeds 48,000 bytes.".into());
+    if result.len() >= EDIT_CAP {
+        return Err("Proposed file exceeds 512 KiB.".into());
     }
     // Explanations describe this particular candidate. Never treat the text
     // as part of the replacement or forward it into later corrections.
@@ -227,6 +231,12 @@ impl Edit {
                 "Choose a nonempty LF text file without unsupported control characters.".into(),
             );
         }
+        if original.len() >= EDIT_CAP {
+            return Err("Choose a file of at most 512 KiB.".into());
+        }
+        if focus.is_empty() && original.len() >= crate::MAX_PREVIEW_BYTES {
+            return Err("Enter a focus line to edit part of this large file.".into());
+        }
         let count = original.lines().count();
         let window = if focus.is_empty() {
             1..=count
@@ -238,7 +248,8 @@ impl Edit {
                 .ok_or("Choose an existing line number.")?;
             center.saturating_sub(40).max(1)..=count.min(center + 40)
         };
-        let pin = pin_workspace_file(root, file.as_ref()).map_err(|e| e.to_string())?;
+        let pin = crate::workspace_pin::pin_with_cap(root, file.as_ref(), EDIT_CAP)
+            .map_err(|e| e.to_string())?;
         let edit = Self {
             root: root.to_owned(),
             file: file.into(),
@@ -403,7 +414,10 @@ impl Edit {
         }
         self.candidate = None;
         self.check()?;
-        let (diff, stats) = crate::diff::reviewed_diff(&self.original, &proposed.text);
+        let (diff, stats) = crate::diff::bounded_diff(&self.original, &proposed.text, 16_000_000)
+            .ok_or(
+            "Changes are too far apart for one review. Request a change in one section first.",
+        )?;
         let syntax = super::syntax::language(&self.file).map(|_| {
             super::syntax::check(&self.file, &self.original, &proposed.text)
                 .unwrap_or_else(|error| json!({"status":error}))
@@ -554,11 +568,12 @@ impl Review {
         };
         let root = edit.root.canonicalize().map_err(|e| e.to_string())?;
         let meta = root.metadata().map_err(|e| e.to_string())?;
-        crate::apply_workspace_change(
+        crate::apply_with_cap(
             &edit.root,
             edit.file.as_ref(),
             &edit.original,
             &self.proposed.text,
+            EDIT_CAP,
         )
         .map_err(|e| e.to_string())?;
         if super::evidence::source_text(&edit.root, &edit.file).as_ref() != Ok(&self.proposed.text)
@@ -596,6 +611,75 @@ impl Review {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn focused_edit_of_large_source_preserves_unshared_rows_and_rechecks_identity() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("source");
+        let original = format!(
+            "private start\n{}target\n{}private end\n",
+            "before\n".repeat(5000),
+            "after\n".repeat(5000)
+        );
+        fs::write(&path, &original).unwrap();
+        let open = |focus| Edit::open(t.path(), "source", "adjust", "", focus);
+        assert!(open("").is_err());
+        assert!(crate::pin_workspace_file(t.path(), "source".as_ref()).is_err());
+        assert!(
+            crate::apply_workspace_change(t.path(), "source".as_ref(), &original, "short").is_err()
+        );
+        let draft = open("5002").unwrap();
+        assert!(!draft.prompt().contains("private"));
+        assert!(draft
+            .clone()
+            .review(r#"{"first":1,"last":1,"lines":["outside"]}"#)
+            .is_err());
+        let change = r#"{"first":5002,"last":5002,"lines":["better"]}"#;
+        let review = draft.review(change).unwrap();
+        assert!(!review.diff.contains("private"));
+        let approval = review.fields();
+        fs::rename(&path, t.path().join("previous")).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert!(review.apply(&approval).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let mut next = open("5002").unwrap().review(change).unwrap();
+        assert!(!next
+            .revision(&next.id.to_string(), "again")
+            .unwrap()
+            .contains("private"));
+        let corrected = next
+            .retire()
+            .review(r#"{"first":5002,"last":5002,"lines":["fixed"]}"#)
+            .unwrap();
+        let approval = corrected.fields();
+        corrected.apply(&approval).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            original.replace("target", "fixed")
+        );
+    }
+
+    #[test]
+    fn large_reviews_fail_closed_at_snapshot_and_diff_limits() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("source");
+        let open = || Edit::open(t.path(), "source", "adjust", "", "1");
+        let text = format!("x\n{}", "a".repeat(EDIT_CAP - 3));
+        fs::write(&path, &text).unwrap();
+        let draft = open().unwrap();
+        assert!(draft
+            .review(r#"{"first":1,"last":1,"lines":["xx"]}"#)
+            .is_err());
+        fs::write(&path, format!("{text}z")).unwrap();
+        assert!(open().is_err());
+        let many = "row\n".repeat(50000);
+        fs::write(&path, &many).unwrap();
+        let mut draft = open().unwrap();
+        draft.read_ranges = Some(std::iter::once(50000..=50000).collect());
+        let change = r#"{"first":1,"last":1,"lines":["head"],"additional":[{"first":50000,"last":50000,"lines":["tail"]}]}"#;
+        assert!(matches!(draft.review(change), Err(e) if e.contains("too far apart")));
+        assert_eq!(fs::read_to_string(path).unwrap(), many);
+    }
+
     #[test]
     fn separated_edits_share_original_coordinates_and_limits() {
         let replace = |additional: Value| {

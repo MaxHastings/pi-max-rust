@@ -258,7 +258,7 @@ return to the original edit draft.
 
 ## Reviewing a single file edit
 
-Choose Edit file and select an existing small project file. From excerpts
+Choose Edit file and select an existing project file. From excerpts
 offers the last five files whose previews you added to drafts in the current
 project session. Picking one fills the path only. Review reads the current
 file, including lines outside any previous excerpt. Enter the change
@@ -266,7 +266,9 @@ you want. A blank Focus line shares the whole file. Enter a number to
 limit disclosure and edits to that line with up to 40 lines on each side.
 Check the current contents even if the location came from a task. Files
 can change since investigation. The local file and result must each fit
-48,000 bytes. Review edit request shows the numbered source, relative name and instruction
+512 KiB. Files over 48,000 bytes require a focus line. The request limit
+still applies. Widely separated changes can exceed the diff computation
+budget. In that case, review one section at a time. Review edit request shows the numbered source, relative name and instruction
 to send and any attached plan. Standalone edits omit Direction, the plan and previous messages. A successful edit
 proposal ends the prior reply context. Send does not authorize a write.
 

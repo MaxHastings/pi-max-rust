@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const MAX_BYTES: usize = 512 * 1024;
+pub(super) const MAX_BYTES: usize = 512 * 1024;
 const REQUESTS: usize = 6;
 const MAX_PROMPT: usize = 16_000;
 const LOOKUP_BYTES: usize = 2200;

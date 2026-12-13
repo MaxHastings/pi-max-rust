@@ -31,6 +31,7 @@ use crate::resolve_workspace_file;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspacePin {
     resolved: PathBuf,
+    cap: usize,
     identity: Option<(u64, u64)>,
 }
 
@@ -59,9 +60,21 @@ impl WorkspacePin {
 /// within the preview size limit, and records which file that is. Nothing is
 /// written: this is a read-only record of the file's identity.
 pub fn pin_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result<WorkspacePin> {
-    let (resolved, _) = resolve_workspace_file(workspace_root, relative)?;
+    pin_with_cap(workspace_root, relative, crate::MAX_PREVIEW_BYTES)
+}
+
+pub(crate) fn pin_with_cap(
+    workspace_root: &Path,
+    relative: &Path,
+    cap: usize,
+) -> io::Result<WorkspacePin> {
+    let (resolved, _) = resolve_workspace_file(workspace_root, relative, cap)?;
     let identity = identity_of(&resolved)?;
-    Ok(WorkspacePin { resolved, identity })
+    Ok(WorkspacePin {
+        resolved,
+        identity,
+        cap,
+    })
 }
 
 /// Refuse to carry on when the pinned file is not the file the review was about.
@@ -76,7 +89,7 @@ pub fn verify_workspace_pin(
     pin: &WorkspacePin,
     original: &str,
 ) -> io::Result<()> {
-    let (resolved, text) = resolve_workspace_file(workspace_root, relative)?;
+    let (resolved, text) = resolve_workspace_file(workspace_root, relative, pin.cap)?;
     let now = identity_of(&resolved)?;
     if resolved != pin.resolved || now != pin.identity {
         return Err(io::Error::new(

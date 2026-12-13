@@ -89,8 +89,16 @@ impl std::fmt::Display for DiffStats {
 }
 
 pub(crate) fn reviewed_diff(before: &str, after: &str) -> (String, DiffStats) {
+    bounded_diff(before, after, usize::MAX).expect("unlimited diff")
+}
+
+pub(crate) fn bounded_diff(
+    before: &str,
+    after: &str,
+    max_cells: usize,
+) -> Option<(String, DiffStats)> {
     if before == after {
-        return Default::default();
+        return Some(Default::default());
     }
     let a = split_lines(before);
     let b = split_lines(after);
@@ -109,12 +117,17 @@ pub(crate) fn reviewed_diff(before: &str, after: &str) -> (String, DiffStats) {
         tail += 1;
     }
 
+    // Hirschberg bounds memory, but two edits at opposite ends can
+    // still make the middle quadratic. Never silently truncate a review.
+    if (a.len() - head - tail).saturating_mul(b.len() - head - tail) > max_cells {
+        return None;
+    }
     let mut ops = Vec::with_capacity(a.len() + b.len());
     ops.extend(std::iter::repeat_n(Op::Keep, head));
     diff_ops(&a[head..a.len() - tail], &b[head..b.len() - tail], &mut ops);
     ops.extend(std::iter::repeat_n(Op::Keep, tail));
 
-    render(&ops, &a, &b)
+    Some(render(&ops, &a, &b))
 }
 
 fn render(ops: &[Op], a: &[Line<'_>], b: &[Line<'_>]) -> (String, DiffStats) {
