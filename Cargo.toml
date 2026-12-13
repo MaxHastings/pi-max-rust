@@ -54,10 +54,18 @@ required-features = ["macos-review"]
 # names the exact search term - searched as one literal phrase, punctuation included - and the
 # exact task file under its own Search and save button before either happens; Cancel or a task
 # with no quoted term keeps the previously saved task and searches nothing, and a task saved
-# while that window is open is kept rather than overwritten. It needs only the native window.
+# while that window is open is kept rather than overwritten. After the results window
+# acknowledges the hits, they pass through `select_matches_for_excerpt` and
+# `excerpt_from_matches`, and the send-consent window names the exact URL and model, the
+# direction, the entry names and every hit line; only an explicit Send runs one discovery turn
+# over that snapshot - Cancel there sends nothing. The approved task is saved before any of
+# that, so every line after the save names the task file this run already wrote and never says
+# the run wrote nothing, and a run with no `PI_MAX_CHAT_URL`, `PI_MAX_CHAT_MODEL` or
+# `PI_MAX_CHAT_TOKEN` still finishes the local-only search with success, naming the missing
+# setting instead of failing. It needs both the chat transport and the native window.
 [[example]]
 name = "search_approved_task"
-required-features = ["macos-review"]
+required-features = ["chat", "macos-review"]
 
 # The search example looks up one phrase across a whole project (no file name), keeps the phrase and
 # every match location in the window only - nothing about either is printed in the terminal - shows

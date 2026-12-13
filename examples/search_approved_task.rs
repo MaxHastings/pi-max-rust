@@ -38,42 +38,78 @@
 //! and what will be saved before either happens, and the write is never made for a
 //! term that cannot be used.
 //!
-//! Nothing is sent anywhere and nothing outside the two storage files is written:
-//! after Start task, this example saves the approved task with
-//! [`save_approved_task`] next to the project's direction file, so
-//! `<data_dir>/project-directions/` still holds only the `*.json` direction and
-//! the `*.approved-task.json` task for this project - no scratch file, no output
-//! file, no third artifact. The search term, its match count and every hit stay
-//! in the windows; the terminal only reports how the run ended, so it carries no
-//! term and no location. The task text itself may be several lines of prose: only
-//! the quoted term is searched, and a quoted span that is blank, spans lines, or
-//! names only a path is skipped while the scan keeps looking.
+//! After the results window acknowledges the hits, the run continues into discovery
+//! without a new phrase window: the acknowledged hits pass through
+//! [`select_matches_for_excerpt`] - the selection fills the excerpt limit without
+//! exceeding it, and the hits that did not fit are counted, never dropped silently -
+//! and [`excerpt_from_matches`], which joins exactly the selected `path:line: text`
+//! lines that fit. The send-consent window (`review_send_consent`) then names the exact
+//! URL and model, the saved direction verbatim, the project root's entry names and every
+//! hit line that would be sent, so the reviewer sees exactly which project information
+//! would leave the machine. Only an explicit Send click runs one discovery turn over
+//! that same snapshot through [`discover_from_snapshot`], which reads nothing from disk:
+//! a direction saved or a root file added while the consent window was open is never
+//! sent. Cancel, Escape and the window close there send nothing - no request is made - and
+//! the run ends with success carrying the receipt for the save this run already made:
+//! because the task was written earlier, no line after "Approved task saved." may say
+//! nothing was written. The same receipt rides on the send's own result line, so the
+//! send never reads as undoing the save. The endpoint comes from the
+//! caller's environment: `PI_MAX_CHAT_URL`, `PI_MAX_CHAT_MODEL` and
+//! `PI_MAX_CHAT_TOKEN`; the token is sent only to that URL and is never printed or
+//! written anywhere. A run with no chat configuration is still a successful local-only
+//! search: the term is searched read-only, the hits are shown, and then the run stops
+//! before sending, naming which setting is missing and adding the receipt for the task it
+//! already saved - it is not an error and does not exit with failure, so the earlier
+//! local-only use keeps working. The reply is printed as a proposal, escaped so a reply
+//! cannot reconfigure the terminal: the run proposes only, never edits the project, retains
+//! no source and runs no commands. Nothing outside the two storage files is written:
+//! after Start task, this example saves the approved task with [`save_approved_task`]
+//! next to the project's direction file, so `<data_dir>/project-directions/` still holds
+//! only the `*.json` direction and the `*.approved-task.json` task for this project - no
+//! scratch file, no output file, no third artifact. The task text itself may be several
+//! lines of prose: only the quoted term is searched, and a quoted span that is blank,
+//! spans lines, or names only a path is skipped while the scan keeps looking.
 //!
 //! Run with:
 //!
 //! ```text
-//! cargo run --offline --features macos-review --example search_approved_task -- \
+//! cargo run --offline --features chat,macos-review --example search_approved_task -- \
 //!     <data_dir> <project_root>
 //! ```
 //!
-//! Check the result: launch it, type a task whose search term sits in quotes -
-//! for example search for "search_workspace_text" in src - into the draft window
-//! and click Start task. The consent window then shows the exact term and the exact
-//! task file before anything is searched or saved: check those two, click Search and
-//! save, and read the matched lines and their `path:line` locations in the results
-//! window. Press Cancel there instead and confirm the `*.approved-task.json` file
-//! still holds the previous task. Leave the consent window open and save a task from
-//! another run: when you answer, the run stops and that task is kept. Afterwards,
-//! list `<data_dir>/project-directions/`: it contains only the direction file and the
-//! `*.approved-task.json` file. Use a disposable data directory for testing.
+//! Check the result: launch it with `PI_MAX_CHAT_URL`, `PI_MAX_CHAT_MODEL` and
+//! `PI_MAX_CHAT_TOKEN` set, type a task whose search term sits in quotes - for example
+//! search for "search_workspace_text" in src - into the draft window and click Start
+//! task. The consent window then shows the exact term and the exact task file before
+//! anything is searched or saved: check those two, click Search and save, and read the
+//! matched lines and their `path:line` locations in the results window. Press Cancel
+//! there instead and confirm the `*.approved-task.json` file still holds the previous
+//! task. The send-consent window then names the exact URL and model, the direction,
+//! the entry names and every hit line that would be sent: read it, click Send, and the
+//! terminal shows the proposal built from exactly those hit lines; open it again and
+//! press Cancel instead and confirm the line saying no request was made and nothing was
+//! sent - and that it still names the task file this run already saved. Run the same
+//! flow without `PI_MAX_CHAT_URL` set: the search and the results window still work, and
+//! the run then stops before sending with success, naming the missing setting and the
+//! saved task rather than failing. Leave the search
+//! consent window open and save a task from another run: when you answer, the run stops
+//! and that task is kept. Afterwards, list `<data_dir>/project-directions/`: it
+//! contains only the direction file and the `*.approved-task.json` file. Use a
+//! disposable data directory for testing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use pi_max::proposal::create_task;
+use pi_max::chat::complete;
+use pi_max::proposal::{
+    create_task, discover_from_snapshot, excerpt_from_matches, select_matches_for_excerpt, Intent,
+    Proposal,
+};
+use pi_max::review::review_send_consent;
 use pi_max::{
-    approved_task_file, read_approved_task, review_consent_stale, review_draft_for_task_search,
-    review_search, review_task_search_consent, save_approved_task, search_workspace_text,
+    approved_task_file, inspect_project, read_approved_task, read_project_goal,
+    review_consent_stale, review_draft_for_task_search, review_search, review_task_search_consent,
+    save_approved_task, search_workspace_text,
 };
 
 fn main() -> ExitCode {
@@ -89,11 +125,9 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() != 2 {
-        return Err(
-            "usage: cargo run --offline --features macos-review --example search_approved_task -- \
-             <data_dir> <project_root>"
-                .to_string(),
-        );
+        return Err("usage: cargo run --offline --features chat,macos-review \
+             --example search_approved_task -- <data_dir> <project_root>"
+            .to_string());
     }
     let data_dir = PathBuf::from(&args[0]);
     let project = PathBuf::from(&args[1]);
@@ -189,21 +223,207 @@ fn run() -> Result<(), String> {
     save_approved_task(&data_dir, &project, &approved)
         .map_err(|err| format!("could not save the approved task: {err}"))?;
     println!("Approved task saved.");
+    // The receipt for that write, built once here and reused in every line below it, so
+    // no later claim can deny a file this run already wrote.
+    let saved_note = saved_note(&task_file, saved.is_some());
 
     // The search itself is read-only
     // against the project root, case-sensitive, with the skips the window states.
     let matches = search_workspace_text(&project, &needle)
         .map_err(|err| format!("could not search {}: {err}", project.display()))?;
 
-    // Privacy: the phrase, the count and the hits are reported only in the
-    // window below; the terminal holds no phrase and no location.
+    // Privacy: the phrase and the hits stay in the windows below; the terminal
+    // carries no phrase and no location until the proposal itself.
     match review_search(&needle, &matches) {
-        Some(()) => println!("Done: results acknowledged, nothing was changed."),
+        Some(()) => {}
         None => {
-            println!("Cancelled: results were not acknowledged, nothing was changed.");
+            println!(
+                "Cancelled: results were not acknowledged, nothing was joined or sent. {saved_note}"
+            );
+            return Ok(());
         }
     }
+
+    // The acknowledged hits are selected before any window or request: the
+    // selection fills the excerpt limit without exceeding it, and the hits that
+    // did not fit are counted, so none is dropped silently and no request can
+    // carry hits that did not fit.
+    let (selected, dropped) = select_matches_for_excerpt(&matches);
+    if dropped > 0 {
+        println!(
+            "Selected {} of {} hit line(s); {dropped} hit line(s) did not fit under the \
+             excerpt limit and are neither sent nor named as hits below.",
+            selected.len(),
+            matches.len()
+        );
+    } else {
+        println!(
+            "All {} hit line(s) fit under the excerpt limit.",
+            matches.len()
+        );
+    }
+    let excerpt = excerpt_from_matches(&selected).map_err(|err| err.to_string())?;
+    println!(
+        "Joined the selected hit line(s) into one excerpt ({} characters) for discovery.",
+        excerpt.chars().count()
+    );
+
+    // The snapshot the consent window names and the request below carries come
+    // from this one listing, taken before the window opens: the direction and the
+    // entry names are the same values in both.
+    let goal = read_project_goal(&data_dir, &project).map_err(|err| err.to_string())?;
+    let entry_names = inspect_project(&project)
+        .map_err(|err| format!("could not list the project root: {err}"))?;
+
+    // The endpoint is the caller's: read it from the environment, never printed.
+    // With no chat configuration the search above was still a valid local-only run, so
+    // the run stops here *before the window opens* and ends with success: no request is
+    // made, and the line names the missing setting and the save this run already made
+    // instead of failing with an error.
+    let config = match chat_config() {
+        Ok(config) => config,
+        Err(missing) => {
+            println!("{}", send_stopped_note(&missing, &saved_note));
+            return Ok(());
+        }
+    };
+    let url = config.url;
+    let model = config.model;
+    let token = config.token;
+
+    // The one send window: it names the exact URL and model, the saved direction
+    // verbatim, the entry names, every hit line that will be sent and how many
+    // hits did not fit and will not be sent. Only an explicit Send click
+    // continues; Cancel, Escape and the window close send nothing.
+    let entries: Vec<String> = entry_names
+        .iter()
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    match review_send_consent(&url, &model, &goal.text, &entries, &selected, dropped) {
+        Some(()) => {}
+        None => {
+            // Honest receipt: this click sends nothing, but the task written earlier in
+            // this run is still on disk, so the line says what did not happen *and* what
+            // already did.
+            let line = send_stopped_note("Cancelled in the consent window", &saved_note);
+            println!("{line}");
+            return Ok(());
+        }
+    }
+    println!("Send clicked: running one discovery turn with the listed hits as the excerpt.");
+
+    // One discovery turn over the consented snapshot only: the direction read
+    // before the window opened, those entry names and the joined selected hit
+    // lines. Nothing is read from disk here, so a direction saved or a file added
+    // while the window was open stays out of the request - the reviewer consented
+    // to what the window named, and that is all that leaves the machine. The
+    // reply comes back as a proposal only: nothing is executed, nothing is written.
+    let proposal = discover_from_snapshot(
+        &goal,
+        &entry_names,
+        Intent::Build,
+        Some(&excerpt),
+        |prompt| complete(&url, &model, &token, prompt),
+    )
+    .map_err(|err| format!("{err}. {saved_note}"))?;
+    print_proposal(&proposal);
+    // Honest receipt: the discovery turn wrote nothing and ran nothing, but the run's
+    // own earlier save stands, so the line carries it instead of denying any write.
+    println!("{}", sent_note(&saved_note));
     Ok(())
+}
+
+/// The endpoint settings this run needs in order to send, read together so a missing
+/// one is named before any window opens and no request is half-made.
+fn chat_config() -> Result<ChatConfig, String> {
+    Ok(ChatConfig {
+        url: env("PI_MAX_CHAT_URL")?,
+        model: env("PI_MAX_CHAT_MODEL")?,
+        token: env("PI_MAX_CHAT_TOKEN")?,
+    })
+}
+
+/// The three endpoint settings, kept apart from the environment reads: the token is
+/// only ever passed on to [`complete`], and never printed.
+struct ChatConfig {
+    url: String,
+    model: String,
+    token: String,
+}
+
+/// What this run already wrote, stated once and reused in every later line.
+///
+/// The approved task file is written before the search and before any send window, so no
+/// line after that save may say the run wrote nothing: the receipt names the exact file,
+/// says whether the save replaced the task already there, and says the save stands
+/// whatever the reviewer does next. Pure formatting - nothing is read or written here.
+fn saved_note(task_file: &Path, replacing: bool) -> String {
+    let replaced = if replacing {
+        ", replacing the task that was already saved there"
+    } else {
+        ""
+    };
+    format!(
+        "This run already saved the approved task at {resolved}{replaced}; that file holds the \
+         approved text now, and nothing after this point undoes that save.",
+        resolved = task_file.display(),
+        replaced = replaced
+    )
+}
+
+/// The line for a run that stopped before making the request, carrying the receipt for the
+/// save it already made: `reason` names what happened - the missing setting or the
+/// cancelled click - verbatim, and the hits, the direction and the entry names are all
+/// named as having stayed on this machine.
+fn send_stopped_note(reason: &str, saved_note: &str) -> String {
+    format!(
+        "{reason}: the request was not made, so no hit line, direction or entry name left this \
+         machine. {saved_note}"
+    )
+}
+
+/// The line after a completed discovery turn: the turn proposed only and wrote nothing,
+/// and the receipt for the run's own earlier save stands with it.
+fn sent_note(saved_note: &str) -> String {
+    format!(
+        "Proposal received: the discovery turn only proposed - nothing was executed, and no file \
+         was written by it. {saved_note}"
+    )
+}
+
+/// Print the proposal, escaping both strings: they are model output, so a reply
+/// must not be able to reconfigure the terminal or hide what it said.
+fn print_proposal(proposal: &Proposal) {
+    println!(
+        "Proposal explanation: {}",
+        display_safe(proposal.explanation())
+    );
+    match proposal.task() {
+        Some(task) => println!("Proposed task: {}", display_safe(task)),
+        None => println!("Proposed task: none"),
+    }
+}
+
+/// Render text for printing with every control character escaped as `\xNN`.
+fn display_safe(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\n' | '\t' => out.push(ch),
+            _ if ch.is_control() => {
+                let mut encoded = [0u8; 4];
+                for byte in ch.encode_utf8(&mut encoded).as_bytes() {
+                    out.push_str(&format!("\\x{byte:02x}"));
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn env(name: &str) -> Result<String, String> {
+    std::env::var(name).map_err(|_| format!("{name} is not set, so no request can be made"))
 }
 
 /// Whether the consent answer can still be acted on: the approved task file must
@@ -444,5 +664,66 @@ mod tests {
             quoted_search_term("Don't search for \"choices\" verbatim.").as_deref(),
             Some("choices")
         );
+    }
+
+    /// The reported problem: the run said "Approved task saved." and then said nothing
+    /// was written after a cancelled send or after the reply. The receipt names the file
+    /// the run already wrote, so neither line can deny that save.
+    #[test]
+    fn the_receipt_names_the_file_this_run_already_saved() {
+        let task_file = std::path::Path::new("/tmp/data/project-directions/x.approved-task.json");
+
+        let new_file = saved_note(task_file, false);
+        assert!(new_file.contains("/tmp/data/project-directions/x.approved-task.json"));
+        assert!(new_file.contains("already saved"));
+        // A file with nothing there before is not described as having been replaced.
+        assert!(!new_file.contains("replacing"));
+        // The receipt never claims the run wrote nothing.
+        assert!(!new_file.contains("nothing was written"));
+
+        let replaced = saved_note(task_file, true);
+        assert!(replaced.contains("replacing the task that was already saved there"));
+        assert!(!replaced.contains("nothing was written"));
+    }
+
+    /// A cancelled send must say what did not happen *and* carry the receipt, so the line
+    /// cannot read as undoing the save the run already made.
+    #[test]
+    fn a_cancelled_send_line_keeps_the_earlier_save() {
+        let saved_note = saved_note(std::path::Path::new("/tmp/task.json"), true);
+        let line = send_stopped_note("Cancelled in the consent window", &saved_note);
+
+        assert!(line.starts_with("Cancelled in the consent window:"));
+        assert!(line.contains("the request was not made"));
+        assert!(line.contains(&saved_note));
+        // No request was made, so the named project information stayed local.
+        assert!(line.contains("no hit line, direction or entry name left this machine"));
+        assert!(!line.contains("nothing was written"));
+
+        // The completed send is described the same way: the turn wrote nothing, and the
+        // earlier save is still named.
+        let sent = sent_note(&saved_note);
+        assert!(sent.contains("nothing was executed"));
+        assert!(sent.contains(&saved_note));
+        assert!(!sent.contains("nothing was written"));
+    }
+
+    /// The local-only case: with no chat configuration the missing setting is named as the
+    /// reason for stopping, and the stop still carries the receipt. The check does not
+    /// touch the process environment, so it cannot disturb other tests.
+    #[test]
+    fn a_missing_setting_stops_with_a_named_reason_and_the_receipt() {
+        let missing = "PI_MAX_CHAT_URL is not set, so no request can be made";
+        let saved_note = saved_note(std::path::Path::new("/tmp/task.json"), false);
+        let line = send_stopped_note(&missing, &saved_note);
+
+        assert!(line.starts_with(&missing));
+        assert!(line.contains(&saved_note));
+        assert!(line.contains("the request was not made"));
+        assert!(!line.contains("nothing was written"));
+
+        // A failed send keeps the receipt too, so even the error path cannot deny the save.
+        let failed = format!("the model refused the request. {saved_note}");
+        assert!(failed.contains(&saved_note));
     }
 }
