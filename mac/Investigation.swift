@@ -4,13 +4,15 @@ struct InvestigationDraft: Identifiable {
     let id = UUID()
     let text: String
     let task: Bool
+    var output = ""
 }
 
 struct InvestigationSheet: View {
     let root: String
     let task: Bool
     @State var question: String
-    let begin: (String, String, String) -> Void
+    @State var output: String
+    let begin: (String, String, String, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var folder = ""
     @State private var suffix = ""
@@ -22,7 +24,7 @@ struct InvestigationSheet: View {
     @State private var error = ""
 
     private func read() {
-        let input = ["op":"snapshot", "root":root, "folder":folder, "suffix":suffix, "answer":question,
+        let input = ["op":"snapshot", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
         error = ""
@@ -54,7 +56,7 @@ struct InvestigationSheet: View {
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
-                Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
+                Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
                 Text("Up to 6 requests of 16,000 bytes each, including earlier results. No new requests after 90 seconds. No commands or changes. This starts a separate conversation without Direction or the saved plan.")
                 HStack(alignment: .top, spacing: 12) {
                     List(selection: $selection) {
@@ -79,12 +81,16 @@ struct InvestigationSheet: View {
                     Button("Start over", action: forget)
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
-                    Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question) }.buttonStyle(.borderedProminent)
+                    Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output) }.buttonStyle(.borderedProminent)
                 }
             } else {
                 if task && !adding {
                     Text("Describe the outcome. Qwen will investigate and suggest one file to change. You review the edit separately.")
-                    TextEditor(text: $question).font(.body).frame(height: 86).accessibilityLabel("Task description")
+                    TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
+                    if !output.isEmpty {
+                        Text("Check output · remove private details. Each request can include this excerpt.").bold()
+                        TextEditor(text: $output).font(.callout.monospaced()).frame(height: 86).accessibilityLabel("Task check output")
+                    }
                 } else {
                     Text(task ? "Task" : "Question").bold()
                     ScrollView {
@@ -111,6 +117,6 @@ struct InvestigationSheet: View {
                         .disabled(folder.isEmpty || suffix.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.padding(22).frame(width: 735, height: 510).disabled(reading).interactiveDismissDisabled()
+        }.padding(22).frame(width: 735, height: output.isEmpty ? 510 : 590).disabled(reading).interactiveDismissDisabled()
     }
 }

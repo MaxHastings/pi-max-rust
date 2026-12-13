@@ -55,7 +55,7 @@ with a recognized final task line. Edit the description and select folders
 as for Investigate. Read locally prepares a preview. Allow and propose
 authorizes the bounded investigation above. Qwen can suggest one file
 and focus line by number only after receiving that nonblank line. The suggestion
-may still be wrong. After failure or stop, Retry task reopens the description. Select
+may still be wrong. If no draft is available, Retry task reopens the description. Select
 the scope again and review before sharing. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
@@ -92,6 +92,16 @@ Prepare correction starts with the last 16 lines. Edit out private details
 before choosing Use excerpt. Review the entire request and target before
 sending. Closing without using an excerpt puts only the command and status
 in the session timeline. Run again explicitly to check a correction.
+
+If the target is unclear, choose Investigate failure in the edit draft.
+Review the task and trim the check output to at most 2,400 bytes. Choose
+folders and extensions, then Read locally. No path in a log grants access.
+Allow and propose can send the reviewed excerpt on every lookup in this
+task. Matching Rust declaration names can use words from the excerpt.
+Retry task requires a new scope. Draft edit attaches the same excerpt
+to the proposed target. Check the fresh source and remove the attachment
+if needed before reviewing the edit request. Cancel before sharing to
+return to the original edit draft.
 
 ## Reviewing a single file edit
 

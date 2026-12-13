@@ -31,6 +31,7 @@ private struct Turn: Identifiable {
     let message: String
     var response = ""
     var failure = ""
+    var taskOutput = ""
     var task: String?
     var focus = ""
     var suggestedFile: String?
@@ -441,12 +442,12 @@ private struct Workspace: View {
         activeTurn = nil
     }
 
-    private func send(_ prompt: String, scope: String = "", correction: String? = nil) {
+    private func send(_ prompt: String, scope: String = "", taskOutput: String = "", correction: String? = nil) {
         let question = request?["question"]
         request = nil
         let typed = ["Ask", "Ask with plan", "Reply", "Edit", "Task", "Investigate"].contains(action)
         let message = correction ?? question ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
-        turns.append(Turn(label: action, message: message))
+        turns.append(Turn(label: action, message: message, taskOutput: taskOutput))
         let index = turns.count - 1
         if correction == nil && (question == nil || question == answer) { answer = "" }
         let id = turns[index].id
@@ -581,6 +582,7 @@ private struct Workspace: View {
                                     Button("Draft edit…") {
                                         target = file
                                         focus = turn.focus
+                                        checkOutput = turn.taskOutput
                                         includePlan = false
                                         editingFile = true
                                         answer = turn.message + "\n\n" + instruction
@@ -588,12 +590,6 @@ private struct Workspace: View {
                                 }
                                 if !turn.failure.isEmpty {
                                     Text(verbatim: turn.failure).foregroundStyle(.red)
-                                    if turn.label == "Task" {
-                                        Button("Retry task…") {
-                                            investigation = InvestigationDraft(text: turn.message, task: true)
-                                        }.disabled(busy || editingFile || !answer.isEmpty)
-                                        Text("Review the task and choose a fresh scope.").font(.caption).foregroundStyle(.secondary)
-                                    }
                                     if !turn.shared.isEmpty {
                                         Button(turn.label == "Task" ? "Explain evidence…" : "Retry answer…") { explain(turn) }
                                             .disabled(busy || editingFile || (!answer.isEmpty && answer != turn.message))
@@ -602,6 +598,12 @@ private struct Workspace: View {
                                 } else if !turn.response.isEmpty {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                if turn.label == "Task" && !active && turn.suggestedFile == nil {
+                                    Button("Retry task…") {
+                                        investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput)
+                                    }.disabled(busy || editingFile || !answer.isEmpty)
+                                    Text("Review the task and choose a fresh scope.").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -680,6 +682,9 @@ private struct Workspace: View {
                     if checkOutput.isEmpty {
                         Text("File and instruction only").font(.caption).foregroundStyle(.secondary)
                     } else {
+                        Button("Investigate failure…") {
+                            investigation = InvestigationDraft(text: answer, task: true, output: checkOutput)
+                        }
                         Button("Remove check output") { checkOutput = "" }
                     }
                 } else {
@@ -770,11 +775,13 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(root: root, task: draft.task, question: draft.text) { prompt, scope, text in
+            InvestigationSheet(root: root, task: draft.task, question: draft.text, output: draft.output) { prompt, scope, text, output in
                 investigation = nil
                 action = draft.task ? "Task" : "Investigate"
                 answer = text
-                send(prompt, scope: scope)
+                editingFile = false
+                checkOutput = ""
+                send(prompt, scope: scope, taskOutput: output)
             }
         }
         .sheet(item: $check) { request in

@@ -213,7 +213,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             previous,
         )?;
         snapshot.plan_edit = input["purpose"] == "task";
-        let details = snapshot.preview(field("answer")?)?;
+        let details = snapshot.preview(field("answer")?, field("output").unwrap_or_default())?;
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
         state.investigation = Some(snapshot);
         return Ok(details);
