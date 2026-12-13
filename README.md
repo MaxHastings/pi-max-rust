@@ -1,6 +1,32 @@
 # Pi-Max
 
-Pi-Max is a desktop app for the Pi coding agent.
+This repository contains the Rust rewrite of Pi-Max. The runnable macOS 26
+alpha uses a SwiftUI window backed by Rust. See the [Mac guide](mac/README.md)
+for setup, model access, local storage and known limitations.
+
+## Desktop workflow
+
+Build a separate app bundle with [the local packaging instructions](mac/README.md#local-packaging).
+The script links the Rust library to the Mac window and signs the bundle locally.
+Use a disposable copy of a trusted project while testing the alpha.
+
+1. Open the folder and save a direction. **Build** and **Maintain** prepare
+   read-only requests with the direction and top-level entry names. Review
+   the destination and prompt before choosing **Send**.
+2. For a concrete task, choose **Create task** or **Use as task**. Choose
+   folders and file types, then **Read locally**. Review the snapshot.
+   **Allow and propose** lets Qwen inspect excerpts from that snapshot
+   over up to six requests and suggest a file and line.
+3. Choose **Draft edit** and review the new request, including the current
+   source lines and any attached output. **Send** requests a proposal.
+   Review the diff and proposed file. Only **Apply reviewed change** writes
+   the edit. Each correction needs fresh review and approval.
+4. To verify the project, open **Cargo tests** and review the selected
+   command. Starting it can execute project code. You can explicitly save
+   a result with **Add to plan** and return with **Build from plan**.
+
+The sections below describe the underlying library and its optional
+standalone review window. Their approval controls differ from the Mac app.
 
 ## Current Rust library
 
@@ -43,11 +69,3 @@ The proposal explanation is shown separately from the editable text, and typed w
 exactly, so only Start task can approve. Cancel and Escape are the safe default, an invalid task
 keeps your edits and explains why, and nothing is ever executed by the window. Build it with
 `cargo build --offline --features macos-review` and call it from the main thread.
-
-## Desktop workflow
-
-You open a local project and optionally enter a project direction. Build, Maintain, and
-Create task each produce an editable draft. Build and Maintain inspect the project before
-proposing. Only Start task approves work. Review opens
-the diff captured for a turn. Request fix prepares another draft and you decide when to start
-it. Changing course means editing the direction and choosing Save & Build or Save & Maintain.
