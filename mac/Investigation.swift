@@ -26,6 +26,7 @@ struct InvestigationSheet: View {
     @State private var files: [[String]] = []
     @State private var selection = -1
     @State private var reading = false
+    @State private var priorNames = ""
     @State private var adding = false
     @State private var error = ""
 
@@ -111,7 +112,7 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        let input = ["op":"snapshot", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let input = ["op":"snapshot", "refresh": files.isEmpty ? (reuse ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
@@ -157,7 +158,7 @@ struct InvestigationSheet: View {
     var body: some View {
         if let prompt = catalog["prompt"], let id = catalog["scope"] {
             sourceNames(prompt, id)
-        } else if let reuse {
+        } else if let reuse, files.isEmpty {
             if let prompt = review["prompt"] {
                 RequestReview(action: planRevision == nil ? "Clarification" : "Clarification with plan", request: review, prompt: prompt,
                               cancel: forget, send: { begin(prompt, reuse, question, output, planRevision) })
@@ -165,13 +166,20 @@ struct InvestigationSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Clarify task").font(.title2.bold())
                     Text(verbatim: root).textSelection(.enabled)
-                    Text("Revise the goal using only the earlier task’s returned lines. Start a new task for fresh or additional source.")
+                    Text("Review clarification uses only earlier results. For new lookups, read the current files below and review a fresh snapshot before sharing.")
                     if priorPlan != nil {
-                        Toggle("Include the same saved plan in this request", isOn: $includePlan)
+                        Toggle("Include the same saved plan in each request", isOn: $includePlan)
                     }
                     taskFields
+                    ScrollView {
+                        Text(verbatim: priorNames).font(.callout.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 100)
                     if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                     HStack {
+                        Button("Read same files locally", action: read)
+                            .disabled(priorNames.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if reading { ProgressView().controlSize(.small) }
                         Spacer()
                         Button("Cancel") { forget(); dismiss() }
                         Button("Review clarification") {
@@ -179,7 +187,12 @@ struct InvestigationSheet: View {
                             error = review["error"] ?? ""
                         }.buttonStyle(.borderedProminent)
                     }
-                }.padding(22).frame(width: 710)
+                }.padding(22).frame(width: 710).disabled(reading).interactiveDismissDisabled()
+                    .onAppear {
+                        let result = call(["op":"task_files", "scope":reuse])
+                        priorNames = result["names"] ?? ""
+                        error = result["error"] ?? ""
+                    }
             }
         } else {
             investigation
@@ -219,7 +232,7 @@ struct InvestigationSheet: View {
                         error = ""
                         adding = true
                     }.disabled(files.count >= 12)
-                    Button("Start over", action: forget)
+                    Button(reuse == nil ? "Start over" : "Back to task", action: forget)
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
                     Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output, planRevision) }.buttonStyle(.borderedProminent)

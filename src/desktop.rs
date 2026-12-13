@@ -24,7 +24,7 @@ struct Session {
     preview: Option<String>,
     investigation: Option<investigation::Snapshot>,
     catalog: Option<investigation::catalog::Catalog>,
-    last_task: Option<(String, investigation::Evidence)>,
+    last_task: Option<investigation::TaskRecord>,
     reconsider: Option<String>,
     edit: Option<edit::Edit>,
     review: Option<edit::Review>,
@@ -249,19 +249,24 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.catalog = Some(names);
         return Ok(result);
     }
-    if op == "clarify_task" {
+    if matches!(op, "clarify_task" | "task_files") {
         if state.review.is_some() || state.edit.is_some() || state.preview.is_some() {
             return Err("Finish the current review first.".into());
         }
         let id = field("scope")?;
-        let (_, evidence) = state
+        let task = state
             .last_task
             .as_ref()
-            .filter(|(key, _)| key == id)
+            .filter(|task| task.id == id)
             .ok_or("Earlier task evidence is unavailable. Start a new task.")?;
+        if op == "task_files" {
+            return Ok(json!({"names":task.paths.join("\n")}));
+        }
         let root = PathBuf::from(field("root")?);
         let context = plan::Plan::selected(&profile, &root, input)?;
-        let prompt = evidence.clarification(field("answer")?, field("output")?, context)?;
+        let prompt = task
+            .evidence
+            .clarification(field("answer")?, field("output")?, context)?;
         let mut details = state.preview(prompt)?;
         state.reconsider = Some(id.into());
         details["scope"] = json!(id);
@@ -280,7 +285,21 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if catalog.is_none() && input["catalog"].as_str().is_some_and(|id| !id.is_empty()) {
             return Err("File suggestions expired. Review names again.".into());
         }
-        let mut snapshot = if let Some(names) = catalog {
+        let mut snapshot = if let Some(id) = input["refresh"].as_str().filter(|id| !id.is_empty()) {
+            if previous.is_some()
+                || catalog.is_some()
+                || input["purpose"] != "task"
+                || state.preview.is_some()
+            {
+                return Err("Finish reviewing the current request first.".into());
+            }
+            state
+                .last_task
+                .as_ref()
+                .filter(|task| task.id == id)
+                .ok_or("Earlier file list expired. Start a new task.")?
+                .refresh(&root)?
+        } else if let Some(names) = catalog {
             names.read(&root, field("catalog")?, field("approved")?)?
         } else {
             investigation::Snapshot::read(&root, field("folder")?, field("suffix")?, previous)?
@@ -405,7 +424,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             rows.retain_completed();
             if snapshot.plan_edit && rows.reusable() {
                 reply["taskEvidence"] = json!(scope);
-                state.last_task = Some((scope.into(), rows));
+                state.last_task = Some(snapshot.into_record(rows));
             }
             return Ok(reply);
         }
@@ -425,12 +444,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Ok(result);
         }
         if let Some(id) = reconsider {
-            let (_, evidence) = state
+            let task = state
                 .last_task
                 .as_mut()
-                .filter(|(key, _)| *key == id)
+                .filter(|task| task.id == id)
                 .ok_or("Task evidence expired.")?;
-            let mut result = evidence.reconsider(&prompt, &reply)?;
+            let mut result = task.evidence.reconsider(&prompt, &reply)?;
             result["taskEvidence"] = json!(id);
             state.conversation = None;
             return Ok(result);

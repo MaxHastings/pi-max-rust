@@ -104,9 +104,18 @@ the project and start from the current version.
 Edit the goal and any attached output, then
 review the request. Send makes one request with the earlier lookup rows.
 It skips the previous proposal, unread file contents and new searches.
-The rows may be stale. Start a new task for fresh evidence. A revised
+The rows may be stale. A revised
 proposal must still point to an inspected line. Clarifying a task leaves
 Direction unchanged and grants no permission to edit.
+
+If the earlier lookups missed the relevant code, edit the goal in the same
+sheet and choose **Read same files locally**. The last task with reusable
+evidence keeps its relative file names in memory. Native rereads those
+paths in the same project, including any replacements. A missing or linked
+file blocks the refresh. New neighboring files stay out. Inspect the current
+contents and first request before **Allow and propose**. This starts a new
+bounded investigation without the earlier rows or proposal. Cancel sends
+nothing. Back to task returns to your draft.
 
 Draft edit fills in the file and your original task without investigation
 excerpts. When the task used a saved plan, its revision is selected for

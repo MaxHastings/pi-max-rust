@@ -637,7 +637,7 @@ private struct Workspace: View {
                                     Button(turn.failure.isEmpty ? "Clarify task…" : "Retry proposal…") {
                                         investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput, reuse: key, planRevision: turn.taskPlan)
                                     }.disabled(busy || editingFile || !answer.isEmpty)
-                                    Text("Review one request with earlier evidence. No new lookups.").font(.caption).foregroundStyle(.secondary)
+                                    Text("Reuse earlier evidence or investigate the same files again.").font(.caption).foregroundStyle(.secondary)
                                 }
                                 if turn.label == "Task" && !active && turn.suggestedFile == nil {
                                     Button(turn.taskEvidence == nil ? "Retry task…" : "Start fresh task…") {

@@ -68,6 +68,42 @@ pub(super) struct Snapshot {
     folders: HashSet<(u64, u64, String)>,
 }
 
+// Keep names for a deliberate local refresh, never the full source snapshot.
+pub(super) struct TaskRecord {
+    pub(super) id: String,
+    pub(super) evidence: Evidence,
+    pub(super) paths: Vec<String>,
+    project: (u64, u64),
+}
+
+impl TaskRecord {
+    pub(super) fn refresh(&self, root: &Path) -> Result<Snapshot, String> {
+        let changed = "Project changed. Start a new task.";
+        if root.canonicalize().as_deref().ok() != Some(root)
+            || !root
+                .metadata()
+                .is_ok_and(|m| (m.dev(), m.ino()) == self.project)
+        {
+            return Err(changed.into());
+        }
+        let mut files = Vec::new();
+        let mut remaining = MAX_BYTES;
+        for name in &self.paths {
+            evidence::check_path(name)?;
+            let text = read_file(&root.join(name), files.len(), &mut remaining, None)?
+                .ok_or_else(|| format!("Cannot reuse {name}. Choose a new scope."))?;
+            files.push((name.clone(), text));
+        }
+        Ok(Snapshot {
+            files,
+            project: self.project,
+            folders: HashSet::new(),
+            plan_edit: true,
+            id: ID.fetch_add(1, Ordering::Relaxed).to_string(),
+        })
+    }
+}
+
 // Lookup requests and final explanations share the same question and
 // evidence suffix. Reusing it never grants another round of lookups.
 pub(super) fn explanation(previous: &str) -> Result<String, String> {
@@ -223,6 +259,15 @@ fn read_file(
 }
 
 impl Snapshot {
+    pub(super) fn into_record(self, evidence: Evidence) -> TaskRecord {
+        TaskRecord {
+            id: self.id,
+            evidence,
+            paths: self.files.into_iter().map(|(name, _)| name).collect(),
+            project: self.project,
+        }
+    }
+
     pub(super) fn read(
         root: &Path,
         folder: &str,
@@ -547,6 +592,33 @@ impl Snapshot {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn fresh_scope_reads_only_previous_names_and_needs_new_authorization() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let file = root.join("src.rs");
+        fs::write(&file, "old").unwrap();
+        let first = Snapshot::read(&root, ".", "rs", None).unwrap();
+        let record = first.into_record(Evidence::default());
+        fs::write(&file, "current").unwrap();
+        fs::write(root.join("other.rs"), "private").unwrap();
+        let fresh = record.refresh(&root).unwrap();
+        assert!(!fresh.matches(&record.id));
+        assert!(fresh.plan_edit);
+        fs::write(&file, "later").unwrap();
+        assert_eq!(fresh.files, [("src.rs".to_owned(), "current".to_owned())]);
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path().canonicalize().unwrap();
+        fs::write(other.join("src.rs"), "other").unwrap();
+        assert!(record.refresh(&other).is_err());
+        fs::write(&file, "a".repeat(MAX_BYTES + 1)).unwrap();
+        assert!(record.refresh(&root).is_err());
+        fs::rename(&file, root.join("moved")).unwrap();
+        assert!(record.refresh(&root).is_err());
+        symlink(root.join("other.rs"), &file).unwrap();
+        assert!(record.refresh(&root).is_err());
+    }
 
     #[test]
     fn explanation_reuses_only_the_question_and_existing_results() {
