@@ -15,8 +15,8 @@ pub mod proposal;
 pub mod chat;
 
 pub use proposal::{
-    build, build_prompt, discover, ApprovedTask, Draft, Intent, Proposal, ProposalError,
-    MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
+    build, build_prompt, create_task, discover, ApprovedTask, Draft, Intent, Proposal,
+    ProposalError, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
 };
 
 use std::collections::HashSet;

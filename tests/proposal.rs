@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::fs;
 
 use pi_max::{
-    build, discover, read_project_goal, save_project_goal, Draft, Intent, Proposal, ProposalError,
-    MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
+    build, create_task, discover, read_project_goal, save_project_goal, Draft, Intent, Proposal,
+    ProposalError, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
 };
 
 struct Fixture {
@@ -179,6 +179,55 @@ fn approval_rejects_blank_text_under_js_whitespace_rules() {
             "expected BlankTask for {blank:?}"
         );
     }
+}
+
+#[test]
+fn create_task_opens_a_blank_draft_with_no_explanation_and_no_approval() {
+    let draft = create_task();
+
+    // Nothing is inspected and no completion is called: both fields start empty.
+    assert_eq!(draft.task(), "");
+    assert_eq!(draft.explanation(), "");
+    // The shared approval path rejects the blank text instead of approving it.
+    assert!(matches!(draft.start_task(), Err(ProposalError::BlankTask)));
+}
+
+#[test]
+fn create_task_edits_still_stop_at_the_utf16_task_limit() {
+    let mut draft = create_task();
+
+    draft.edit_task("\u{1f980}".repeat(MAX_TASK_DRAFT_LENGTH / 2));
+    assert!(
+        draft.clone().start_task().is_ok(),
+        "16000 UTF-16 units are allowed"
+    );
+    draft.edit_task("\u{1f980}".repeat(MAX_TASK_DRAFT_LENGTH / 2 + 1));
+    match draft.start_task() {
+        Err(ProposalError::TaskTooLong { length }) => {
+            assert_eq!(length, MAX_TASK_DRAFT_LENGTH + 2)
+        }
+        other => panic!("expected TaskTooLong, got {other:?}"),
+    }
+}
+
+#[test]
+fn create_task_approves_only_the_exact_final_multiline_edit() {
+    let mut draft = create_task();
+
+    draft.edit_task("first line\nsecond line\n");
+    draft.edit_task("\tadd a smoke test\n\ncheck: cargo test --offline  ");
+
+    // Only the last edit is approvable, and it survives byte for byte.
+    assert_eq!(
+        draft.clone().start_task().unwrap().text(),
+        "\tadd a smoke test\n\ncheck: cargo test --offline  "
+    );
+    assert_eq!(draft.explanation(), "");
+    // Consuming the draft approves exactly that text, with no later mutation.
+    assert_eq!(
+        draft.start_task().unwrap().text(),
+        "\tadd a smoke test\n\ncheck: cargo test --offline  "
+    );
 }
 
 #[test]

@@ -285,6 +285,20 @@ impl Proposal {
     }
 }
 
+/// Open a blank editable [`Draft`]: no explanation, no inspection and no
+/// completion.
+///
+/// Nothing is read from the profile or the project root and no completion is
+/// called; the caller supplies the task text with [`Draft::edit_task`]. The
+/// approval path is the shared one, so a blank draft cannot be started and
+/// over-long or final edited text is checked by [`Draft::start_task`].
+pub fn create_task() -> Draft {
+    Draft {
+        explanation: String::new(),
+        task: String::new(),
+    }
+}
+
 /// The editable task text a proposal carries. Editing replaces the text; the
 /// last edit is what [`Draft::start_task`] may approve.
 #[derive(Debug, Clone, PartialEq, Eq)]
