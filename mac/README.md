@@ -266,9 +266,13 @@ can change since investigation. The local file and result must each fit
 to send and any attached plan. Standalone edits omit Direction, the plan and previous messages. A successful edit
 proposal ends the prior reply context. Send does not authorize a write.
 
-Review the diff and Proposed file. For a correction, type what needs changing
+One proposal can change several separate ranges within the shared lines,
+for example a function and its regression test. Each range refers to the
+original file. Native rejects overlapping or out-of-order edits. Review
+the entire diff and Proposed file. Testing, correction and approval cover
+the whole proposal together. For a correction, type what needs changing
 and choose Review correction. Check the original instruction, reviewed source,
-previous replacement range and lines, and your correction. Back to change keeps your note without
+previous replacement ranges and lines, and your correction. Back to change keeps your note without
 sending. Send retires the displayed proposal, even if the next request fails.
 If sending fails or you stop the reply, the retired diff and your note
 return for reference in this window. Review the request again to retry,
