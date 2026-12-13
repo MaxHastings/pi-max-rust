@@ -52,7 +52,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAlertThirdButtonReturn, NSApplication,
     NSApplicationActivationOptions, NSApplicationActivationPolicy, NSAutoresizingMaskOptions,
-    NSBorderType, NSButton, NSRunningApplication, NSScrollView, NSTextView, NSWindow,
+    NSBorderType, NSButton, NSRunningApplication, NSScrollView, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSUTF8StringEncoding};
 
@@ -585,6 +585,46 @@ pub fn send_consent_texts(
     matches: &[SearchMatch],
     dropped: usize,
 ) -> (String, String) {
+    send_consent_body(url, model, direction, entries, matches, dropped, None)
+}
+
+/// The same wording as [`send_consent_texts`], plus the follow-up conversation:
+/// when the request continues the model's question, both the question and the
+/// reviewer's typed answer are named verbatim alongside the direction, the entry
+/// names and the hit lines - the request carries both, so the reviewer sees every
+/// piece of conversation text that would leave the machine before the send.
+pub fn send_consent_texts_with_answer(
+    url: &str,
+    model: &str,
+    direction: &str,
+    entries: &[String],
+    matches: &[SearchMatch],
+    dropped: usize,
+    question_and_answer: (&str, &str),
+) -> (String, String) {
+    send_consent_body(
+        url,
+        model,
+        direction,
+        entries,
+        matches,
+        dropped,
+        Some(question_and_answer),
+    )
+}
+
+/// The shared send-consent wording builder: `follow_up` is `None` for a
+/// first-turn request and `Some((question, answer))` for a follow-up that resends
+/// the model's question together with the reviewer's typed answer.
+fn send_consent_body(
+    url: &str,
+    model: &str,
+    direction: &str,
+    entries: &[String],
+    matches: &[SearchMatch],
+    dropped: usize,
+    follow_up: Option<(&str, &str)>,
+) -> (String, String) {
     let mut body = String::new();
     body.push_str(&format!(
         "{SEND_CONSENT_GO_BUTTON} sends this request to the model at {url} using model {model}. \
@@ -637,6 +677,14 @@ pub fn send_consent_texts(
             found = found
         ));
     }
+    if let Some((question, answer)) = follow_up {
+        body.push_str(&format!(
+            "The model's question from the first turn, sent verbatim again in this request:\n\
+             {question}\n\n\
+             Your answer to that question, sent verbatim, every character you typed:\n\
+             {answer}\n\n"
+        ));
+    }
     body.push_str(
         "Cancel or Escape sends nothing: the request is not made and nothing is written.",
     );
@@ -679,7 +727,33 @@ pub fn send_consent_window(
     matches: &[SearchMatch],
     dropped: usize,
 ) -> (String, String, String) {
-    let (message, panel) = send_consent_texts(url, model, direction, entries, matches, dropped);
+    send_consent_window_with_answer(url, model, direction, entries, matches, dropped, None)
+}
+
+/// The same window placement as [`send_consent_window`], with the follow-up
+/// question and typed answer named in the body note when `follow_up` is `Some`,
+/// so the reviewer knows both are listed in the scrollable panel too.
+pub fn send_consent_window_with_answer(
+    url: &str,
+    model: &str,
+    direction: &str,
+    entries: &[String],
+    matches: &[SearchMatch],
+    dropped: usize,
+    follow_up: Option<(&str, &str)>,
+) -> (String, String, String) {
+    let (message, panel) = match follow_up {
+        Some((question, answer)) => send_consent_texts_with_answer(
+            url,
+            model,
+            direction,
+            entries,
+            matches,
+            dropped,
+            (question, answer),
+        ),
+        None => send_consent_texts(url, model, direction, entries, matches, dropped),
+    };
     let mut informative = SEND_CONSENT_BODY_NOTE
         .replace("{SEND_CONSENT_GO_BUTTON}", SEND_CONSENT_GO_BUTTON)
         .replace("{url}", url)
@@ -702,6 +776,12 @@ pub fn send_consent_window(
             )
         };
         informative.push_str(&sentence);
+    }
+    if follow_up.is_some() {
+        informative.push_str(
+            " The model's question and your typed answer are listed verbatim in the panel below \
+             as well.",
+        );
     }
     (message, informative, panel)
 }
@@ -729,14 +809,32 @@ pub fn review_send_consent(
     matches: &[SearchMatch],
     dropped: usize,
 ) -> Option<()> {
+    review_send_consent_with_answer(url, model, direction, entries, matches, dropped, None)
+}
+
+/// The same send-consent window for a follow-up turn: `follow_up` carries the
+/// model's question and the reviewer's typed answer, and both are named verbatim
+/// in the listing, so nothing leaves the machine before the reviewer has seen the
+/// URL, the model, the direction, the hit lines, the question and the answer
+/// together - every piece the follow-up request actually carries.
+pub fn review_send_consent_with_answer(
+    url: &str,
+    model: &str,
+    direction: &str,
+    entries: &[String],
+    matches: &[SearchMatch],
+    dropped: usize,
+    follow_up: Option<(&str, &str)>,
+) -> Option<()> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
     let app = NSApplication::sharedApplication(mtm);
     // Same foreground setup as every other window here.
     prepare_application(&app);
 
-    let (message, informative, panel) =
-        send_consent_window(url, model, direction, entries, matches, dropped);
+    let (message, informative, panel) = send_consent_window_with_answer(
+        url, model, direction, entries, matches, dropped, follow_up,
+    );
     let alert = NSAlert::new(mtm);
     // Warning, not informational: this click is the one send that leaves the
     // machine.
@@ -758,6 +856,126 @@ pub fn review_send_consent(
 
     // Only the explicit Send click sends; everything else answers None.
     send_consent_choice(alert.runModal() == NSAlertSecondButtonReturn)
+}
+
+/// The button the clarification window acts on. The wording names the action by
+/// this exact title, and the window builds its button from the same constant. The
+/// title carries no "send": the click only opens the consent window, so it cannot
+/// read as the send itself.
+const CLARIFICATION_CONTINUE_BUTTON: &str = "Review answer";
+
+/// The words the clarification window uses: a short headline stating that the
+/// reply asked a question, and a body that says the reply is shown verbatim in
+/// the read-only panel above, that the answer is typed in the editable box below
+/// it, that nothing is sent from this window, and that the send only happens in
+/// the send-consent window naming everything leaving the machine - the question
+/// and the typed answer included.
+pub fn clarification_texts() -> (String, String) {
+    (
+        "The reply asked a question instead of proposing a task.".to_string(),
+        format!(
+            "The model's reply is shown verbatim in the read-only panel above: every character it \
+             sent, unchanged. Type your answer to its question in the editable box below it.\n\n\
+             {CLARIFICATION_CONTINUE_BUTTON} sends nothing: no request is made here. It opens the \
+             send-consent window naming the exact URL, the model, the direction, the hit lines, the \
+             model's question and your typed answer, and only an explicit Send there makes the \
+             follow-up request. Cancel or Escape ends the run: the follow-up request is not made, \
+             your answer stays on this machine, and whatever this run already saved is kept.",
+        ),
+    )
+}
+
+/// The clarification panel: the reply verbatim in a read-only scrollable view on
+/// top, the editable answer box below it, both inside one container view so a
+/// single window carries the question and the answer. Returned as the accessory
+/// and the answer text view, so the typed answer can be read back unchanged.
+fn clarification_panel(
+    mtm: &MainThreadMarker,
+    reply: &str,
+    typed: &str,
+) -> (Retained<NSView>, Retained<NSTextView>) {
+    const GAP: f64 = 8.0;
+    let container = NSView::new(*mtm);
+    container.setFrame(NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(EDITOR_MIN.width, EDITOR_MIN.height * 2.0 + GAP),
+    ));
+
+    // The reply, unchanged and read-only, above the answer box.
+    let reply_view = read_only_view(mtm, reply);
+    reply_view.setFrame(NSRect::new(
+        NSPoint::new(0.0, EDITOR_MIN.height + GAP),
+        EDITOR_MIN,
+    ));
+
+    // The editable answer box below it, starting from what was typed on an earlier
+    // blank attempt so nothing typed is dropped.
+    let (answer_view, answer_text) = editor(mtm, typed);
+
+    container.addSubview(&reply_view);
+    container.addSubview(&answer_view);
+    (container, answer_text)
+}
+
+/// Show the model's question with an editable answer box, blocking the calling
+/// main thread, and return the typed answer when it is confirmed.
+///
+/// The reply is shown verbatim in the read-only scrollable panel above the answer
+/// box, so the reviewer reads the exact question before answering. `Some(answer)`
+/// comes only from an explicit Review answer click with a non-blank answer, exactly
+/// as typed; Cancel, Escape and the window close return `None`, so no follow-up
+/// request is made. A blank answer is refused with a keep-editing alert and the
+/// box stays open with the edits, so nothing is sent as a request by accident.
+///
+/// Nothing is sent from this window: the send itself happens only in the
+/// send-consent window the caller opens next. Nothing is read or written here.
+pub fn review_clarification(reply: &str) -> Option<String> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here.
+    prepare_application(&app);
+
+    let (message, informative) = clarification_texts();
+    let mut typed = String::new();
+
+    loop {
+        let (panel, answer_text) = clarification_panel(&mtm, reply, &typed);
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&NSString::from_str(&message));
+        alert.setInformativeText(&NSString::from_str(&informative));
+        alert.setAccessoryView(Some(&panel));
+
+        // Cancel first, so it is the default button and the Escape target; the
+        // continue click needs its own explicit click.
+        let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let _continue: Retained<NSButton> =
+            alert.addButtonWithTitle(&NSString::from_str(CLARIFICATION_CONTINUE_BUTTON));
+
+        alert.layout();
+        focus_editor(&alert.window(), &answer_text);
+
+        if alert.runModal() != NSAlertSecondButtonReturn {
+            return None;
+        }
+
+        // Read the answer back before deciding, so a blank attempt still carries
+        // what was typed into the next iteration.
+        typed = task_text(&answer_text);
+        match fix_note_from_typed(&typed) {
+            Some(answer) => return Some(answer),
+            None => show_keep_editing(
+                &mtm,
+                "No answer sent",
+                &format!(
+                    "Nothing was sent. An empty or blank answer keeps this box open.\n\n\
+                     {CLARIFICATION_CONTINUE_BUTTON} only opens the send-consent window; nothing \
+                     leaves this machine until you approve that send.\n\nYour edits were kept."
+                ),
+            ),
+        }
+    }
 }
 
 /// What the search phrase box says about what Search does and how to decline.

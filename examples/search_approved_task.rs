@@ -46,7 +46,16 @@
 //! lines that fit. The send-consent window (`review_send_consent`) then names the exact
 //! URL and model, the saved direction verbatim, the project root's entry names and every
 //! hit line that would be sent, so the reviewer sees exactly which project information
-//! would leave the machine. Only an explicit Send click runs one discovery turn over
+//! would leave the machine. If that reply holds no `Task:` line it is a question,
+//! not a proposal: `review_clarification` shows the reply verbatim in a read-only
+//! panel above an editable answer box, `review_send_consent_with_answer` then names
+//! the exact URL and model, the direction, the entry names, every hit line, the
+//! model's question and the typed answer - the follow-up carries the question
+//! again with the answer, so both are shown before the send - and only an explicit
+//! Send runs `discover_from_snapshot` with
+//! `follow_up = Some((question, answer))` over the same snapshot; Cancel in either
+//! window sends no follow-up, the answer stays on this machine, and the receipt
+//! says the first discovery request already happened earlier in the run. Only an explicit Send click runs one discovery turn over
 //! that same snapshot through [`discover_from_snapshot`], which reads nothing from disk:
 //! a direction saved or a root file added while the consent window was open is never
 //! sent. Cancel, Escape and the window close there send nothing - no request is made - and
@@ -88,7 +97,14 @@
 //! the entry names and every hit line that would be sent: read it, click Send, and the
 //! terminal shows the proposal built from exactly those hit lines; open it again and
 //! press Cancel instead and confirm the line saying no request was made and nothing was
-//! sent - and that it still names the task file this run already saved. Run the same
+//! sent - and that it still names the task file this run already saved. If the reply
+//! asks a question instead of proposing, the clarification window shows it verbatim
+//! above the answer box: type an answer, press Review answer - it sends nothing,
+//! it only opens the consent window - check that the consent window names the URL,
+//! model, direction, the hit lines, the model's question and your typed answer,
+//! then press Send and read the follow-up proposal; press Cancel in either window
+//! and confirm the line saying the follow-up request was not made *and* that the
+//! first discovery request already left this machine earlier in the run. Run the same
 //! flow without `PI_MAX_CHAT_URL` set: the search and the results window still work, and
 //! the run then stops before sending with success, naming the missing setting and the
 //! saved task rather than failing. Leave the search
@@ -105,11 +121,11 @@ use pi_max::proposal::{
     create_task, discover_from_snapshot, excerpt_from_matches, select_matches_for_excerpt, Intent,
     Proposal,
 };
-use pi_max::review::review_send_consent;
+use pi_max::review::{review_clarification, review_send_consent, review_send_consent_with_answer};
 use pi_max::{
     approved_task_file, inspect_project, read_approved_task, read_project_goal,
     review_consent_stale, review_draft_for_task_search, review_search, review_task_search_consent,
-    save_approved_task, search_workspace_text,
+    save_approved_task, search_workspace_text, ProjectGoal, SearchMatch,
 };
 
 fn main() -> ExitCode {
@@ -327,11 +343,152 @@ fn run() -> Result<(), String> {
         |prompt| complete(&url, &model, &token, prompt),
     )
     .map_err(|err| format!("{err}. {saved_note}"))?;
+
+    // The clarification branch: the first reply holds no `Task:` line, so it is a
+    // question rather than a proposal. Show it verbatim with an editable answer
+    // box, consent to the follow-up, and continue the same turn over the same
+    // snapshot - no disk read, no restart, no rewriting of the saved direction.
+    if proposal.task().is_none() {
+        return clarify_then_send(
+            ConsentedSnapshot {
+                goal: &goal,
+                entry_names: &entry_names,
+                excerpt: &excerpt,
+                selected: &selected,
+                dropped,
+            },
+            proposal.explanation(),
+            &ChatConfig { url, model, token },
+            &saved_note,
+        );
+    }
+
     print_proposal(&proposal);
     // Honest receipt: the discovery turn wrote nothing and ran nothing, but the run's
     // own earlier save stands, so the line carries it instead of denying any write.
     println!("{}", sent_note(&saved_note));
     Ok(())
+}
+
+/// The clarification branch: the first reply asked a question instead of proposing.
+///
+/// `question` is the reply verbatim - what the model asked; `config` carries the
+/// endpoint the caller's environment supplies and `saved_note` the receipt for the
+/// save this run already made. The clarification window
+/// shows it unchanged above an editable answer box; Cancel, Escape and the window
+/// close there end the run with the follow-up request unmade and the answer local.
+/// The send-consent window then names the exact URL and model, the direction, the
+/// entry names, every hit line, the model's question and the typed answer - the
+/// follow-up resends the question with the answer, so both are shown - and only an
+/// explicit Send continues the same discovery turn over the same snapshot with
+/// `follow_up = Some((question, answer))`. Nothing is read from disk here, so the
+/// consented values are exactly what leaves the machine.
+fn clarify_then_send(
+    snapshot: ConsentedSnapshot<'_>,
+    question: &str,
+    config: &ChatConfig,
+    saved_note: &str,
+) -> Result<(), String> {
+    let ChatConfig { url, model, token } = config;
+    let ConsentedSnapshot {
+        goal,
+        entry_names,
+        excerpt,
+        selected,
+        dropped,
+    } = snapshot;
+    println!("The reply asked a question; opening the clarification window.");
+    let answer = match review_clarification(question) {
+        Some(answer) => answer,
+        None => {
+            // Honest receipt: no follow-up was made, the answer stayed local, but the
+            // task this run saved earlier stands.
+            let line = clarification_cancelled_note(saved_note);
+            println!("{line}");
+            return Ok(());
+        }
+    };
+
+    let entries: Vec<String> = entry_names
+        .iter()
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    match review_send_consent_with_answer(
+        url,
+        model,
+        &goal.text,
+        &entries,
+        selected,
+        dropped,
+        Some((question, &answer)),
+    ) {
+        Some(()) => {}
+        None => {
+            // Honest receipt: the follow-up is not sent, but the first discovery
+            // request already happened and already carried the direction, entry
+            // names and hit lines, so the line says which request happened.
+            let line = follow_up_stopped_note("Cancelled in the consent window", saved_note);
+            println!("{line}");
+            return Ok(());
+        }
+    }
+    println!(
+        "Send clicked: continuing the same discovery turn with the question and the typed answer."
+    );
+
+    let proposal = discover_from_snapshot(
+        goal,
+        entry_names,
+        Intent::Build,
+        Some(excerpt),
+        Some((question, &answer)),
+        |prompt| complete(url, model, token, prompt),
+    )
+    .map_err(|err| format!("{err}. {saved_note}"))?;
+    print_proposal(&proposal);
+    println!("{}", sent_note(saved_note));
+    Ok(())
+}
+
+/// The consented snapshot: everything the send-consent window named and the
+/// follow-up request carries - the direction, the entry names, the joined selected
+/// hit lines and how many hits did not fit - held together so the clarification
+/// branch takes one value. Pure data: nothing is read, written or sent from it.
+struct ConsentedSnapshot<'a> {
+    goal: &'a ProjectGoal,
+    entry_names: &'a [std::ffi::OsString],
+    excerpt: &'a str,
+    selected: &'a [SearchMatch],
+    dropped: usize,
+}
+
+/// The line for a run cancelled in the clarification window: the follow-up request
+/// was not made and the typed answer stayed on this machine, while the receipt says
+/// the first discovery request already happened earlier in this run, carried the
+/// direction, the entry names and the hit lines, and the receipt for the save this
+/// run already made stands with it.
+fn clarification_cancelled_note(saved_note: &str) -> String {
+    format!(
+        "Cancelled in the clarification window: the follow-up request was not made, so the typed \
+         answer stayed on this machine. The first discovery request was already made earlier in \
+         this run and already carried the direction, the entry names and the hit lines; nothing \
+         after this point sends anything further. {saved_note}"
+    )
+}
+
+/// The line for a run stopped before the follow-up request: `reason` names what
+/// happened, the follow-up (the model's question and the typed answer) did not go
+/// out, and the receipt says which request already happened - the first discovery
+/// request, made earlier in this run, which carried the direction, the entry names
+/// and the hit lines. Cancelling here cannot claim nothing left the machine: the
+/// first request already did.
+fn follow_up_stopped_note(reason: &str, saved_note: &str) -> String {
+    format!(
+        "{reason}: the follow-up request was not made, so the model's question and the typed \
+         answer were not sent again. The first discovery request was already made earlier in this \
+         run and already carried the direction, the entry names and the hit lines; nothing after \
+         this point sends anything further. {saved_note}"
+    )
 }
 
 /// The endpoint settings this run needs in order to send, read together so a missing
@@ -707,6 +864,95 @@ mod tests {
         assert!(sent.contains("nothing was executed"));
         assert!(sent.contains(&saved_note));
         assert!(!sent.contains("nothing was written"));
+    }
+
+    /// The clarification branch: a cancelled answer keeps the receipt and never claims
+    /// a request was made, and the answer stays local.
+    #[test]
+    fn a_cancelled_clarification_line_keeps_the_earlier_save() {
+        let saved_note = saved_note(std::path::Path::new("/tmp/task.json"), true);
+        let line = clarification_cancelled_note(&saved_note);
+
+        assert!(line.starts_with("Cancelled in the clarification window:"));
+        assert!(line.contains("the follow-up request was not made"));
+        assert!(line.contains("the typed answer stayed on this machine"));
+        assert!(line.contains(&saved_note));
+        assert!(!line.contains("nothing was written"));
+    }
+
+    /// The clarification window's wording names its own button, says the click
+    /// sends no request, and points at the consent window, so the button title
+    /// itself cannot read as the send.
+    #[test]
+    fn the_clarification_window_wording_sends_nothing_by_itself() {
+        let (headline, body) = pi_max::review::clarification_texts();
+        assert!(headline.contains("asked a question"), "{headline}");
+        assert!(body.contains("Review answer"), "{body}");
+        // The old title read as an immediate send; the window must not use it.
+        assert!(!body.contains("Send answer"), "{body}");
+        assert!(body.contains("sends nothing"), "{body}");
+        assert!(body.contains("send-consent"), "{body}");
+        assert!(body.contains("verbatim"), "{body}");
+        assert!(body.contains("already saved"), "{body}");
+    }
+
+    /// The reported problem: the follow-up consent omitted the model's question,
+    /// yet the follow-up request carries it. The wording names the question
+    /// verbatim alongside the typed answer, the URL, model, direction and hit
+    /// lines, so every piece leaving the machine is shown before the send.
+    #[test]
+    fn the_follow_up_consent_names_the_question_and_the_typed_answer_verbatim() {
+        let matches = vec![pi_max::SearchMatch {
+            relative_path: "src/lib.rs".to_string(),
+            line_number: 1,
+            line: "fn main() {}".to_string(),
+        }];
+        let (_headline, body) = pi_max::review::send_consent_texts_with_answer(
+            "https://example.invalid/v1/chat/completions",
+            "test-model",
+            "The direction, verbatim.",
+            &["src".to_string()],
+            &matches,
+            0,
+            ("Which window did you mean?", "the Terminal window"),
+        );
+        assert!(
+            body.contains("https://example.invalid/v1/chat/completions"),
+            "{body}"
+        );
+        assert!(body.contains("test-model"), "{body}");
+        assert!(body.contains("The direction, verbatim."), "{body}");
+        assert!(body.contains("src/lib.rs:1: fn main() {}"), "{body}");
+        assert!(body.contains("the Terminal window"), "{body}");
+        assert!(body.contains("sent verbatim"), "{body}");
+        // The question the server saw in the second request must be named too.
+        assert!(body.contains("Which window did you mean?"), "{body}");
+        assert!(body.contains("question"), "{body}");
+    }
+
+    /// The reported problem: after a cancelled follow-up, the receipt claimed no
+    /// direction or hits left the machine, yet the first discovery request had
+    /// already gone. The follow-up stop line says which request already happened
+    /// and never claims nothing left.
+    #[test]
+    fn the_follow_up_stop_line_names_the_request_that_already_happened() {
+        let saved_note = saved_note(std::path::Path::new("/tmp/task.json"), true);
+        let line = follow_up_stopped_note("Cancelled in the consent window", &saved_note);
+
+        assert!(line.starts_with("Cancelled in the consent window:"));
+        assert!(line.contains("the follow-up request was not made"));
+        // Which request already happened is named, not denied.
+        assert!(line.contains("The first discovery request was already made"));
+        assert!(line.contains("already carried the direction, the entry names and the hit lines"));
+        // The false blanket claim is gone: the line never says nothing left.
+        assert!(!line.contains("no hit line, direction or entry name left this machine"));
+        assert!(line.contains(&saved_note));
+
+        // The clarification cancel names the same request history.
+        let clarified = clarification_cancelled_note(&saved_note);
+        assert!(clarified.contains("the follow-up request was not made"));
+        assert!(clarified.contains("The first discovery request was already made"));
+        assert!(clarified.contains(&saved_note));
     }
 
     /// The local-only case: with no chat configuration the missing setting is named as the

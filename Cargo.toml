@@ -58,7 +58,12 @@ required-features = ["macos-review"]
 # acknowledges the hits, they pass through `select_matches_for_excerpt` and
 # `excerpt_from_matches`, and the send-consent window names the exact URL and model, the
 # direction, the entry names and every hit line; only an explicit Send runs one discovery turn
-# over that snapshot - Cancel there sends nothing. The approved task is saved before any of
+# over that snapshot - Cancel there sends nothing. If the reply holds no `Task:` line it is a
+# question: the clarification window shows it verbatim above an editable answer box, the consent
+# window then names the URL, model, direction, hit lines, the model's question and
+# the typed answer, and only an explicit Send continues the same turn with that
+# follow-up - Cancel sends no follow-up, and the receipt names the first discovery
+# request that already happened. The approved task is saved before any of
 # that, so every line after the save names the task file this run already wrote and never says
 # the run wrote nothing, and a run with no `PI_MAX_CHAT_URL`, `PI_MAX_CHAT_MODEL` or
 # `PI_MAX_CHAT_TOKEN` still finishes the local-only search with success, naming the missing
