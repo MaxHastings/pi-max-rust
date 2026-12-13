@@ -30,6 +30,11 @@ ureq = {
 name = "review_turn"
 required-features = ["chat", "macos-review"]
 
+# The file-edit example needs the chat transport, but no native window.
+[[example]]
+name = "propose_file_edit"
+required-features = ["chat"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Minimal features: just what an NSAlert with a scrollable plain NSTextView
 # needs, plus the activation policy and window access that make the alert take
