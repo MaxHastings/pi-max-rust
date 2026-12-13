@@ -364,15 +364,18 @@ original file. Native rejects overlapping or out-of-order edits. Review
 the entire diff and Proposed file. Testing, correction and approval cover
 the whole proposal together. For a correction, type what needs changing
 and choose Review correction. Check the instruction, attached context,
-numbered proposal lines and correction. Line numbers follow the current
-proposal, so they agree with checks run on that copy. Qwen can repair one
-line without repeating earlier edits. Unshared lines remain out of scope
+editable source and correction. Each section begins with its starting
+line in the proposed copy. Qwen quotes the lines to replace. Each quote
+must match exactly once in the editable source. Overlapping edits and
+unfinished drafts are rejected. Each correction reply can use up to
+3,600 tokens. Qwen can repair one line without
+repeating earlier edits. Unshared lines remain out of scope
 as the proposal grows or shrinks. If a proposal removed every editable
 line, review starts again from the original scope as shown in the request.
 For a smaller request, limit the correction to editable lines in the diff.
 This keeps the proposed side of the displayed changes and their context,
 within the existing scope. Other proposed lines stay intact. Attachments
-are still included. Check the numbered lines before sending.
+are still included. Check the editable sections before sending.
 The final diff always compares all changes with the original on disk.
 
 After a correction, **Earlier feedback** shows which notes led to each
@@ -437,7 +440,7 @@ offers a fresh grant under the same request and time limits. Check
 **Entire file** before sending. It shows the current proposed file, or
 the original if the proposal removed every editable line. Qwen can look
 up other lines in this snapshot to investigate a failure. Only the
-numbered editable lines in **First request** may change, even if the
+editable lines in **First request** may change, even if the
 first draft allowed edits on lines returned by reads. Back to change
 drops the lookup request. A retry needs a new review and grant.
 Applying a change still requires review of the exact replacement.

@@ -721,7 +721,7 @@ pub(super) fn editor_prompt(original: &str, extend: bool) -> Result<(String, Str
     let scope = if extend {
         "You may propose changes to the focused original lines and to original lines returned by read. Search matches alone are background. Read any distant lines you need to change first."
     } else {
-        "Only the numbered editable lines in the initial request may change."
+        "Only the editable source in the initial request may change."
     };
     let prompt = format!("{EDIT_OPTIONS}{scope} Up to {EDIT_LOOKUPS} lookups.\n{original}");
     if prompt.len() + LOOKUP_RESERVE > MAX_PROMPT {
@@ -765,7 +765,7 @@ pub(super) fn edit_with_context(
     mut ranges: Option<&mut Vec<std::ops::RangeInclusive<usize>>>,
     initial: &str,
     activity: &mut String,
-    mut request: impl FnMut(&str, &str, Reply) -> Result<String, String>,
+    mut request: impl FnMut(&str, &str) -> Result<String, String>,
 ) -> Result<String, String> {
     let started = Instant::now();
     let mut prompt = initial.to_owned();
@@ -780,7 +780,7 @@ pub(super) fn edit_with_context(
         }
         let update = format!("Request {round} of {} · {step}\n", EDIT_LOOKUPS + 1);
         activity.push_str(&update);
-        let reply = request(&prompt, &update, Reply::Json)?;
+        let reply = request(&prompt, &update)?;
         let Ok(Decision::Lookup { lookup }) = serde_json::from_str(&reply) else {
             return Ok(reply);
         };

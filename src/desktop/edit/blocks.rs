@@ -1,4 +1,4 @@
-//! Literal task edits. Resolve every block against the same approved text,
+//! Literal task edits and corrections. Resolve every block against the same approved text,
 //! then pass the complete set through the ordinary range and diff checks.
 use super::{apply_spans, displayable, Edit, PatchError, Review, Span};
 
@@ -12,7 +12,7 @@ pub(super) const REQUEST: &str = concat!(
 "#,
     "<<<<<<< SEARCH\nexact original lines\n=======\nreplacement lines\n>>>>>>> REPLACE\n",
     r#"Copy unique whole lines including indentation. Use real line breaks without JSON escaping. Each block matches the same input, so do not overlap blocks. Preserve unrelated work. To insert, repeat the adjacent original line with the addition. To delete, leave the replacement empty.
-End with one line "Why: " and a brief explanation of the result. To work in stages, end with MORE instead and continue from the updated draft.
+End with one line "Why: " and a brief explanation of the result.
 
 "#
 );
@@ -171,5 +171,43 @@ mod tests {
         );
         fs::write(&file, "other work").unwrap();
         assert!(edit.review_draft(&valid).is_err());
+    }
+
+    #[test]
+    fn correction_keeps_the_whole_candidate_without_numbering_and_requires_a_final_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("text.txt");
+        let original = format!("original\n{}", "x\n".repeat(5200));
+        fs::write(&file, &original).unwrap();
+        let edit = Edit::open(dir.path(), "text.txt", "goal", "", "").unwrap();
+        let (mut review, _) = edit
+            .review_draft(&block("original", "candidate\n"))
+            .unwrap();
+        let prior = review.fields();
+        let excerpt = "check output".repeat(100);
+        let preview = review
+            .revision(prior["review"].as_str().unwrap(), "fix", &excerpt)
+            .unwrap();
+        assert!(preview.contains(&excerpt) && preview.ends_with(&review.proposed.text));
+        assert!(preview.encode_utf16().count() <= crate::MAX_EXCERPT_LENGTH);
+        assert!(!preview.contains("MORE"));
+        let edit = review.retire("fix".into());
+        assert!(review.apply(&prior).is_err());
+        let reply = block("candidate", "fixed\n");
+        assert!(edit
+            .clone()
+            .review_correction(&(reply.clone() + "MORE"))
+            .is_err());
+        assert!(edit
+            .clone()
+            .review_correction(&block("original", "fixed\n"))
+            .is_err());
+        let corrected = edit.review_correction(&reply).unwrap();
+        assert_eq!(
+            corrected.proposed.text,
+            original.replace("original", "fixed")
+        );
+        assert!(corrected.apply(&prior).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
     }
 }

@@ -15,7 +15,7 @@ struct RequestReview: View {
             Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
             Group {
                 switch action {
-                case "Revise": Text("Review the numbered lines and correction. This resends the instruction and attached context. Sending retires the current proposal. Review the combined diff against your original file before approving.")
+                case "Revise": Text("Review the editable source and correction. This resends the instruction and attached context. Sending retires the current proposal. Review the combined diff against your original file before approving.")
                 case "Edit": Text("Sends the instruction, numbered source and any selected plan, suggestion, output or excerpts shown below. A proposal starts a new conversation. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
                 case "Clarification with plan": Text("Sends the saved plan, revised goal, any attached output and earlier lookup excerpts. Evidence may be stale. No new searches or changes.")
@@ -60,7 +60,7 @@ struct FileLookupReview: View {
             Text(verbatim: request["file"] ?? "").font(.headline).textSelection(.enabled)
             Text("Qwen may request any lines from this entire file, including private data. Check the snapshot before sharing.").bold()
             if correction {
-                Text("Lookups are read-only. Only numbered lines in the first request can change. Sending retires the previous proposal. A new diff needs fresh approval.").bold()
+                Text("Lookups are read-only. Only editable source in the first request can change. Sending retires the previous proposal. A new diff needs fresh approval.").bold()
             } else if request["readEdits"] == "yes" {
                 Text("Proposals may also change lines returned by reads. Search hits alone do not expand the focus. Corrections can include these read lines. Review the entire diff before approving a write.").bold()
             } else {

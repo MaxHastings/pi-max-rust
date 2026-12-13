@@ -517,6 +517,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Ok(reply);
         }
         let mut activity = String::new();
+        let reply = if correction {
+            Reply::Draft
+        } else if edit.is_some() || reconsider.is_some() || catalog.is_some() {
+            Reply::Json
+        } else {
+            Reply::Text
+        };
         let response = if lookup_scope.is_some() {
             edit.as_mut()
                 .ok_or("Missing edit.".to_owned())
@@ -532,15 +539,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                         },
                         &prompt,
                         &mut activity,
-                        scoped_request,
+                        |prompt, update| scoped_request(prompt, update, reply),
                     )
                 })
         } else {
-            let reply = if edit.is_some() || reconsider.is_some() || catalog.is_some() {
-                Reply::Json
-            } else {
-                Reply::Text
-            };
             chat::stream::stream(URL, MODEL, token, &prompt, reply, |piece| {
                 session().is_ok_and(|mut current| current.update(&run, piece))
             })
@@ -553,7 +555,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let evidence = std::mem::take(&mut state.investigation_request);
         state.stop();
         if let Some(target) = edit {
-            let mut result = match response.and_then(|reply| target.review(&reply)) {
+            let mut result = match response.and_then(|reply| {
+                if correction {
+                    target.review_correction(&reply)
+                } else {
+                    target.review(&reply)
+                }
+            }) {
                 Ok(review) => {
                     let fields = review.fields();
                     state.review = Some(review);

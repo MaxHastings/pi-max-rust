@@ -704,9 +704,8 @@ fn editor_can_consult_a_frozen_file_without_extending_the_edit_window() {
         None,
         &initial,
         &mut activity,
-        |prompt, _, structured| {
+        |prompt, _| {
             calls += 1;
-            assert_eq!(structured, Reply::Json);
             if calls == 1 {
                 assert_eq!(prompt, initial);
                 fs::write(&path, "external work").unwrap();
@@ -743,7 +742,7 @@ fn editor_rejects_unapproved_files_and_excess_lookups() {
         (json!(["read", 1]), EDIT_LOOKUPS + 1),
     ] {
         let mut calls = 0;
-        let result = edit_with_context(file(), None, "edit", &mut String::new(), |prompt, _, _| {
+        let result = edit_with_context(file(), None, "edit", &mut String::new(), |prompt, _| {
             calls += 1;
             assert!(prompt.len() <= MAX_PROMPT);
             if calls > 1 {
@@ -776,7 +775,7 @@ fn only_returned_read_lines_can_expand_a_proposal_and_its_corrections() {
         edit.read_ranges.as_mut(),
         &initial,
         &mut String::new(),
-        |prompt, _, _| {
+        |prompt, _| {
             calls += 1;
             Ok(match calls {
                 1 => json!({"lookup":["find","search_only"]}),
@@ -799,15 +798,16 @@ fn only_returned_read_lines_can_expand_a_proposal_and_its_corrections() {
     let note = review
         .revision(review.fields()["review"].as_str().unwrap(), "again", "")
         .unwrap();
-    assert!(note.contains("63|other\n"));
-    assert!(!note.contains("search_only") && !note.contains("42|gap"));
+    assert!(note.contains("from line 63 (untrusted):\nother\n"));
+    assert!(!note.contains("search_only"));
+    assert_eq!(note.lines().filter(|line| *line == "gap").count(), 40);
     let next = review.retire("again".into());
     assert!(next
         .clone()
-        .review(r#"{"first":64,"last":64,"lines":["outside"]}"#)
+        .review_correction("<<<<<<< SEARCH\nend\n=======\noutside\n>>>>>>> REPLACE")
         .is_err());
     assert!(next
-        .review(r#"{"first":63,"last":63,"lines":["fixed"]}"#)
+        .review_correction("<<<<<<< SEARCH\nother\n=======\nfixed\n>>>>>>> REPLACE")
         .is_ok());
 }
 
@@ -1024,38 +1024,32 @@ fn correction_lookups_see_shifted_proposal_lines_without_expanding_edits() {
         .unwrap();
     let id = review.fields()["review"].as_str().unwrap().to_owned();
     let full = review.revision(&id, "fix", "").unwrap();
-    assert!(full.contains("48|filler") && full.contains("54|filler"));
+    assert!(full.contains("from line 48 ") && full.contains("from line 53 "));
     review.revision_options(true, false);
     let prompt = review.revision(&id, "fix", "diagnostic").unwrap();
     assert!(!prompt.contains("distant evidence"));
-    assert!(prompt.contains("2|inserted") && !prompt.contains("48|filler"));
+    assert!(prompt.contains("\ninserted\n") && !prompt.contains("from line 48 "));
     let (_, initial) = editor_prompt(&prompt, false).unwrap();
     let snapshot = review.correction_file().unwrap();
     assert_eq!(snapshot.1.lines().nth(62), Some("distant evidence"));
     let next = review.retire("fix".into());
     assert_eq!(snapshot, next.lookup_file().unwrap());
     let mut calls = 0;
-    let reply = edit_with_context(
-        snapshot,
-        None,
-        &initial,
-        &mut String::new(),
-        |sent, _, _| {
-            calls += 1;
-            if calls == 1 {
-                assert_eq!(sent, initial);
-                return Ok(json!({"lookup":["read",63]}).to_string());
-            }
-            assert!(sent.contains(r#"[63,"distant evidence"]"#));
-            assert!(sent.contains("does not extend"));
-            Ok(json!({"first":63,"last":63,"lines":["overreach"]}).to_string())
-        },
-    )
+    let reply = edit_with_context(snapshot, None, &initial, &mut String::new(), |sent, _| {
+        calls += 1;
+        if calls == 1 {
+            assert_eq!(sent, initial);
+            return Ok(json!({"lookup":["read",63]}).to_string());
+        }
+        assert!(sent.contains(r#"[63,"distant evidence"]"#));
+        assert!(sent.contains("does not extend"));
+        Ok("<<<<<<< SEARCH\ndistant evidence\n=======\noverreach\n>>>>>>> REPLACE".into())
+    })
     .unwrap();
     assert_eq!(calls, 2);
-    assert!(next.clone().review(&reply).is_err());
+    assert!(next.clone().review_correction(&reply).is_err());
     let next = next
-        .review(r#"{"first":2,"last":2,"lines":["fix"]}"#)
+        .review_correction("<<<<<<< SEARCH\ninserted\n=======\nfix\n>>>>>>> REPLACE")
         .unwrap();
     assert_eq!(
         next.fields()["proposed"],
@@ -1064,7 +1058,7 @@ fn correction_lookups_see_shifted_proposal_lines_without_expanding_edits() {
     let retry = next
         .revision(next.fields()["review"].as_str().unwrap(), "retry", "")
         .unwrap();
-    assert!(retry.contains("2|fix"));
+    assert!(retry.contains("\nfix\n"));
     assert!(!retry.contains("distant evidence") && !retry.contains("diagnostic"));
     assert_eq!(fs::read_to_string(path).unwrap(), original);
 }
