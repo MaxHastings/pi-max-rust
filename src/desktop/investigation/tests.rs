@@ -823,3 +823,188 @@ fn separate_read_at_eof_does_not_authorize_removing_a_hidden_newline() {
     edit.read_ranges = Some(vec![59..=60, 62..=62]);
     assert!(edit.review(r#"{"first":62,"last":62,"lines":[]}"#).is_err());
 }
+
+fn pending_task(root: &Path, task: bool) -> (Pending, Value) {
+    let mut snap = Snapshot::read(root, ".", "txt", None).unwrap();
+    snap.plan_edit = task;
+    let output = if task { "prior failure" } else { "" };
+    let mut details = snap.preview("engineer intent", output).unwrap();
+    let pending = Pending::new(
+        snap,
+        Evidence::default(),
+        &mut details,
+        root.into(),
+        "engineer intent",
+        output,
+        "frozen plan".into(),
+    );
+    (pending, details)
+}
+
+const LOOK: &str = r#"{"lookup":["read",1,1]}"#;
+const SUGGEST: &str = r#"{"file":1,"line":1,"change":"revise this","reason":"evidence"}"#;
+const REPLACE: &str = r#"{"first":1,"last":1,"lines":["replacement"]}"#;
+
+#[test]
+fn only_the_distinct_draft_consent_can_request_an_edit() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    let (mut task, details) = pending_task(&root, true);
+    let draft = details["draftScope"].as_str().unwrap();
+    let (mut fresh, newer) = pending_task(&root, true);
+    let (question, ordinary) = pending_task(&root, false);
+    assert!(ordinary.get("draftScope").is_none());
+    assert!(!question.accepts(draft));
+    assert!(!fresh.accepts(draft));
+    assert!(fresh
+        .run(newer["prompt"].as_str().unwrap(), draft, |_, _, _| panic!())
+        .is_err());
+    let mut replies = [LOOK, SUGGEST].into_iter();
+    let (result, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["scope"].as_str().unwrap(),
+            |_, _, _| Ok(replies.next().unwrap().into()),
+        )
+        .unwrap();
+    assert_eq!(result["suggestedFile"], "a.txt");
+    assert!(review.is_none());
+}
+
+#[test]
+fn draft_uses_only_approved_evidence_and_needs_a_new_exact_approval() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    fs::write(&file, "old\nkeep\n").unwrap();
+    fs::write(root.join("b.txt"), "unrequested content").unwrap();
+    let (mut task, details) = pending_task(&root, true);
+    let mut replies = [LOOK, SUGGEST, REPLACE].into_iter();
+    let (result, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |request, _, json| {
+                assert!(json);
+                assert!(!request.contains("unrequested content"));
+                if request.starts_with("Propose one") {
+                    for text in [
+                        "engineer intent",
+                        "prior failure",
+                        "frozen plan",
+                        "revise this",
+                        "1|old",
+                        "2|keep",
+                    ] {
+                        assert!(request.contains(text));
+                    }
+                }
+                Ok(replies.next().unwrap().into())
+            },
+        )
+        .unwrap();
+    assert_eq!(result["proposed"], "replacement\nkeep\n");
+    assert_eq!(result["instruction"], "engineer intent");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "old\nkeep\n");
+    let review = review.unwrap();
+    assert!(review
+        .revision(result["review"].as_str().unwrap(), "fix", "")
+        .unwrap()
+        .contains("frozen plan"));
+    fs::write(&file, "intervening edit").unwrap();
+    assert!(review.apply(&result).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "intervening edit");
+}
+
+#[test]
+fn no_draft_after_a_blocked_or_unsupported_suggestion() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    for answer in [r#"{"blocked":"need context"}"#, SUGGEST] {
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let result = task.run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |_, _, _| {
+                calls += 1;
+                Ok(answer.into())
+            },
+        );
+        assert_eq!(calls, 1);
+        assert!(result.map_or(true, |(_, review)| review.is_none()));
+    }
+}
+
+#[test]
+fn drafting_never_discloses_intervening_content_or_revives_a_stale_review() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    for change_at in [2, 3, 4] {
+        fs::write(&file, "old").unwrap();
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let (result, review) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                details["draftScope"].as_str().unwrap(),
+                |prompt, _, _| {
+                    calls += 1;
+                    if calls == change_at {
+                        fs::write(&file, "new secret").unwrap();
+                    }
+                    assert!(!prompt.contains("new secret"));
+                    Ok(match calls {
+                        1 => LOOK,
+                        2 => SUGGEST,
+                        3 if change_at == 4 => "invalid response",
+                        3 => REPLACE,
+                        _ => panic!(),
+                    }
+                    .into())
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, change_at.min(3));
+        assert_eq!(result["suggestedFile"], "a.txt");
+        assert!(result["reply"]
+            .as_str()
+            .unwrap()
+            .contains("No diff prepared."));
+        assert!(review.is_none());
+    }
+}
+
+#[test]
+fn large_task_file_keeps_the_draft_inside_the_disclosed_focus() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    fs::write(&file, format!("{}last secret\n", "line\n".repeat(5000))).unwrap();
+    let (mut task, details) = pending_task(&root, true);
+    let mut replies = [
+        LOOK,
+        SUGGEST,
+        r#"{"first":5001,"last":5001,"lines":["replacement"]}"#,
+    ]
+    .into_iter();
+    let (result, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |prompt, _, _| {
+                assert!(prompt.len() <= MAX_PROMPT);
+                assert!(!prompt.contains("last secret"));
+                Ok(replies.next().unwrap().into())
+            },
+        )
+        .unwrap();
+    assert!(result["reply"]
+        .as_str()
+        .unwrap()
+        .contains("outside the reviewed lines"));
+    assert!(review.is_none());
+}

@@ -567,6 +567,14 @@ private struct Workspace: View {
             if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
             if let activity = result["activity"] { turns[index].activity = activity }
             if let key = result["taskEvidence"] { turns[index].taskEvidence = key }
+            if let raw = result["excerpts"],
+               let rows = try? JSONDecoder().decode([LookupResult].self, from: Data(raw.utf8)) {
+                // A clarification can change recommendations, never the ordered source rows.
+                let source = result["taskEvidence"] ?? scope
+                turns[index].excerpts = rows.enumerated().map { offset, row in
+                    InvestigationExcerpt(id: "\(source):\(offset)", result: row, question: message)
+                }
+            }
             if let failure = result["error"] {
                 if action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
@@ -579,7 +587,8 @@ private struct Workspace: View {
                 turns[index].explanation = result["explanation"]
                 let description = result["explanation"].map { "Qwen’s explanation · " + $0 + "\n\n" } ?? ""
                 let syntax = result["syntax"].map { "\nLocal syntax · " + $0 } ?? ""
-                turns[index].response = description + (result["path"] ?? "") + "\n" + diff + syntax
+                let suggestion = result["reply"].map { "Qwen’s suggestion · " + $0 + "\n\n" } ?? ""
+                turns[index].response = suggestion + description + (result["path"] ?? "") + "\n" + diff + syntax
                 canReply = false
                 newQuestion = false
                 clearEdit()
@@ -587,13 +596,6 @@ private struct Workspace: View {
             } else if let reply = result["reply"] {
                 includePlan = false
                 turns[index].response = reply
-                if let raw = result["excerpts"],
-                   let rows = try? JSONDecoder().decode([LookupResult].self, from: Data(raw.utf8)) {
-                    // A clarification can change recommendations, never the ordered source rows.
-                    turns[index].excerpts = rows.enumerated().map { offset, row in
-                        InvestigationExcerpt(id: "\(scope):\(offset)", result: row, question: message)
-                    }
-                }
                 if ["Build", "Resume", "Maintain", "Reply"].contains(turns[index].label) {
                     turns[index].task = result["task"]
                 }
@@ -663,7 +665,7 @@ private struct Workspace: View {
                                     } else if let progress = turn.progress, plan["path"] != nil {
                                         Spacer()
                                         addToPlan(progress, turn: turn)
-                                    } else if !active && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
+                                    } else if !active && turn.proposalLabel == nil && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
                                         Spacer()
                                         Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
                                     }

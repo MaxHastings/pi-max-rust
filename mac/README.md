@@ -17,8 +17,9 @@ text. Chat, Build and Maintain have no write or command tools.
 In the review for Build, Maintain or Build from plan, choose **Inspect
 sources** to start from an editable task based on Direction. This closes
 the first request without sending it. List source names or choose source folders and
-extensions as for Create task. Review the task and scope, then choose Allow and propose
-to let Qwen investigate and suggest a change. No command or edit is approved.
+extensions as for Create task. Review the task and scope, then choose
+**Allow and propose** for a suggestion or **Allow and draft edit** to
+continue to a diff. Neither option authorizes commands or writes.
 
 Build from plan includes the saved plan as untrusted background on each
 investigation request. Check the full first request before sharing.
@@ -95,6 +96,24 @@ and focus line by number only after receiving that nonblank line. The suggestion
 may still be wrong. If no draft is available, Retry task reopens the description. Select
 the scope again and review before sharing. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
+
+**Allow and draft edit** also authorizes one more request to prepare a
+diff for the suggested file. Native checks the project identity and
+rereads that file locally to compare it with the snapshot. Changed
+contents are never substituted into the request. The extra request
+can include the whole selected file, the original task and attachments,
+the suggestion and supporting excerpts from the other reviewed files.
+If the file is too long, Native uses the suggested line and up to 40
+lines on each side. The same 16,000-byte limit per request and 90-second
+deadline for starting requests cover all seven calls. A task can stop
+earlier if the model lacks evidence.
+
+You can follow the lookup and drafting activity in Conversation and
+inspect the latest request. A failed draft leaves the suggestion
+available for review. A successful draft opens normal file review.
+Check the diff, test a copy, request a correction, apply or discard.
+Each check, new model request and write needs its own approval from
+this point. Revisiting an earlier task never restores drafting consent.
 
 If the latest task with usable excerpts needs a different goal, choose
 **Clarify task** on that turn. If the task failed after receiving evidence,

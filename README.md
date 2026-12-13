@@ -15,12 +15,14 @@ Use a disposable copy of a trusted project while testing the alpha.
    the destination and prompt before choosing **Send**.
 2. For a concrete task, choose **Create task** or **Use as task**. Choose
    folders and file types, then **Read locally**. Review the snapshot.
-   **Allow and propose** lets Qwen inspect excerpts from that snapshot
-   over up to six requests and suggest a file and line.
-3. Choose **Draft edit** and review the new request, including the current
-   source lines and any attached output. **Send** requests a proposal.
-   Review the diff and proposed file. Only **Apply reviewed change** writes
-   the edit. Each correction needs fresh review and approval.
+   **Allow and propose** lets Qwen investigate the snapshot over up to
+   six requests and suggest a file and line. **Allow and draft edit**
+   also authorizes a local freshness check and one more request for
+   a diff using up to the entire selected file.
+3. If you stopped at a suggestion, choose **Draft edit** to review the
+   current source lines and any attached output before sending. When
+   a diff is ready, review the proposed file and optionally test a copy.
+   Each correction and write requires separate approval.
 4. To verify the project, open **Cargo tests** and review the selected
    command. Starting it can execute project code. You can explicitly save
    a result with **Add to plan** and return with **Build from plan**.

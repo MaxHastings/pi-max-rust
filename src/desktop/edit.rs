@@ -307,6 +307,36 @@ impl Edit {
             .map_err(|e| e.to_string())
     }
 
+    // An opt-in task may disclose this entire snapshot. Keep the existing
+    // focus if the full numbered source does not fit a single request.
+    pub(super) fn for_snapshot(
+        mut self,
+        source: &str,
+        plan: &str,
+        limit: usize,
+    ) -> Result<(Self, String), String> {
+        if self.original != source {
+            return Err("The suggested file changed. Review a fresh snapshot.".into());
+        }
+        self.plan = plan.into();
+        if source.len() <= limit {
+            let focus = self.window.clone();
+            self.window = 1..=source.lines().count();
+            let prompt = self.prompt();
+            if prompt.len() <= limit {
+                return Ok((self, prompt));
+            }
+            self.window = focus;
+        }
+        let prompt = self.prompt();
+        if prompt.len() > limit {
+            return Err(
+                "The focused edit exceeds the request limit. Review a smaller draft.".into(),
+            );
+        }
+        Ok((self, prompt))
+    }
+
     pub(super) fn lookup_file(&self) -> Result<(String, String), String> {
         if self.window.start() == &1 && *self.window.end() == self.original.lines().count() {
             return Err("All lines are already included. Turn off file lookups.".into());

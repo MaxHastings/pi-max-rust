@@ -1,7 +1,9 @@
-//! Local acquisition ends before disclosure. Model actions operate only on
-//! these immutable strings and cannot address the workspace or run commands.
+//! Model lookups operate only on the reviewed snapshot. An optional draft
+//! rechecks one target locally and never discloses new bytes from disk.
 pub(super) mod catalog;
+mod draft;
 use super::{edit::displayable, evidence};
+pub(super) use draft::Pending;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -509,7 +511,7 @@ impl Snapshot {
         details: &mut Value,
         plan: &super::plan::Plan<'_>,
         revision: &str,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         if !self.plan_edit {
             return Err("Only tasks can use a plan during investigation.".into());
         }
@@ -517,12 +519,14 @@ impl Snapshot {
             .as_str()
             .ok_or("Missing task.")?
             .to_owned();
-        plan.include(&mut prompt, revision)?;
+        let mut selected = String::new();
+        plan.include(&mut selected, revision)?;
+        prompt.push_str(&selected);
         if prompt.len() + LOOKUP_RESERVE > MAX_PROMPT {
             return Err("This plan leaves too little room for evidence. Start a task without the plan or shorten it.".into());
         }
         details["prompt"] = json!(prompt);
-        Ok(())
+        Ok(selected)
     }
 
     pub(super) fn matches(&self, id: &str) -> bool {

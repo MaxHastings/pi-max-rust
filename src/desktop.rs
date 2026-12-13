@@ -22,7 +22,7 @@ struct Session {
     check_preview: Option<Value>,
     applied: std::collections::HashMap<String, edit::Applied>,
     preview: Option<String>,
-    investigation: Option<(investigation::Snapshot, investigation::Evidence)>,
+    investigation: Option<investigation::Pending>,
     catalog: Option<investigation::catalog::Catalog>,
     last_task: Option<investigation::TaskRecord>,
     reconsider: Option<String>,
@@ -297,7 +297,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if state.review.is_some() || state.edit.is_some() {
             return Err("Finish the file review first.".into());
         }
-        let previous = state.investigation.as_ref().map(|(snapshot, _)| snapshot);
+        let previous = state
+            .investigation
+            .as_ref()
+            .map(|pending| &pending.snapshot);
         let scope = field("scope")?;
         if !previous.map_or_else(|| scope.is_empty(), |s| s.matches(scope)) {
             return Err("Review the scope again.".into());
@@ -326,11 +329,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             investigation::Snapshot::read(&root, field("folder")?, field("suffix")?, previous)?
         };
         snapshot.plan_edit = input["purpose"] == "task";
-        let mut details =
-            snapshot.preview(field("answer")?, field("output").unwrap_or_default())?;
-        if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)? {
-            snapshot.include_plan(&mut details, &plan, revision)?;
-        }
+        let goal = field("answer")?;
+        let output = field("output").unwrap_or_default();
+        let mut details = snapshot.preview(goal, output)?;
+        let selected = if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)?
+        {
+            snapshot.include_plan(&mut details, &plan, revision)?
+        } else {
+            String::new()
+        };
         let rows = if let Some(id) = input["carry"].as_str().filter(|id| !id.is_empty()) {
             state
                 .last_task
@@ -342,7 +349,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             investigation::Evidence::default()
         };
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
-        state.investigation = Some((snapshot, rows));
+        state.investigation = Some(investigation::Pending::new(
+            snapshot,
+            rows,
+            &mut details,
+            root,
+            goal,
+            output,
+            selected,
+        ));
         return Ok(details);
     }
     let snapshot = state.investigation.take();
@@ -417,7 +432,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .unwrap_or_default();
         if !snapshot
             .as_ref()
-            .map_or_else(|| scope == pending_scope, |(s, _)| s.matches(scope))
+            .map_or_else(|| scope == pending_scope, |pending| pending.accepts(scope))
         {
             return Err("Review this snapshot again.".into());
         }
@@ -443,8 +458,8 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             })
             .map_err(|e| e.to_string())
         };
-        if let Some((snapshot, mut rows)) = snapshot {
-            let result = snapshot.investigate(&prompt, &mut rows, scoped_request);
+        if let Some(mut pending) = snapshot {
+            let result = pending.run(&prompt, scope, scoped_request);
             let mut state = session()?;
             if !state.owns(&run) {
                 return Err("Stopped.".into());
@@ -452,16 +467,18 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             let evidence = std::mem::take(&mut state.investigation_request);
             state.stop();
             let mut reply = match result {
-                Ok(reply) => {
+                Ok((reply, review)) => {
                     state.conversation = None;
+                    state.review = review;
                     reply
                 }
                 Err(error) => json!({"error":error, "evidence":evidence}),
             };
-            rows.retain_completed();
-            if snapshot.plan_edit && rows.reusable() {
-                reply["taskEvidence"] = json!(scope);
-                state.last_task = Some(snapshot.into_record(rows));
+            pending.rows.retain_completed();
+            if pending.snapshot.plan_edit && pending.rows.reusable() {
+                let record = pending.snapshot.into_record(pending.rows);
+                reply["taskEvidence"] = json!(record.id);
+                state.last_task = Some(record);
             }
             return Ok(reply);
         }

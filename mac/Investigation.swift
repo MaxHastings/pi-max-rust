@@ -208,12 +208,15 @@ struct InvestigationSheet: View {
             if priorPlan != nil && review["prompt"] == nil {
                 Toggle("Include this saved plan in file suggestions and lookups", isOn: $includePlan)
             } else if planRevision != nil {
-                Text("Includes the saved plan on every lookup. Review it again before sharing with the editor.").bold()
+                Text("Includes the saved plan on every lookup and any authorized edit draft.").bold()
             }
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
-                Text("Up to 6 requests of 16,000 bytes each, including earlier results. No new requests after 90 seconds. No commands or changes. Only the task or question and the context reviewed here are included.")
+                Text("Investigation uses up to 6 requests. Each request is limited to 16,000 bytes. No new requests after 90 seconds. No commands or writes.")
+                if review["draftScope"] != nil {
+                    Text("Allow and propose stops at a suggestion. Allow and draft edit adds up to one request within the same 90 seconds. Native rechecks one suggested file locally and may send its entire reviewed contents, task and evidence. Review the diff before writing.").font(.callout)
+                }
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())
                 }
@@ -240,6 +243,9 @@ struct InvestigationSheet: View {
                     Button(reuse == nil ? "Start over" : "Back to task", action: forget)
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
+                    if let draft = review["draftScope"] {
+                        Button("Allow and draft edit") { begin(prompt, draft, question, output, planRevision) }
+                    }
                     Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output, planRevision) }.buttonStyle(.borderedProminent)
                 }
             } else {
@@ -279,7 +285,7 @@ struct InvestigationSheet: View {
                         .disabled(folder.isEmpty || suffix.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.padding(22).frame(width: 735, height: output.isEmpty ? 510 : 590).disabled(reading).interactiveDismissDisabled()
+        }.padding(22).frame(width: 735, height: output.isEmpty && review["draftScope"] == nil ? 510 : 590).disabled(reading).interactiveDismissDisabled()
     }
 }
 
