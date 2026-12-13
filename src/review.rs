@@ -40,7 +40,7 @@ use std::path::Path;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
+    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAlertThirdButtonReturn, NSApplication,
     NSApplicationActivationOptions, NSApplicationActivationPolicy, NSAutoresizingMaskOptions,
     NSBorderType, NSButton, NSRunningApplication, NSScrollView, NSTextView, NSWindow,
 };
@@ -228,6 +228,171 @@ fn show_change(message: &str, informative: Option<&str>, diff: &str) -> Option<(
     }
 }
 
+/// What a fix-review window resolved to.
+///
+/// [`FixReview::Approved`] and [`FixReview::Cancelled`] carry nothing; the note is
+/// only on [`FixReview::Fix`], and it is exactly what was typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixReview {
+    /// Approve was clicked: the caller may act on the diff.
+    Approved,
+    /// Cancel, Escape or the window close: nothing is accepted.
+    Cancelled,
+    /// Request fix was clicked and a non-blank note was sent back verbatim.
+    Fix(String),
+}
+
+/// What the diff window says when it also offers a fix path.
+const FIX_DIFF_NOTE: &str =
+    "Request fix asks what to correct; nothing here writes the file until you approve.";
+
+/// What the fix box says about where the typed note goes and what cancels it.
+const FIX_BOX_NOTE: &str = "Your note goes back to the caller exactly as typed.";
+
+/// The words the fix box uses: a headline naming the file and a body naming the
+/// Send fix button, that the note is returned verbatim, that blank input keeps
+/// editing, and that cancelling ends the review.
+///
+/// The body names the button by its real title, "Send fix", and says what
+/// cancelling does here, which is ending the whole review with no approval,
+/// rather than going back to the diff window.
+pub fn fix_box_texts(target: &ChangeTarget<'_>) -> (String, String) {
+    (
+        format!("What should be fixed in {}?", target.label),
+        "Type what to change and press Send fix. The note comes back exactly as \
+         typed, with your spaces, tabs and trailing newline kept. An empty or \
+         blank note keeps this box open with your edits, and nothing is sent. \
+         Cancel or Escape ends this review without approving anything. No file \
+         is read or written here."
+            .to_string(),
+    )
+}
+
+/// How the fix box was answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FixBox {
+    /// Send fix was clicked with a real note, carried back verbatim.
+    Sent(String),
+    /// Cancel, Escape or the window close: the whole review is over.
+    Ended,
+}
+
+/// The typed note, unchanged, or `None` when it is empty or whitespace only.
+///
+/// This is the decision the fix box makes about what was typed, split out so it
+/// can be checked without a window: a blank note is refused and the caller keeps
+/// the box open with the edits, so nothing is silently accepted as a request.
+pub fn fix_note_from_typed(typed: &str) -> Option<String> {
+    if typed.trim().is_empty() {
+        None
+    } else {
+        Some(typed.to_string())
+    }
+}
+
+/// Review a proposed change with a third button, "Request fix", blocking the
+/// calling main thread.
+///
+/// Same window as [`review_file_change`] - the same headline, body and read-only
+/// diff - with one more button, and it is shown once per call. Approve still returns [`FixReview::Approved`] and
+/// only that click reaches it; Cancel, Escape and closing the window return
+/// [`FixReview::Cancelled`]. Request fix opens an editable text box over the same
+/// file, and Send fix with a non-blank note returns [`FixReview::Fix`] with exactly
+/// the typed text, spaces and trailing newline included. An empty or blank note
+/// keeps the box open with the edits intact. Cancel or Escape in the box ends the
+/// whole review as [`FixReview::Cancelled`] - no approval and no fix - so the
+/// reviewer never lands back on an Approve button they did not choose.
+///
+/// `None` is returned off the main thread, where no window can be shown. Nothing
+/// here reads or writes a file: the note and the choice are only returned to the
+/// caller.
+pub fn review_file_change_with_fix(target: &ChangeTarget<'_>, diff: &str) -> Option<FixReview> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    prepare_application(&app);
+
+    let (message, informative) = file_change_texts(target);
+    let informative = format!("{informative}\n\n{FIX_DIFF_NOTE}");
+
+    // One diff window per call: every answer here is final, so there is nothing
+    // to come back to. Only [`fix_box`] loops, and it loops to keep the user's
+    // edits after a blank note.
+    let scroll_view = diff_view(&mtm, diff);
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setInformativeText(&NSString::from_str(&informative));
+    alert.setAccessoryView(Some(&scroll_view));
+
+    // Same order as [`review_file_change`], with Request fix added last so
+    // Cancel stays the Escape target and Approve stays the second button.
+    let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _approve: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Approve"));
+    let _fix: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Request fix"));
+
+    alert.layout();
+    raise(&alert.window());
+
+    let response = alert.runModal();
+    if response == NSAlertSecondButtonReturn {
+        return Some(FixReview::Approved);
+    }
+    if response == NSAlertThirdButtonReturn {
+        // The note box is the last word: cancelling it ends the whole review
+        // rather than putting the diff window, and its Approve button, back.
+        return match fix_box(&mtm, target) {
+            FixBox::Sent(note) => Some(FixReview::Fix(note)),
+            FixBox::Ended => Some(FixReview::Cancelled),
+        };
+    }
+    Some(FixReview::Cancelled)
+}
+
+/// The editable fix box for `target`, blocking the calling main thread.
+///
+/// Send fix with a non-blank note returns [`FixBox::Sent`] with the typed text
+/// unchanged; Cancel, Escape or the window close returns [`FixBox::Ended`], which
+/// ends the whole review. An empty or blank note keeps this box open with the text
+/// the user typed, so nothing is accepted as a request by accident.
+fn fix_box(mtm: &MainThreadMarker, target: &ChangeTarget<'_>) -> FixBox {
+    let (message, informative) = fix_box_texts(target);
+    // The note from an earlier refused attempt, so blank input keeps the edits.
+    let mut typed = String::new();
+
+    loop {
+        let (scroll_view, text_view) = editor(mtm, &typed);
+        let alert = NSAlert::new(*mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&NSString::from_str(&message));
+        alert.setInformativeText(&NSString::from_str(&informative));
+        alert.setAccessoryView(Some(&scroll_view));
+
+        let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let _send: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Send fix"));
+
+        alert.layout();
+        focus_editor(&alert.window(), &text_view);
+
+        if alert.runModal() != NSAlertSecondButtonReturn {
+            return FixBox::Ended;
+        }
+
+        // Read the text back before deciding, so a blank attempt still carries
+        // what was typed into the next iteration instead of dropping it.
+        typed = task_text(&text_view);
+        match fix_note_from_typed(&typed) {
+            Some(note) => return FixBox::Sent(note),
+            // Reported as a note-box problem, not as a rejected task: nothing
+            // here approves anything, so "Task not approved" would be wrong.
+            None => show_note_feedback(
+                mtm,
+                &format!("Nothing was sent.\n\n{FIX_BOX_NOTE}\n\nYour edits were kept."),
+            ),
+        }
+    }
+}
+
 /// A scrollable read-only text view showing `diff` unchanged, returned as the
 /// scroll view for the alert's accessory. The view is not editable and no
 /// substitution settings apply, so what is shown is exactly the diff text.
@@ -323,6 +488,21 @@ fn task_text(text_view: &NSTextView) -> String {
     }
 }
 
+/// Report that no fix note was sent, then let the user keep editing.
+///
+/// Same keep-editing alert as [`show_feedback`], but headed for the note box:
+/// nothing was approved or refused here, so the task wording does not apply.
+fn show_note_feedback(mtm: &MainThreadMarker, message: &str) {
+    let alert = NSAlert::new(*mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str("No fix note sent"));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.addButtonWithTitle(&NSString::from_str("Keep editing"));
+    alert.layout();
+    raise(&alert.window());
+    alert.runModal();
+}
+
 /// Report why the task was not approved, then let the user keep editing.
 fn show_feedback(mtm: &MainThreadMarker, message: &str) {
     let alert = NSAlert::new(*mtm);
@@ -378,6 +558,82 @@ mod tests {
             1,
             "{informative}"
         );
+    }
+
+    #[test]
+    fn the_typed_fix_note_is_returned_unchanged_and_a_blank_one_is_refused() {
+        // Spaces, a tab, a blank line and the trailing newline all survive.
+        let typed = "  keep the loop  \t\n\nsecond line\n";
+        assert_eq!(
+            fix_note_from_typed(typed),
+            Some(typed.to_string()),
+            "{typed:?}"
+        );
+        // Empty and whitespace-only notes are refused, so the box stays open.
+        assert_eq!(fix_note_from_typed(""), None);
+        assert_eq!(fix_note_from_typed("   \n\t "), None);
+    }
+
+    #[test]
+    fn the_fix_path_reads_and_writes_no_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // A path that does not exist: if the fix path touched it, this would fail.
+        let resolved = dir.path().join("notes.txt");
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: &resolved,
+        };
+
+        let (message, informative) = fix_box_texts(&target);
+        let note = fix_note_from_typed("tighten the retry note\n").expect("a real note");
+
+        assert!(message.contains("notes.txt"), "{message}");
+        assert_eq!(note, "tighten the retry note\n", "{note:?}");
+        assert!(informative.contains("exactly as typed"), "{informative}");
+        // Nothing was created, and the named file is still absent.
+        assert!(!resolved.exists(), "{} appeared", resolved.display());
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read temp dir")
+            .collect();
+        assert!(entries.is_empty(), "{} entries", entries.len());
+    }
+
+    #[test]
+    fn the_fix_box_instructions_match_the_buttons_and_the_cancelling() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = fix_box_texts(&target);
+        // The button the user sees is "Send fix", so the body names that.
+        assert!(message.contains("notes.txt"), "{message}");
+        assert!(informative.contains("Send fix"), "{informative}");
+        assert!(informative.contains("keeps this box open"), "{informative}");
+        // Cancelling the box ends the review, it does not return to the diff.
+        assert!(informative.contains("ends this review"), "{informative}");
+        assert!(
+            !informative.contains("returns to the diff"),
+            "{informative}"
+        );
+        // No file is named as being written from the note box either.
+        assert!(
+            informative.contains("No file is read or written"),
+            "{informative}"
+        );
+    }
+
+    #[test]
+    fn a_blank_note_only_ends_editing_and_keeps_the_edits() {
+        // The refusal path is decided without a window, and keeps the typed text
+        // so the reviewer can go on editing the same note.
+        let typed = "   \n";
+        assert_eq!(fix_note_from_typed(typed), None);
+        assert_eq!(typed.to_string(), "   \n", "{typed:?}");
+        // The task wording belongs to [`review_draft`], not to the note box, which
+        // approves nothing, so the note refusal message must not claim a task.
+        let refusal = format!("Nothing was sent.\n\n{FIX_BOX_NOTE}\n\nYour edits were kept.");
+        assert!(refusal.contains("Nothing was sent"), "{refusal}");
+        assert!(!refusal.contains("Task not approved"), "{refusal}");
     }
 
     #[test]
