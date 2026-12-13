@@ -112,7 +112,11 @@ in the target file. Search matches and other files remain background.
 Qwen quotes the original lines and supplies their replacements. Each
 quote must match exactly once in the editable lines. Native can send
 a failed attempt and a matching, overlap or syntax diagnostic back for
-repair. Qwen can also work in stages on the updated draft in memory.
+repair. If a draft hits the output limit or returns malformed blocks,
+Native can ask for a compact replacement within the same budget. It
+discards incomplete output and never treats it as a proposal. Qwen can also work in stages on the updated draft in memory.
+A further turn can finish the current draft or edit it again. No
+intermediate draft is available to apply.
 Once it does, no more source lookups are available. The same request
 and time limits apply throughout. Review the combined diff against
 the original file before applying.
@@ -431,9 +435,17 @@ do not extend the scope. Review the combined diff before authorizing a write.
 
 The timeline shows lookup activity. Expand the latest request to inspect
 the prepared evidence. Canceling before sending shares nothing. Stopping
-cannot recall a request already sent. **Review correction** sends a single
-reviewed request without further lookups. It includes any additional
-editable lines unless you limit the correction to the diff.
+cannot recall a request already sent. **Review correction** includes any
+additional editable lines unless you limit the correction to the diff.
+**Send once** sends the reviewed request once. If the request leaves room
+for diagnostics, **Allow repairs** lets Qwen revise a rejected edit or a
+syntax error, or try again after a reported output limit. The first
+request is the one displayed. Up to three requests can start within
+90 seconds. Each can include the original request, prior attempt and
+local diagnostic, up to 16,000 bytes. With no room for repairs, **Send**
+sends once. Neither choice authorizes new lookups, tests or writes.
+The original file is rechecked locally before each request. Review
+any remaining syntax warnings before deciding whether to apply.
 
 For a focused or diff-limited correction, **Review with file lookups**
 offers a fresh grant under the same request and time limits. Check

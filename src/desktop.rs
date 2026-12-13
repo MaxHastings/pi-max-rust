@@ -30,6 +30,7 @@ struct Session {
     edit: Option<edit::Edit>,
     lookup_scope: Option<String>,
     revision_note: Option<String>,
+    repair_scope: Option<String>,
     review: Option<edit::Review>,
     fresh: bool,
     conversation: Option<String>,
@@ -385,6 +386,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let preview = state.preview.take();
     let lookup_scope = state.lookup_scope.take();
     let revision_note = state.revision_note.take();
+    let repair_scope = state.repair_scope.take();
     // A correction preview keeps the current review until Send. Going back
     // discards the outbound prompt without granting any write authority.
     if op == "revise" {
@@ -408,7 +410,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             details["revision"] = json!("yes");
             details
         } else {
-            state.preview(prompt)?
+            let repair = investigation::correction_scope(&prompt);
+            let mut details = state.preview(prompt)?;
+            if let Some(id) = repair {
+                details["repairScope"] = json!(id);
+                state.repair_scope = Some(id);
+            }
+            details
         };
         state.revision_note = Some(note.to_owned());
         return Ok(details);
@@ -464,9 +472,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .or(reconsider.as_deref())
             .or(lookup_scope.as_deref())
             .unwrap_or_default();
-        if !snapshot
-            .as_ref()
-            .map_or_else(|| scope == pending_scope, |pending| pending.accepts(scope))
+        let repairing = correction && repair_scope.as_deref() == Some(scope);
+        if !repairing
+            && !snapshot
+                .as_ref()
+                .map_or_else(|| scope == pending_scope, |pending| pending.accepts(scope))
         {
             return Err("Review this snapshot again.".into());
         }
@@ -476,6 +486,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let config = fs::read_to_string(home.join(".config/opencode/strata-remote/serve-web.sh"))
             .map_err(|_| "Cannot open local Strata configuration.")?;
         let token = key(&config).ok_or("No unique Strata key found.")?;
+        let repair_target = if repairing {
+            Some(edit.take().ok_or("Missing correction.")?)
+        } else {
+            None
+        };
         let run = Arc::new(());
         state.running = Some(run.clone());
         drop(state);
@@ -490,10 +505,32 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             chat::stream::stream(URL, MODEL, token, next, reply, |_| {
                 session().is_ok_and(|current| current.owns(&run))
             })
-            .map_err(|e| e.to_string())
         };
-        if let Some(mut pending) = snapshot {
-            let result = pending.run(&prompt, scope, scoped_request);
+        let mut pending = snapshot;
+        let scoped_result = if let Some(task) = &mut pending {
+            Some(task.run(&prompt, scope, scoped_request))
+        } else if let Some(target) = repair_target {
+            let mut trace = json!({});
+            let corrected = investigation::draft_edit(
+                target,
+                prompt.clone(),
+                None,
+                &mut trace,
+                std::time::Instant::now(),
+                scoped_request,
+            );
+            // An error leaves only the retired proposal available to retry.
+            let mut output = match &corrected {
+                Ok(review) => review.fields(),
+                Err(error) => json!({"error":error}),
+            };
+            output["activity"] = trace["activity"].take();
+            output["evidence"] = trace["evidence"].take();
+            Some(Ok((output, corrected.ok())))
+        } else {
+            None
+        };
+        if let Some(result) = scoped_result {
             let mut state = session()?;
             if !state.owns(&run) {
                 return Err("Stopped.".into());
@@ -503,16 +540,20 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             let mut reply = match result {
                 Ok((reply, review)) => {
                     state.conversation = None;
-                    state.review = review;
+                    if review.is_some() || !repairing {
+                        state.review = review;
+                    }
                     reply
                 }
                 Err(error) => json!({"error":error, "evidence":evidence}),
             };
-            pending.rows.retain_completed();
-            if pending.snapshot.plan_edit && pending.rows.reusable() {
-                let record = pending.snapshot.into_record(pending.rows);
-                reply["taskEvidence"] = json!(record.id);
-                state.last_task = Some(record);
+            if let Some(mut pending) = pending {
+                pending.rows.retain_completed();
+                if pending.snapshot.plan_edit && pending.rows.reusable() {
+                    let record = pending.snapshot.into_record(pending.rows);
+                    reply["taskEvidence"] = json!(record.id);
+                    state.last_task = Some(record);
+                }
             }
             return Ok(reply);
         }
@@ -539,7 +580,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                         },
                         &prompt,
                         &mut activity,
-                        |prompt, update| scoped_request(prompt, update, reply),
+                        |prompt, update| {
+                            scoped_request(prompt, update, reply).map_err(|e| e.to_string())
+                        },
                     )
                 })
         } else {
@@ -930,11 +973,23 @@ mod tests {
         revise["lookups"] = json!("no");
         let plain = dispatch(&revise).unwrap();
         assert!(plain["scope"].is_null() && plain["source"].is_null());
+        let repair_id = plain["repairScope"].as_str().unwrap();
+        assert_eq!(
+            SESSION.lock().unwrap().repair_scope.as_deref(),
+            Some(repair_id)
+        );
         assert!(SESSION.lock().unwrap().lookup_scope.is_none());
         dispatch(&json!({"op":"back"})).unwrap();
+        assert!(SESSION.lock().unwrap().repair_scope.is_none());
+        let renewed = dispatch(&revise).unwrap();
+        assert_ne!(renewed["repairScope"], repair_id);
+        let replay = json!({"op":"send","scope":repair_id,"prompt":renewed["prompt"]});
+        assert!(dispatch(&replay).unwrap_err().contains("snapshot"));
+        assert!(SESSION.lock().unwrap().repair_scope.is_none());
         revise["lookups"] = json!("yes");
         let fresh = dispatch(&revise).unwrap();
         assert_ne!(preview["scope"], fresh["scope"]);
+        assert!(fresh["repairScope"].is_null());
         let send = json!({"op":"send","scope":preview["scope"],"prompt":fresh["prompt"]});
         assert!(dispatch(&send).unwrap_err().contains("snapshot"));
         assert!(SESSION.lock().unwrap().lookup_scope.is_none());

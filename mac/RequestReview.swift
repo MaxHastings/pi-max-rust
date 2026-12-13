@@ -6,13 +6,14 @@ struct RequestReview: View {
     let prompt: String
     let cancel: () -> Void
     var inspect: (() -> Void)? = nil
+    var allowRepair: (() -> Void)? = nil
     let send: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review \(action) request").font(.title2.bold())
             Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
-            Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
+            Text(allowRepair == nil ? "One request over HTTP with your saved Strata credential. Check for sensitive information." : "Send once, or allow up to 3 HTTP requests with your saved Strata credential. After an invalid edit or output limit, Native may resend this request, drafts and local diagnostics. No new requests after 90 seconds. No lookups, commands or writes.")
             Group {
                 switch action {
                 case "Revise": Text("Review the editable source and correction. This resends the instruction and attached context. Sending retires the current proposal. Review the combined diff against your original file before approving.")
@@ -38,7 +39,12 @@ struct RequestReview: View {
                 if let inspect { Button("Inspect sources…", action: inspect) }
                 Spacer()
                 Button(action == "Revise" ? "Back to change" : action.hasPrefix("Clarification") ? "Back" : "Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Send", action: send).buttonStyle(.borderedProminent)
+                if let allowRepair {
+                    Button("Send once", action: send)
+                    Button("Allow repairs", action: allowRepair).buttonStyle(.borderedProminent)
+                } else {
+                    Button("Send", action: send).buttonStyle(.borderedProminent)
+                }
             }
         }.padding(24).frame(width: 710, height: 510)
     }

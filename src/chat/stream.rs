@@ -3,6 +3,42 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read};
 
+// Only a provider finish reason can signal truncation. Never infer it
+// from provider text, a displayed message or a partial stream.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    OutputLimit,
+    Stopped(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Stopped(error)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(error: &str) -> Self {
+        Self::Stopped(error.to_owned())
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutputLimit => super::sanitize(
+                "The model reached its output limit. The incomplete reply was discarded.",
+            )
+            .fmt(f),
+            Self::Stopped(error) => f.write_str(error),
+        }
+    }
+}
+
+fn failure(message: &'static str) -> Failure {
+    Failure::Stopped(super::sanitize(message).to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reply {
     Text,
@@ -29,19 +65,19 @@ pub(crate) fn stream(
     prompt: &str,
     reply: Reply,
     mut update: impl FnMut(&str) -> bool,
-) -> Result<String, ProposalError> {
+) -> Result<String, Failure> {
     let request = streaming_request(model, prompt, reply);
     let response = agent()
         .post(url)
         .header("authorization", format!("Bearer {token}"))
         .header("accept", "text/event-stream")
         .send_json(request)
-        .map_err(transport_error)?;
+        .map_err(|error| Failure::Stopped(transport_error(error).to_string()))?;
     if !response.status().is_success() {
-        return Err(sanitize(TRANSPORT_FAILED));
+        return Err(failure(TRANSPORT_FAILED));
     }
     if !update("") {
-        return Err(sanitize(NO_USABLE_REPLY));
+        return Err(failure(NO_USABLE_REPLY));
     }
     decode(response.into_body().into_reader(), update)
 }
@@ -49,13 +85,13 @@ pub(crate) fn stream(
 // The provider may echo private prompts or credentials in any field. Only
 // use known categories to select local copy. A specific code takes priority
 // over a broader type (for example, quota versus rate limiting).
-fn provider_error(error: &Value) -> ProposalError {
+fn provider_error(error: &Value) -> Failure {
     let category = if error["code"].is_null() {
         &error["type"]
     } else {
         &error["code"]
     };
-    sanitize(match category.as_str() {
+    failure(match category.as_str() {
         Some("context_length_exceeded") =>
             "The provider reported a context limit. Shorten the request or include less source before retrying.",
         Some("rate_limit_exceeded" | "rate_limit_error") =>
@@ -70,10 +106,10 @@ fn provider_error(error: &Value) -> ProposalError {
     })
 }
 
-fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<String, ProposalError> {
-    let bad = || sanitize("The chat stream had an unexpected format. The reply was discarded.");
+fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<String, Failure> {
+    let bad = || failure("The chat stream had an unexpected format. The reply was discarded.");
     let incomplete =
-        || sanitize("The stream ended without confirming completion. The reply was discarded.");
+        || failure("The stream ended without confirming completion. The reply was discarded.");
     let mut reply = String::new();
     let mut stopped = false;
     let mut reader = BufReader::new(input.take(MAX_RESPONSE_BYTES as u64 + 1));
@@ -83,13 +119,13 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
         line.clear();
         let n = reader
             .read_line(&mut line)
-            .map_err(|_| sanitize(BODY_UNREADABLE))?;
+            .map_err(|_| failure(BODY_UNREADABLE))?;
         if n == 0 {
             return Err(incomplete());
         }
         size += n;
         if size > MAX_RESPONSE_BYTES {
-            return Err(sanitize(RESPONSE_TOO_LARGE));
+            return Err(failure(RESPONSE_TOO_LARGE));
         }
         let line = line.trim_end();
         if line.is_empty() || line.starts_with(':') {
@@ -101,7 +137,7 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
                 return Err(incomplete());
             }
             if reply.chars().all(crate::is_js_whitespace) {
-                return Err(sanitize(
+                return Err(failure(
                     "The model finished without returning any answer text.",
                 ));
             }
@@ -126,12 +162,12 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
             return Err(bad());
         }
         if asks_for_tool(delta) {
-            return Err(sanitize(
+            return Err(failure(
                 "The model requested a tool instead of a text answer. That request was ignored.",
             ));
         }
         if delta.get("refusal").is_some_and(|v| !v.is_null()) {
-            return Err(sanitize(
+            return Err(failure(
                 "The model returned a refusal. The reply was discarded.",
             ));
         }
@@ -139,12 +175,10 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
             Value::Null => {}
             Value::String(reason) if reason == "stop" => stopped = true,
             Value::String(reason) if reason == "length" => {
-                return Err(sanitize(
-                    "The model reached its output limit. The incomplete reply was discarded.",
-                ));
+                return Err(Failure::OutputLimit);
             }
             _ => {
-                return Err(sanitize(
+                return Err(failure(
                     "The provider did not report a normal stop. The reply was discarded.",
                 ))
             }
@@ -226,7 +260,9 @@ mod tests {
     #[test]
     fn truncated_answer_reports_the_limit_without_exposing_content() {
         let data = chunk(json!({"content":"sensitive"}), json!("length"));
-        let message = decode(data.as_bytes(), |_| true).unwrap_err().to_string();
+        let error = decode(data.as_bytes(), |_| true).unwrap_err();
+        assert!(matches!(error, Failure::OutputLimit));
+        let message = error.to_string();
         assert!(message.contains("output limit"));
         assert!(!message.contains("sensitive"));
     }

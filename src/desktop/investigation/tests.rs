@@ -1315,3 +1315,217 @@ fn only_a_completed_draft_can_be_reviewed_after_staging() {
         );
     }
 }
+
+#[test]
+fn draft_can_recover_from_a_malformed_block_without_replaying_its_contents() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    let (mut task, details) = pending_task(&root, true);
+    let mut calls = 0;
+    let (fields, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |request, step, _| {
+                calls += 1;
+                assert!(!request.contains("partial response"));
+                match calls {
+                    1 => Ok(LOOK.into()),
+                    2 => Ok(SUGGEST.into()),
+                    3 => Ok("<<<<<<< SEARCH\nold\n=======\npartial response".into()),
+                    4 => {
+                        assert!(
+                            request.contains("Expected complete")
+                                && step.contains("Incomplete blocks")
+                        );
+                        Ok(REPLACE.into())
+                    }
+                    _ => panic!("unexpected request"),
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(fields["proposed"], "replacement");
+    assert_eq!(calls, 4);
+    assert!(review.is_some());
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "old");
+}
+
+#[test]
+fn authorized_repairs_keep_the_proposal_scope_and_cannot_reuse_prior_approval() {
+    use crate::chat::stream::Failure;
+    use crate::desktop::edit::Edit;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    let original = format!("old\n{}sensitive\n", "context\n".repeat(55));
+    fs::write(&file, &original).unwrap();
+    let edit = Edit::open(&root, "a.txt", "goal", "", "1").unwrap();
+    let (mut review, _) = edit.review_draft(REPLACE).unwrap();
+    let prior = review.fields();
+    let prompt = review
+        .revision(prior["review"].as_str().unwrap(), "fix", "selected failure")
+        .unwrap();
+    let target = review.retire("fix".into());
+    let mut trace = json!({});
+    let mut calls = 0;
+    let fixed = draft_edit(
+        target,
+        prompt.clone(),
+        None,
+        &mut trace,
+        Instant::now(),
+        |sent, step, kind| {
+            calls += 1;
+            assert_eq!(kind, Reply::Draft);
+            assert!(sent.starts_with(&prompt) && sent.contains("selected failure"));
+            assert!(!sent.contains("sensitive"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), original);
+            match calls {
+                1 => {
+                    assert_eq!(sent, prompt);
+                    Err(Failure::OutputLimit)
+                }
+                2 => {
+                    assert!(step.contains("Output limit") && sent.contains("discarded"));
+                    Ok(REPLACE.into())
+                }
+                3 => {
+                    assert!(
+                        step.contains("Edit rejected") && sent.contains("does not exactly match")
+                    );
+                    Ok("<<<<<<< SEARCH\nreplacement\n=======\nfixed\n>>>>>>> REPLACE".into())
+                }
+                _ => panic!("exceeded granted budget"),
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 3);
+    assert_eq!(fixed.fields()["proposalLabel"], "a.txt · proposal 2");
+    assert_eq!(fixed.fields()["proposed"], original.replace("old", "fixed"));
+    assert!(review.apply(&prior).is_err());
+    assert!(fixed.apply(&prior).is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), original);
+}
+
+#[test]
+fn repairs_stop_on_repetition_refusal_interruption_expiry_and_changes() {
+    use crate::chat::stream::Failure;
+    use crate::desktop::edit::Edit;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    for (case, expected) in [
+        ("expired", 0),
+        ("cut", 2),
+        ("oversize", 1),
+        ("stop", 1),
+        ("stale", 1),
+        ("lookup", 1),
+        ("blocked", 1),
+        ("malformed", 2),
+        ("transport", 1),
+        ("incomplete", 1),
+        ("limit", 3),
+    ] {
+        fs::write(&file, "old").unwrap();
+        let edit = Edit::open(&root, "a.txt", "goal", "", "").unwrap();
+        let start = if case == "expired" {
+            Instant::now() - WINDOW
+        } else {
+            Instant::now()
+        };
+        let mut calls = 0;
+        let prompt = if case == "oversize" {
+            "x".repeat(MAX_PROMPT)
+        } else {
+            "approved".into()
+        };
+        let result = draft_edit(edit, prompt, None, &mut json!({}), start, |_, _, _| {
+            calls += 1;
+            assert!(calls <= expected, "{case}");
+            match case {
+                "stale" => {
+                    fs::write(&file, "unrelated work").unwrap();
+                    Err(Failure::OutputLimit)
+                }
+                "cut" | "oversize" => Err(Failure::OutputLimit),
+                "stop" => Err("Stopped.".into()),
+                "transport" => Err("The model reached its output limit.".into()),
+                "lookup" => Ok(LOOK.into()),
+                "blocked" => Ok(r#"{"blocked":"need evidence"}"#.into()),
+                "malformed" => Ok("<<<<<<< SEARCH\nold".into()),
+                "incomplete" => Ok(format!("{REPLACE}\nMORE")),
+                "limit" => Ok(format!(
+                    "<<<<<<< SEARCH\nmissing{calls}\n=======\nnew\n>>>>>>> REPLACE"
+                )),
+                _ => panic!("unexpected request"),
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, expected, "{case}");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            if case == "stale" {
+                "unrelated work"
+            } else {
+                "old"
+            }
+        );
+    }
+}
+
+#[test]
+fn a_staged_edit_can_finish_without_inventing_another_change() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    for mode in ["plain", "labeled", "stale", "early", "incomplete"] {
+        fs::write(&file, "old").unwrap();
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let (fields, review) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                details["draftScope"].as_str().unwrap(),
+                |prompt, _, _| {
+                    calls += 1;
+                    match calls {
+                        1 => Ok(LOOK.into()),
+                        2 => Ok(SUGGEST.into()),
+                        3 if mode == "early" => Ok("DONE".into()),
+                        3 if mode == "incomplete" => {
+                            Ok("<<<<<<< SEARCH\nold\n=======\nnew\nMORE".into())
+                        }
+                        3 => {
+                            let prefix = if mode == "labeled" { "Why: " } else { "" };
+                            Ok(format!("{REPLACE}\n\n{prefix}Display only.\n\nMORE"))
+                        }
+                        4 => {
+                            if mode != "incomplete" {
+                                assert!(prompt.contains("DONE") && prompt.contains("replacement"));
+                                assert!(!prompt.contains("Display only."));
+                            }
+                            if mode == "stale" {
+                                fs::write(&file, "new work").unwrap();
+                            }
+                            Ok("DONE".into())
+                        }
+                        _ => panic!(),
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(review.is_some(), matches!(mode, "plain" | "labeled"));
+        if review.is_some() {
+            assert_eq!(fields["proposed"], "replacement");
+            assert_eq!(fields["explanation"], "Display only.");
+        }
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            if mode == "stale" { "new work" } else { "old" }
+        );
+    }
+}

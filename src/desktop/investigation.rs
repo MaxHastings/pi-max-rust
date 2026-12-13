@@ -3,7 +3,7 @@
 pub(super) mod catalog;
 mod draft;
 use super::{edit::displayable, evidence, Reply};
-pub(super) use draft::Pending;
+pub(super) use draft::{correction_scope, draft_edit, Pending};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};

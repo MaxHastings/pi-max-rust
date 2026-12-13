@@ -119,6 +119,7 @@ pub(super) fn displayable(text: &str) -> bool {
 // revision. Filesystem, authority and other errors stop the draft.
 #[derive(Debug)]
 pub(super) enum PatchError {
+    Format(&'static str),
     Retry(String),
     Stop(String),
 }
@@ -465,7 +466,7 @@ impl Edit {
     pub(super) fn draft_prompt(&self) -> String {
         let mut prompt = String::from(blocks::REQUEST);
         prompt.push_str(
-            "To work in stages, end with MORE instead and continue from the updated draft.\n\n",
+            "Only if you need another editing turn, append MORE on a separate line. Otherwise stop after the explanation.\n\n",
         );
         self.add_context(&mut prompt);
         let label = if self.candidate.is_some() {
@@ -526,6 +527,7 @@ impl Edit {
         match self.review_draft(reply) {
             Ok((review, false)) => Ok(review),
             Ok((_, true)) => Err("The correction was incomplete. Review a fresh request.".into()),
+            Err(PatchError::Format(error)) => Err(error.into()),
             Err(PatchError::Retry(error) | PatchError::Stop(error)) => Err(error),
         }
     }
@@ -533,6 +535,7 @@ impl Edit {
     pub(super) fn review(self, reply: &str) -> Result<Review, String> {
         let (proposed, explanation) = replacement(self.base(), reply, |n| self.editable(n))
             .map_err(|error| match error {
+                PatchError::Format(error) => error.into(),
                 PatchError::Retry(message) | PatchError::Stop(message) => message,
             })?;
         self.finish_review(proposed, explanation)
@@ -575,12 +578,12 @@ impl Edit {
 }
 
 impl Review {
-    pub(super) fn continue_draft(self) -> Result<Edit, String> {
+    pub(super) fn continue_draft(&self) -> Result<Edit, String> {
         if !self.proposed.editable.contains(&true) {
             return Err("No editable lines left for another draft.".into());
         }
-        let mut edit = self.target;
-        edit.candidate = Some(self.proposed);
+        let mut edit = self.target.clone();
+        edit.candidate = Some(self.proposed.clone());
         Ok(edit)
     }
 

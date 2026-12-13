@@ -109,7 +109,14 @@ private struct ReviewEditor: View {
             if let source = outbound["source"] {
                 FileLookupReview(request: outbound, prompt: prompt, source: source, cancel: back, send: send)
             } else {
-                RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: back, send: send)
+                let repair: (() -> Void)? = outbound["repairScope"].map { scope in
+                    {
+                        var scoped = outbound
+                        scoped["scope"] = scope
+                        revise(scoped, note, checkExcerpt, diffOnly)
+                    }
+                }
+                RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: back, allowRepair: repair, send: send)
                     .interactiveDismissDisabled()
             }
         } else {
