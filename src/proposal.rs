@@ -425,11 +425,19 @@ where
 /// `intent`, `excerpt` and the reply parsing follow [`discover`] exactly, and an
 /// excerpt over [`MAX_EXCERPT_LENGTH`] UTF-16 code units is
 /// [`ProposalError::ExcerptTooLong`] before `complete` runs. Nothing is written.
+///
+/// `follow_up` carries the model's question from a first turn and the caller's
+/// answer to it, for a continuation without restarting: both are escaped inside
+/// their own untrusted blocks, exactly as [`clarify`] sends them, and an answer
+/// over [`MAX_EXCERPT_LENGTH`] UTF-16 code units is
+/// [`ProposalError::ExcerptTooLong`] before `complete` runs. Passing `None` runs
+/// the first turn only.
 pub fn discover_from_snapshot<F>(
     goal: &ProjectGoal,
     entries: &[OsString],
     intent: Intent,
     excerpt: Option<&str>,
+    follow_up: Option<(&str, &str)>,
     complete: F,
 ) -> Result<Proposal, ProposalError>
 where
@@ -441,7 +449,13 @@ where
             return Err(ProposalError::ExcerptTooLong { length });
         }
     }
-    let reply = complete(&prompt(goal, entries, intent, excerpt, None))?;
+    if let Some((_, answer)) = follow_up {
+        let length = utf16_len(answer);
+        if length > MAX_EXCERPT_LENGTH {
+            return Err(ProposalError::ExcerptTooLong { length });
+        }
+    }
+    let reply = complete(&prompt(goal, entries, intent, excerpt, follow_up))?;
     Ok(parse_reply(&reply))
 }
 

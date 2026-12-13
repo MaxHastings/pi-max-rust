@@ -188,6 +188,7 @@ fn run() -> Result<(), String> {
         &entry_names,
         Intent::Build,
         Some(&excerpt),
+        None,
         |prompt| complete(&url, &model, &token, prompt),
     )
     .map_err(|err| err.to_string())?;
