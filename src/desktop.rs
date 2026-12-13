@@ -238,6 +238,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("Open an available project folder.".into());
     }
+    if op == "ask_plan" {
+        let mut prompt = question(field("answer")?)?;
+        plan::Plan::open(&profile, &root)?.include(&mut prompt, field("planRevision")?)?;
+        state.fresh = true;
+        return state.preview(prompt);
+    }
     if op == "edit" {
         let target = edit::Edit::open(&root, field("file")?, field("answer")?)?;
         let result = state.preview(target.prompt())?;

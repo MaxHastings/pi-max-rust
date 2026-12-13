@@ -31,17 +31,21 @@ private struct Turn: Identifiable {
     let message: String
     var response = ""
     var failure = ""
+    var progress: String?
+    var originalRequest: String?
 }
 
 private struct PlanDraft: Identifiable {
     let id = UUID()
     let text: String
+    var originalRequest: String?
 }
 
 private struct PlanEditor: View {
     let root: String
     @Binding var plan: Fields
     @State var planDraft: String
+    var originalRequest: String?
     @State private var planError = ""
     private enum Mode { case editing, stale, comparing }
     @State private var mode = Mode.editing
@@ -79,6 +83,11 @@ private struct PlanEditor: View {
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(8).frame(height: 110).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 Text("Your draft").font(.headline)
+            }
+            if let originalRequest {
+                Button("Include original edit request") {
+                    planDraft += "\nRequested change\n" + originalRequest
+                }.disabled(planDraft.contains(originalRequest))
             }
             TextEditor(text: $planDraft).font(.body).padding(10)
                 .background(.background, in: RoundedRectangle(cornerRadius: 8))
@@ -119,6 +128,7 @@ private struct RequestReview: View {
                 switch action {
                 case "Revise": Text("Resends the original instruction, original file, current proposal and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
                 case "Edit": Text("Sends this instruction and one entire file to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
+                case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
                 case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
                 case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
                 case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
@@ -252,6 +262,7 @@ private struct Workspace: View {
     @State private var turns: [Turn] = []
     @State private var answer = ""
     @State private var showingEvidence = false
+    @State private var includePlan = false
     @State private var phase = ""
     @State private var canReply = false
     @State private var newQuestion = false
@@ -270,6 +281,7 @@ private struct Workspace: View {
         text = saved
         revision = result["revision"] ?? ""
         editingFile = false
+        includePlan = false
         target = ""
         turns = []
         answer = ""
@@ -342,6 +354,8 @@ private struct Workspace: View {
                 turns[review.index].failure = failure
             } else {
                 turns[review.index].response += "\n" + (result["status"] ?? "")
+                turns[review.index].progress = result["progress"]
+                turns[review.index].originalRequest = result["instruction"]
             }
         } else {
             cancel()
@@ -350,10 +364,11 @@ private struct Workspace: View {
     }
 
     private func prepare(_ label: String) {
-        let result = call(["op": label.lowercased(), "root": root, "revision": revision,
+        let withPlan = label == "Ask" && includePlan
+        let result = call(["op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
                            "answer": answer, "file": target, "planRevision": plan["revision"] ?? ""])
         if let message = result["error"] { error = message; return }
-        action = label
+        action = withPlan ? "Ask with plan" : label
         error = ""
         request = result
     }
@@ -366,7 +381,7 @@ private struct Workspace: View {
     private func stopReply() {
         guard let index = turns.indices.last, turns[index].id == activeTurn,
               call(["op": "stop"])["error"] == nil else { return }
-        if ["Ask", "Reply", "Edit"].contains(turns[index].label) && answer.isEmpty {
+        if ["Ask", "Ask with plan", "Reply", "Edit"].contains(turns[index].label) && answer.isEmpty {
             answer = turns[index].message
         }
         turns[index].response = ""
@@ -376,7 +391,7 @@ private struct Workspace: View {
 
     private func send(_ prompt: String, correction: String? = nil) {
         request = nil
-        let typed = ["Ask", "Reply", "Edit"].contains(action)
+        let typed = ["Ask", "Ask with plan", "Reply", "Edit"].contains(action)
         let message = correction ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
@@ -410,6 +425,7 @@ private struct Workspace: View {
                 editingFile = false
                 change = ChangeReview(fields: result, index: index)
             } else if let reply = result["reply"] {
+                includePlan = false
                 turns[index].response = reply
                 canReply = true
                 newQuestion = false
@@ -438,7 +454,13 @@ private struct Workspace: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
                                 Text("Qwen").fontWeight(.semibold)
-                                if !active && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
+                                if let progress = turn.progress, plan["path"] != nil {
+                                    Spacer()
+                                    Button("Add to plan…") {
+                                        let previous = planText.isEmpty ? "" : "\n\n" + planText
+                                        editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest)
+                                    }.disabled(busy)
+                                } else if !active && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
                                     Spacer()
                                     Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
                                 }
@@ -496,6 +518,9 @@ private struct Workspace: View {
                     Text("New question").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 215)
             }
+            if asking && !busy && !editingFile && !planText.isEmpty {
+                Toggle("Include saved plan", isOn: $includePlan)
+            }
             TextField(busy ? "Draft a follow-up while Qwen writes…" :
                         editingFile ? "Describe the change…" : asking ? "Ask about this project…" : "Answer Qwen or correct the proposal…",
                       text: $answer, axis: .vertical)
@@ -509,7 +534,7 @@ private struct Workspace: View {
                     Text("File and instruction only").font(.caption).foregroundStyle(.secondary)
                 } else {
                     Button("Project files…") { showingEvidence = true }
-                    Button("Edit file…") { editingFile = true }
+                    Button("Edit file…") { includePlan = false; editingFile = true }
                 }
                 Spacer()
                 if !answer.isEmpty { Button("Clear") { answer = "" } }
@@ -572,7 +597,7 @@ private struct Workspace: View {
                     conversation
                 }
                 if !root.isEmpty { composer }
-                Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" : asking ? "New question  ·  Draft only" : "Reply includes the current conversation").foregroundStyle(.secondary).font(.caption)
+                Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" : asking ? (includePlan ? "New question  ·  Draft and saved plan" : "New question  ·  Draft only") : "Reply includes the current conversation").foregroundStyle(.secondary).font(.caption)
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
@@ -589,7 +614,7 @@ private struct Workspace: View {
         }
         .sheet(isPresented: $showingEvidence) { EvidenceEditor(root: root, answer: $answer) }
         .sheet(item: $editingPlan) { draft in
-            PlanEditor(root: root, plan: $plan, planDraft: draft.text)
+            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest)
         }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {

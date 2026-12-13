@@ -2,7 +2,7 @@
 
 Personal macOS 26 preview. Open a folder to ask a question. Project files
 works before the first question. Review question shows the exact prompt
-including only the question and evidence you put in the draft. It does not
+including your draft and any saved plan you explicitly select. It does not
 include Direction, the plan, a folder listing or earlier turns automatically.
 Use Reply to continue a conversation and New question to start separately.
 
@@ -87,6 +87,12 @@ so only use it on a trusted connection with non-sensitive project information.
 
 ## Returning to a plan
 
+After a successful write, Add to plan opens a draft with the relative file
+name, the readback result and the previous plan. This records what happened
+at apply time. It does not check whether the file has since changed. Include
+original edit request is optional. Remove sensitive material and add what
+remains to check before saving. The app does not save this draft automatically.
+
 Write a plan or choose Use as plan on a completed reply. Edit the text and
 check the displayed local destination. Save plan keeps just that note for the
 project. Replace plan replaces it after a revision check. Cancel discards the
@@ -96,7 +102,12 @@ the parts you want manually and choose Replace plan to save. A further
 change requires another comparison. The plan is plain text inside a private JSON record in the same app
 profile as Direction. It grants no approval to edit files or run commands.
 
-View plan shows the full note after reopening. Build from plan includes that
+View plan shows the full note after reopening. For a new question, Include
+saved plan adds the note to the reviewed request without requiring Direction
+or sending a folder listing. The option starts off. As with Build from plan,
+replies in that conversation include the selected plan again.
+
+Build from plan includes that
 record in the review sheet alongside Direction and the current root listing.
 Send starts a new conversation. Ordinary Build and Maintain omit the plan.
 Follow-ups in a conversation begun from the plan include it again.

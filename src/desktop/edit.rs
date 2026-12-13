@@ -192,7 +192,11 @@ impl Review {
         if super::evidence::source_text(&edit.root, &edit.file).as_ref() != Ok(&self.proposed) {
             return Err("The write completed but the file could not be verified. Inspect it before continuing.".into());
         }
-        Ok(json!({"status":"Applied. File contents match the reviewed change. No tests were run."}))
+        Ok(json!({
+            "status": "Applied. File contents match the reviewed change. No tests were run.",
+            "progress": format!("Applied a change to {}. The saved file matched the reviewed proposal at the time. No tests ran in Pi-Max.",edit.file),
+            "instruction": edit.instruction,
+        }))
     }
 }
 
@@ -288,7 +292,12 @@ mod tests {
         assert!(swapped.apply(&fields).is_err());
         let r = review();
         let approval = r.fields();
-        r.apply(&approval).unwrap();
+        let result = r.apply(&approval).unwrap();
+        let progress = result["progress"].as_str().unwrap();
+        assert!(progress.contains("note"));
+        assert!(!progress.contains("keep"));
+        assert!(!progress.contains("after"));
+        assert_eq!(result["instruction"], "change");
         assert_eq!(fs::read_to_string(&path).unwrap(), "after\nkeep");
     }
 }
