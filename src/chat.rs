@@ -42,6 +42,9 @@
 //! sanitized [`ProposalError::Completion`] carrying no URL, no token, no raw body
 //! and no prompt.
 
+#[cfg(target_os = "macos")]
+pub(crate) mod stream;
+
 use std::time::Duration;
 
 use serde_json::{json, Value};

@@ -248,7 +248,7 @@ fn utf16_len(text: &str) -> usize {
 
 /// Escape prompt text the way the reference `escapePromptText` does, plus
 /// neutralize the line breaks that would otherwise end a data line early.
-fn escape_prompt_text(text: &str) -> String {
+pub(crate) fn escape_prompt_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

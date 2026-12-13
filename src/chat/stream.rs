@@ -1,0 +1,136 @@
+//! Streaming variant for the Mac conversation. Only text deltas reach the UI.
+//! A partial stream is never a completed turn, even if it contains a Task line.
+use super::*;
+use std::io::{BufRead, BufReader, Read};
+
+pub(crate) fn stream(
+    url: &str,
+    model: &str,
+    token: &str,
+    prompt: &str,
+    mut update: impl FnMut(&str),
+) -> Result<String, ProposalError> {
+    let mut request = request_body(model, prompt);
+    request["stream"] = json!(true);
+    let response = agent()
+        .post(url)
+        .header("authorization", format!("Bearer {token}"))
+        .header("accept", "text/event-stream")
+        .send_json(request)
+        .map_err(transport_error)?;
+    if !response.status().is_success() {
+        return Err(sanitize(TRANSPORT_FAILED));
+    }
+    update("");
+    decode(response.into_body().into_reader(), update)
+}
+
+fn decode(input: impl Read, mut update: impl FnMut(&str)) -> Result<String, ProposalError> {
+    let bad = || sanitize(NO_USABLE_REPLY);
+    let mut reply = String::new();
+    let mut stopped = false;
+    let mut reader = BufReader::new(input.take(MAX_RESPONSE_BYTES as u64 + 1));
+    let mut size = 0;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|_| sanitize(BODY_UNREADABLE))?;
+        if n == 0 {
+            return Err(bad());
+        }
+        size += n;
+        if size > MAX_RESPONSE_BYTES {
+            return Err(sanitize(RESPONSE_TOO_LARGE));
+        }
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        let data = line.strip_prefix("data:").ok_or_else(bad)?.trim_start();
+        if data == "[DONE]" {
+            return if stopped && !reply.chars().all(crate::is_js_whitespace) {
+                Ok(reply)
+            } else {
+                Err(bad())
+            };
+        }
+        let event: Value = serde_json::from_str(data).map_err(|_| bad())?;
+        if !event["error"].is_null() {
+            return Err(bad());
+        }
+        let choices = event["choices"].as_array().ok_or_else(bad)?;
+        if choices.is_empty() && event["usage"].is_object() {
+            continue;
+        }
+        let [choice] = choices.as_slice() else {
+            return Err(bad());
+        };
+        let delta = choice["delta"].as_object().ok_or_else(bad)?;
+        if stopped
+            || choice["index"] != 0
+            || asks_for_tool(delta)
+            || delta.get("role").is_some_and(|role| role != "assistant")
+            || delta.get("refusal").is_some_and(|v| !v.is_null())
+        {
+            return Err(bad());
+        }
+        match &choice["finish_reason"] {
+            Value::Null => {}
+            Value::String(reason) if reason == "stop" => stopped = true,
+            _ => return Err(bad()),
+        }
+        if let Some(content) = delta.get("content").filter(|v| !v.is_null()) {
+            let text = content.as_str().ok_or_else(bad)?;
+            if !text.is_empty() {
+                reply.push_str(text);
+                update(text);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn chunk(delta: Value, finish: Value) -> String {
+        format!(
+            "data: {}\r\n\r\n",
+            json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+        )
+    }
+    #[test]
+    fn only_answer_deltas_are_visible() {
+        let data = [
+            chunk(
+                json!({"role":"assistant","reasoning_content":"private"}),
+                Value::Null,
+            ),
+            chunk(json!({"content":" Hi"}), Value::Null),
+            chunk(json!({"content":" 🌱"}), json!("stop")),
+            "data: [DONE]\n".into(),
+        ]
+        .concat();
+        let mut chunks = Vec::new();
+        assert_eq!(
+            decode(data.as_bytes(), |piece| chunks.push(piece.to_owned())).unwrap(),
+            " Hi 🌱"
+        );
+        assert_eq!(chunks, [" Hi", " 🌱"]);
+    }
+    #[test]
+    fn incomplete_oversized_and_tool_streams_fail_closed() {
+        let start = chunk(json!({"content":"partial"}), Value::Null);
+        for tail in [
+            String::new(),
+            "data: [DONE]\n".into(),
+            chunk(json!({}), json!("stop")),
+            chunk(json!({"tool_calls":[{}]}), json!("stop")) + "data: [DONE]\n",
+            chunk(json!({}), json!("length")) + "data: [DONE]\n",
+            ":".repeat(MAX_RESPONSE_BYTES),
+        ] {
+            assert!(decode(format!("{start}{tail}").as_bytes(), |_| {}).is_err());
+        }
+    }
+}

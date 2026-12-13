@@ -1,6 +1,5 @@
 import SwiftUI
 
-
 private typealias Fields = [String: String]
 private func call(_ input: Fields) -> Fields {
     do {
@@ -15,12 +14,23 @@ private func call(_ input: Fields) -> Fields {
 
 @main struct PiMax: App {
     var body: some Scene {
-        Window("Pi-Max Rust Alpha", id: "workspace") {
+        Window(Text(verbatim: Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
+                    ?? "Pi-Max Rust Alpha"), id: "workspace") {
             Workspace().frame(minWidth: 810, minHeight: 570)
         }
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.presented)
         .defaultSize(width: 990, height: 700)
         .commands { CommandGroup(replacing: .newItem) {} }
     }
+}
+
+private struct Turn: Identifiable {
+    let id = UUID()
+    let label: String
+    let message: String
+    var response = ""
+    var failure = ""
 }
 
 private struct Workspace: View {
@@ -33,7 +43,12 @@ private struct Workspace: View {
     @State private var busy = false
     @State private var error = ""
     @State private var action = ""
-    @State private var replies: [String] = []
+    @State private var turns: [Turn] = []
+    @State private var answer = ""
+    @State private var phase = ""
+    @State private var canReply = false
+    @State private var following = true
+    @State private var scroll = ScrollPosition(edge: .top)
     private var dirty: Bool { text != saved }
 
     private func load(_ path: String) {
@@ -44,7 +59,10 @@ private struct Workspace: View {
         saved = result["text"] ?? ""
         text = saved
         revision = result["revision"] ?? ""
-        replies = []
+        turns = []
+        answer = ""
+        canReply = false
+        following = true
         error = ""
     }
 
@@ -63,13 +81,14 @@ private struct Workspace: View {
         let result = call(["op": "save", "root": root, "text": text, "revision": revision])
         if let message = result["error"] { error = message; return }
         revision = result["revision"] ?? ""
+        canReply = false
         saved = result["text"] ?? ""
         text = saved
         error = ""
     }
 
     private func prepare(_ label: String) {
-        let result = call(["op": label.lowercased(), "root": root, "revision": revision])
+        let result = call(["op": label.lowercased(), "root": root, "revision": revision, "answer": answer])
         if let message = result["error"] { error = message; return }
         action = label
         error = ""
@@ -83,14 +102,109 @@ private struct Workspace: View {
 
     private func send(_ prompt: String) {
         request = nil
+        let message = action == "Reply" ? answer : saved
+        turns.append(Turn(label: action, message: message))
+        let index = turns.count - 1
+        answer = ""
         busy = true
+        phase = "Waiting for Qwen"
         Task {
+            let polling = Task { @MainActor in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard !Task.isCancelled else { return }
+                    let progress = call(["op": "progress"])
+                    phase = progress["phase"] ?? phase
+                    turns[index].response += progress["delta"] ?? ""
+                }
+            }
             let result = await Task.detached {
                 call(["op": "send", "prompt": prompt])
             }.value
+            polling.cancel()
+            if let failure = result["error"] {
+                if action == "Reply" && answer.isEmpty { answer = message }
+                turns[index].response = ""
+                turns[index].failure = failure + " This turn was excluded from the conversation."
+            } else if let reply = result["reply"] {
+                turns[index].response = reply
+                canReply = true
+            }
             busy = false
-            if let message = result["error"] { error = message; return }
-            if let reply = result["reply"] { replies.insert(action + " · Qwen\n\n" + reply, at: 0) }
+        }
+    }
+
+    private var conversation: some View {
+        VStack(spacing: 10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    ForEach(turns) { turn in
+                        VStack(alignment: .leading, spacing: 9) {
+                            HStack {
+                                Text("You").fontWeight(.semibold)
+                                Text(turn.label).foregroundStyle(.secondary)
+                                if turn.label != "Reply" {
+                                    Text("· New context").foregroundStyle(.secondary)
+                                }
+                            }.font(.callout)
+                            Text(verbatim: turn.message).textSelection(.enabled)
+                                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                            let active = busy && turn.id == turns.last?.id
+                            HStack(spacing: 8) {
+                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
+                                Text("Qwen").fontWeight(.semibold)
+                                if active {
+                                    ProgressView().controlSize(.small)
+                                    Text(turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
+                                }
+                            }.font(.callout).padding(.top, 5)
+                            if !turn.failure.isEmpty {
+                                Text(verbatim: turn.failure).foregroundStyle(.red)
+                            } else if !turn.response.isEmpty {
+                                Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        Divider()
+                    }
+                }.padding(.trailing, 12)
+            }
+            .accessibilityLabel("Conversation")
+            .scrollPosition($scroll)
+            .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
+                let atEnd = new.visibleRect.maxY >= new.contentSize.height - 2
+                if atEnd {
+                    following = true
+                } else if new.visibleRect.minY < old.visibleRect.minY {
+                    // Includes scrollbar drags and accessibility scrolling.
+                    following = false
+                } else if following && (old.contentSize != new.contentSize || old.containerSize != new.containerSize) {
+                    scroll.scrollTo(edge: .bottom)
+                }
+            }
+            if !following {
+                Button("Jump to latest") {
+                    following = true
+                    scroll.scrollTo(edge: .bottom)
+                }
+            }
+            if canReply || busy || !answer.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField(busy ? "Draft a follow-up while Qwen writes…" : "Answer Qwen or correct the proposal…", text: $answer, axis: .vertical)
+                        .lineLimit(1...5).textFieldStyle(.plain).accessibilityLabel("Your reply")
+                    HStack {
+                        Text(busy ? "Your draft stays here. Review it after Qwen finishes." : canReply ? "Reply to the last completed turn using its original snapshot." : "No completed turn. Copy your draft before clearing it.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        if !answer.isEmpty { Button("Clear") { answer = "" } }
+                        Button("Review reply") { prepare("Reply") }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(busy || !canReply || dirty || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12))
+                    .disabled(dirty)
+            }
         }
     }
 
@@ -115,22 +229,21 @@ private struct Workspace: View {
                     }
                 }
                 Spacer(minLength: 0)
-                Text("This Mac remembers your last folder and saved directions. Replies last until you switch projects or quit.")
+                Text("This Mac remembers your last folder and saved directions. Conversations stay in memory until you switch projects or quit.")
                     .font(.caption).foregroundStyle(.secondary)
-            }.padding(22).frame(width: 310).background(.bar)
+            }.disabled(busy || !answer.isEmpty).padding(22).frame(width: 310).background(.bar)
             Divider()
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    Text("Activity").font(.title2.bold())
+                    Text("Conversation").font(.title2.bold())
                     Spacer()
                     Group {
                         Button("Maintain") { prepare("Maintain") }
                         Button("Build") { prepare("Build") }.buttonStyle(.borderedProminent)
-                    }.disabled(dirty || saved.isEmpty)
+                    }.disabled(busy || dirty || saved.isEmpty || !answer.isEmpty)
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-                if busy { HStack { ProgressView().controlSize(.small); Text("Waiting for Qwen…") } }
-                if replies.isEmpty {
+                if turns.isEmpty {
                     Spacer()
                     VStack(alignment: .leading, spacing: 12) {
                         Image(systemName: "folder.badge.gearshape").font(.largeTitle).foregroundStyle(.tint)
@@ -141,27 +254,19 @@ private struct Workspace: View {
                     }.frame(maxWidth: 405).padding(20)
                     Spacer()
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            ForEach(replies.indices, id: \.self) { i in
-                                Text(verbatim: replies[i]).textSelection(.enabled)
-                                    .lineSpacing(4).frame(maxWidth: .infinity, alignment: .leading)
-                                Divider()
-                            }
-                        }
-                    }
+                    conversation
                 }
                 Text("Read-only proposals  ·  No commands or changes").foregroundStyle(.secondary).font(.caption)
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .disabled(busy)
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Review \(action) request").font(.title2.bold())
                     Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
-                    Text("One request over HTTP with your saved Strata credential. Check the direction and names for sensitive information.")
+                    Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
+                    Text(action == "Reply" ? "Resends this thread, including your new reply. No new project reads." : "Starts a new thread using Direction and top-level names only. Earlier messages stay local.").font(.callout)
                     ScrollView {
                         Text(verbatim: prompt).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading).padding()
