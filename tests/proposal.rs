@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::fs;
 
 use pi_max::{
-    build, create_task, discover, read_project_goal, save_and_build, save_and_maintain,
+    build, clarify, create_task, discover, read_project_goal, save_and_build, save_and_maintain,
     save_project_goal, Draft, GoalError, Intent, Proposal, ProposalError, MAX_EXCERPT_LENGTH,
     MAX_TASK_DRAFT_LENGTH,
 };
@@ -666,4 +666,100 @@ fn errors_propagate_unchanged() {
     }
     let err = build(&broken.data_dir, &broken.project, |_| Ok(String::new())).unwrap_err();
     assert!(matches!(err, ProposalError::Goal(_)), "{err:?}");
+}
+
+#[test]
+fn clarify_carries_the_answer_into_a_second_turn_that_can_still_propose() {
+    let f = fixture("Rewrite all of Pi-Max in Rust.");
+
+    // One scripted completion across both turns: the first turn asks a
+    // question, the second turn answers it with a concrete task.
+    let prompts = RefCell::new(Vec::new());
+    let scripted = RefCell::new(
+        [
+            "Which workflow should the first turn propose?\n",
+            "Clear now.\nTask: run cargo test --offline\n",
+        ]
+        .into_iter(),
+    );
+    let complete = |prompt: &str| -> Result<String, ProposalError> {
+        prompts.borrow_mut().push(prompt.to_owned());
+        Ok(scripted.borrow_mut().next().unwrap().to_owned())
+    };
+
+    let first = discover(&f.data_dir, &f.project, Intent::Build, None, complete).unwrap();
+    assert_eq!(first.task(), None, "the first turn only asks a question");
+    assert!(first.draft().is_none(), "a question yields no draft");
+
+    // The answer carries markup that must stay escaped inside its own block.
+    let answer = "Use make & <test> targets.";
+    let second = clarify(
+        &f.data_dir,
+        &f.project,
+        Intent::Build,
+        "Which workflow should the first turn propose?",
+        answer,
+        complete,
+    )
+    .unwrap();
+
+    let prompts = prompts.into_inner();
+    assert_eq!(prompts.len(), 2, "each turn completes exactly once");
+    let follow_up = &prompts[1];
+    // The same read-only boundary carries into the follow-up turn.
+    assert!(
+        follow_up.contains("Read-only turn: do not change files, run commands"),
+        "{follow_up}"
+    );
+    assert!(
+        follow_up.contains("continue the same discovery"),
+        "the turn continues instead of restarting: {follow_up}"
+    );
+    assert!(
+        follow_up.contains("<follow_up_question>\nWhich workflow should the first turn propose?\n</follow_up_question>"),
+        "{follow_up}"
+    );
+    // The escaped answer sits in its own untrusted block.
+    assert!(
+        follow_up
+            .contains("<caller_answer>\nUse make &amp; &lt;test&gt; targets.\n</caller_answer>"),
+        "{follow_up}"
+    );
+    // The first turn's prompt never mentions the answer.
+    assert!(!prompts[0].contains("make"), "{}", prompts[0]);
+
+    // Only the second reply's Task: line yields a draft through the shared path.
+    assert_eq!(second.task(), Some("run cargo test --offline"));
+    let draft = second.draft().expect("a Task: line yields a draft");
+    assert_eq!(
+        draft.start_task().unwrap().text(),
+        "run cargo test --offline"
+    );
+}
+
+#[test]
+fn clarify_rejects_an_oversize_answer_before_the_completion_runs() {
+    let f = fixture("Direction.");
+    let mut called = false;
+    let answer = "x".repeat(MAX_EXCERPT_LENGTH + 1);
+
+    let err = clarify(
+        &f.data_dir,
+        &f.project,
+        Intent::Build,
+        "Which workflow?",
+        &answer,
+        |_| {
+            called = true;
+            Ok(String::new())
+        },
+    )
+    .unwrap_err();
+    match err {
+        ProposalError::ExcerptTooLong { length } => {
+            assert_eq!(length, MAX_EXCERPT_LENGTH + 1)
+        }
+        other => panic!("expected ExcerptTooLong, got {other:?}"),
+    }
+    assert!(!called, "an oversize answer must not reach the provider");
 }
