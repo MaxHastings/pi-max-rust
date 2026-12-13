@@ -172,7 +172,10 @@ Close returns to the same diff. A successful exit cannot establish that
 the changed code ran. The result covers only that snapshot. After a failure,
 **Prepare correction** lets you edit an excerpt of the output. Remove
 private details, then **Use excerpt** to put it in the correction draft.
-Review the full request before sending. Each new proposal needs its own
+Review the full request before sending. On a revised proposal, **Reuse
+last correction** restores the previous note to an empty draft, including
+any earlier output you chose to share. Check which details still apply.
+Nothing is sent by restoring the note. Each new proposal needs its own
 check and separate approval to write. **Test project** after applying
 checks the actual working project.
 
@@ -223,7 +226,8 @@ flags that they show no executed tests. Missing reports do not count as
 empty suites. Partial output can omit tests that ran earlier. These
 numbers may be incomplete or misleading. Project code can print arbitrary
 text. Only the process exit determines Cargo status. After failure,
-Prepare correction starts with the last 16 lines. Edit out private details
+Prepare correction starts with the last 16 lines. **Add earlier lines**
+prepends up to 16 more at a time, keeping your edits. Edit out private details
 before choosing Use excerpt. Review the entire request and target before
 sending. Closing without using an excerpt puts only the command and status
 in the session timeline. Run again explicitly to check a correction.

@@ -65,6 +65,7 @@ private struct ReviewEditor: View {
     @State private var checkStatus = ""
     @State private var full = false
     let failure: String?
+    let previousCorrection: String?
     @State var note: String
     @State private var problem = ""
     @State private var outbound: Fields?
@@ -138,6 +139,10 @@ private struct ReviewEditor: View {
             }
             HStack {
                 Button("Discard change") { decide(false) }.keyboardShortcut(.cancelAction)
+                if note.isEmpty, let previousCorrection {
+                    Button("Reuse last correction") { note = previousCorrection }
+                        .help("Restore the previous correction, including any earlier check output, to this draft. Review it for stale details before sending.")
+                }
                 if failure == nil {
                     Button("Test proposal…") { testing = true }
                 }
@@ -818,7 +823,9 @@ private struct Workspace: View {
                 send(prompt, correction: note)
             }, recordCheck: { record in
                 turns[review.index].response += "\n\nProposal check · " + record
-            }, failure: review.retry.map { turns[$0].failure }, note: review.retry.map { turns[$0].message } ?? "")
+            }, failure: review.retry.map { turns[$0].failure },
+            previousCorrection: turns[review.index].label == "Revise" ? turns[review.index].message : nil,
+            note: review.retry.map { turns[$0].message } ?? "")
         }
         .sheet(isPresented: $pickingExcerpts) {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }

@@ -45,6 +45,15 @@ struct CheckSheet: View {
     @State private var running = false
     @State private var result: Fields = [:]
     @State private var excerpt = ""
+    @State private var earlierLines: [Substring] = []
+
+    private func prependOutput() {
+        let lines = earlierLines.suffix(16)
+        let prefix = lines.joined(separator: "\n")
+        excerpt = excerpt.isEmpty ? prefix : prefix + "\n" + excerpt
+        earlierLines.removeLast(lines.count)
+    }
+
     @State private var keepExcerpt = false
     @State private var stop = false
     @State private var completed: Date?
@@ -173,7 +182,13 @@ struct CheckSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.defaultScrollAnchor(.bottom).background(.background)
                 if !excerpt.isEmpty {
-                    Text("Last 16 lines. Remove private paths and unrelated output. Review the full edit request before sending.")
+                    HStack {
+                        Text("Remove private paths and unrelated output. Review the request before sending.")
+                        if !earlierLines.isEmpty {
+                            Button("Add earlier lines") { prependOutput() }
+                                .help("Prepend up to 16 earlier lines of local output to this draft.")
+                        }
+                    }
                     if !proposal { Toggle("Keep this excerpt for retries until project switch or quit", isOn: $keepExcerpt) }
                     TextEditor(text: $excerpt).font(.callout.monospaced()).frame(height: 106).accessibilityLabel("Check excerpt")
                 }
@@ -186,7 +201,9 @@ struct CheckSheet: View {
                         if result["failed"] == "true", let output = result["output"], !output.isEmpty {
                             if excerpt.isEmpty {
                                 Button("Prepare correction…") {
-                                    excerpt = output.split(separator: "\n", omittingEmptySubsequences: false).suffix(16).joined(separator: "\n")
+                                    earlierLines = output.split(separator: "\n", omittingEmptySubsequences: false)
+                                    if earlierLines.last == "" { earlierLines.removeLast() }
+                                    prependOutput()
                                 }
                             } else {
                                 Button("Use excerpt") { close(output: excerpt) }
