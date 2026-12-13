@@ -95,6 +95,8 @@ private struct Workspace: View {
     @State private var showingEvidence = false
     @State private var phase = ""
     @State private var canReply = false
+    @State private var newQuestion = false
+    private var asking: Bool { !canReply || newQuestion }
     @State private var following = true
     @State private var scroll = ScrollPosition(edge: .top)
     private var dirty: Bool { text != saved }
@@ -168,7 +170,8 @@ private struct Workspace: View {
 
     private func send(_ prompt: String) {
         request = nil
-        let message = action == "Reply" ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved
+        let typed = action == "Reply" || action == "Ask"
+        let message = typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
         answer = ""
@@ -189,12 +192,13 @@ private struct Workspace: View {
             }.value
             polling.cancel()
             if let failure = result["error"] {
-                if action == "Reply" && answer.isEmpty { answer = message }
+                if typed && answer.isEmpty { answer = message }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
             } else if let reply = result["reply"] {
                 turns[index].response = reply
                 canReply = true
+                newQuestion = false
             }
             busy = false
         }
@@ -259,26 +263,34 @@ private struct Workspace: View {
                     scroll.scrollTo(edge: .bottom)
                 }
             }
-            if canReply || busy || !answer.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField(busy ? "Draft a follow-up while Qwen writes…" : "Answer Qwen or correct the proposal…", text: $answer, axis: .vertical)
-                        .lineLimit(1...5).textFieldStyle(.plain).accessibilityLabel("Your reply")
-                    HStack {
-                        if canReply && !busy {
-                            Button("Project files…") { showingEvidence = true }
-                        }
-                        Text(busy ? "Review your draft after Qwen finishes." : canReply ? "Uses the original request and your reply." : "No completed turn. Copy your draft before clearing it.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        if !answer.isEmpty { Button("Clear") { answer = "" } }
-                        Button("Review reply") { prepare("Reply") }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(busy || !canReply || dirty || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12))
-                    .disabled(dirty)
-            }
         }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if canReply && !busy {
+                Picker("Message", selection: $newQuestion) {
+                    Text("Reply").tag(false)
+                    Text("New question").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 215)
+            }
+            TextField(busy ? "Draft a follow-up while Qwen writes…" :
+                        asking ? "Ask about this project…" : "Answer Qwen or correct the proposal…",
+                      text: $answer, axis: .vertical)
+                .lineLimit(2...6).textFieldStyle(.plain)
+                .accessibilityLabel(asking && !busy ? "Your question" : "Your reply")
+            HStack {
+                if !busy { Button("Project files…") { showingEvidence = true } }
+                Text(busy ? "Review your draft after Qwen finishes." :
+                        asking ? "Only this draft goes to Qwen." : "Includes the current conversation.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if !answer.isEmpty { Button("Clear") { answer = "" } }
+                Button(asking ? "Review question" : "Review reply") { prepare(asking ? "Ask" : "Reply") }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12))
     }
 
     var body: some View {
@@ -322,15 +334,16 @@ private struct Workspace: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Image(systemName: "folder.badge.gearshape").font(.largeTitle).foregroundStyle(.tint)
                         Text(root.isEmpty ? "Choose a project" : "What do you want to improve?").font(.title2.bold())
-                        Text("Open a folder and save a direction. Build suggests a next step. Maintain looks for an obstacle.")
-                        Text("Review your direction and top-level names before sending. No file contents, tools or project edits.")
+                        Text("Ask a question with any evidence you choose. Save a direction to use Build or Maintain.")
+                        Text("Build suggests a next step. Maintain looks for an obstacle. Review each request before sending.")
                             .foregroundStyle(.secondary)
                     }.frame(maxWidth: 405).padding(20)
                     Spacer()
                 } else {
                     conversation
                 }
-                Text("Read-only proposals  ·  No commands or changes").foregroundStyle(.secondary).font(.caption)
+                if !root.isEmpty { composer }
+                Text("Read-only  ·  No commands or changes").foregroundStyle(.secondary).font(.caption)
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
@@ -346,6 +359,7 @@ private struct Workspace: View {
                     Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
                     Group {
                         switch action {
+                        case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
                         case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
                         case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
                         default: Text("Starts a new thread with Direction and top-level names only. No saved plan or earlier messages.")

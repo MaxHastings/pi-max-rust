@@ -1,6 +1,12 @@
 # Pi-Max Rust Alpha
 
-Personal macOS 26 preview. Open a folder and save a direction. Build and
+Personal macOS 26 preview. Open a folder to ask a question. Project files
+works before the first question. Review question shows the exact prompt
+including only the question and evidence you put in the draft. It does not
+include Direction, the plan, a folder listing or earlier turns automatically.
+Use Reply to continue a conversation and New question to start separately.
+
+Save a project direction to request suggestions. Build and
 Maintain prepare read-only requests using only that direction and the immediate
 entry names from Rust project inspection. Review the full prompt, destination
 and model. Cancel discards it. Send makes one request. Responses are untrusted
@@ -53,7 +59,7 @@ Follow-ups in a conversation begun from the plan include it again.
 
 ## Showing project evidence
 
-After a completed answer, open Project files. Folder names lists a single
+Open Project files from the message box. Folder names lists a single
 directory without reading file contents. It skips links, hidden entries and
 target. Choose Outline for Markdown headings or Rust declarations. The
 parser skips macro-generated items and never runs project code.
