@@ -230,12 +230,18 @@ edit target or its allowed range. Only the current target is read again.
 Excerpts clear with the conversation and are omitted from the automatic
 write summary.
 
-For Rust and JSON, Check syntax parses the original and proposed snapshots
+For Rust and JSON, Native parses the original and proposed snapshots at review
 in memory using syn or serde_json. It reads no other files and runs no code.
 A parser result does not establish successful compilation, type checking,
 macro expansion or test behavior. Use diagnostic adds a parse failure to the
 editable correction. Review it before sending. Checks are advisory and
-each revision starts unchecked.
+Native repeats the check for each new proposal. Review the warning before
+choosing whether to apply a file with a parse error.
+
+When available, Qwen’s explanation appears alongside the proposed diff.
+It is a model claim. Compare it with the actual change and the separate
+local syntax result. Requesting a correction leaves the previous explanation
+out of the next request.
 
 Discard change writes nothing. Apply reviewed change authorizes only this replacement at the displayed location.
 Rust checks the file identity and original bytes again, replaces the file
@@ -314,7 +320,10 @@ shows a short preview with the same actions.
 After a successful write, Add to plan opens a draft with the relative file
 name, the readback result and the previous plan. This records what happened
 at apply time. It does not check whether the file has since changed. Include
-original edit request is optional. Remove sensitive material and add what
+original edit request is optional. **Include Qwen’s explanation** adds the
+applied proposal’s account of the change, labeled unverified. This is also
+available from the linked local check in that session. Review the draft
+for private material or source before saving. Add what
 remains to check before saving. The app does not save this draft automatically.
 
 To check an applied file again after quitting, select **Remember this edit

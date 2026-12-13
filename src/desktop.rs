@@ -299,13 +299,6 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let preview = state.preview.take();
     // A correction preview keeps the current review until Send. Going back
     // discards the outbound prompt without granting any write authority.
-    if op == "syntax" {
-        return state
-            .review
-            .as_ref()
-            .ok_or("No pending file change.")?
-            .syntax(field("review")?);
-    }
     if op == "revise" {
         let prompt = state
             .review

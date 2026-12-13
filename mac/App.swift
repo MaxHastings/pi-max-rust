@@ -46,6 +46,7 @@ private struct Turn: Identifiable {
     var changeId: String?
     var progress: String?
     var originalRequest: String?
+    var explanation: String?
 }
 
 struct RequestReview: View {
@@ -100,14 +101,12 @@ private struct ChangeReview: Identifiable {
 
 private struct ReviewEditor: View {
     let fields: Fields
-    let checked: (String) -> Void
     let decide: (Bool) -> Void
     let revise: (String, String) -> Void
     @State private var full = false
     @State private var note = ""
     @State private var problem = ""
     @State private var outbound: Fields?
-    @State private var report: Fields = [:]
 
     var body: some View {
         if let outbound, let prompt = outbound["prompt"] {
@@ -121,26 +120,15 @@ private struct ReviewEditor: View {
     }
 
     @ViewBuilder private var syntaxCheck: some View {
-        if let language = fields["language"], !language.isEmpty {
-            if let status = report["status"] {
-                HStack {
-                    Text(verbatim: status).font(.callout).textSelection(.enabled)
-                        .foregroundStyle(report["diagnostic"] == nil ? Color.primary : Color.orange)
-                    Spacer()
-                    if let diagnostic = report["diagnostic"] {
-                        Button("Use diagnostic") {
-                            note += (note.isEmpty ? "" : "\n") + "Please correct the syntax. " + diagnostic
-                        }.disabled(note.contains(diagnostic))
-                    }
-                }
-            } else {
-                HStack {
-                    Button("Check syntax") {
-                        report = call(["op": "syntax", "review": fields["review"] ?? ""])
-                        if let status = report["status"] { checked(status) }
-                        problem = report["error"] ?? ""
-                    }
-                    Text("Parse both \(language) snapshots locally. No build or tests.").font(.callout)
+        if let status = fields["syntax"] {
+            HStack {
+                Text(verbatim: "Local syntax · " + status).font(.callout).textSelection(.enabled)
+                    .foregroundStyle(fields["diagnostic"] == nil ? Color.primary : Color.orange)
+                Spacer()
+                if let diagnostic = fields["diagnostic"] {
+                    Button("Use diagnostic") {
+                        note += (note.isEmpty ? "" : "\n") + "Please correct the syntax. " + diagnostic
+                    }.disabled(note.contains(diagnostic))
                 }
             }
         }
@@ -154,6 +142,12 @@ private struct ReviewEditor: View {
                 Text(verbatim: fields["lines"] ?? "").foregroundStyle(.secondary)
             }
             Text(verbatim: fields["path"] ?? "").textSelection(.enabled)
+            if let explanation = fields["explanation"] {
+                ScrollView {
+                    Text(verbatim: "Qwen’s explanation · " + explanation)
+                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }.frame(maxHeight: 72)
+            }
             Picker("Show", selection: $full) {
                 Text("Changes").tag(false)
                 Text("Proposed file").tag(true)
@@ -174,7 +168,7 @@ private struct ReviewEditor: View {
                 Button("Discard change") { decide(false) }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if note.isEmpty {
-                    Button("Apply reviewed change") { decide(true) }.buttonStyle(.borderedProminent)
+                    Button(fields["diagnostic"] == nil ? "Apply reviewed change" : "Apply despite syntax error") { decide(true) }.buttonStyle(.borderedProminent)
                 } else {
                     Button("Review correction") {
                         let result = call(["op": "revise", "review": fields["review"] ?? "", "note": note])
@@ -182,7 +176,7 @@ private struct ReviewEditor: View {
                     }.buttonStyle(.borderedProminent)
                 }
             }
-        }.padding(22).frame(width: 760, height: 530).interactiveDismissDisabled()
+        }.padding(22).frame(width: 760, height: fields["explanation"] == nil ? 530 : 604).interactiveDismissDisabled()
     }
 }
 
@@ -355,7 +349,11 @@ private struct Workspace: View {
     private func addToPlan(_ progress: String, turn: Turn) -> some View {
         Button("Add to plan…") {
             let previous = planText.isEmpty ? "" : "\n\n" + planText
-            editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest, changeId: turn.changeId, file: turn.appliedFile)
+            let explanation = turn.changeId.flatMap { id in
+                turns.first(where: { $0.changeId == id && $0.explanation != nil })?.explanation
+            }
+            editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest,
+                                    explanation: explanation, changeId: turn.changeId, file: turn.appliedFile)
         }.disabled(busy)
     }
 
@@ -462,7 +460,10 @@ private struct Workspace: View {
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
             } else if let diff = result["diff"] {
-                turns[index].response = (result["path"] ?? "") + "\n" + diff
+                turns[index].explanation = result["explanation"]
+                let description = result["explanation"].map { "Qwen’s explanation · " + $0 + "\n\n" } ?? ""
+                let syntax = result["syntax"].map { "\nLocal syntax · " + $0 } ?? ""
+                turns[index].response = description + (result["path"] ?? "") + "\n" + diff + syntax
                 canReply = false
                 newQuestion = false
                 clearEdit()
@@ -796,9 +797,7 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, checked: { status in
-                turns[review.index].response += "\nLocal syntax check · " + status
-            }, decide: { decide(review, apply: $0) }) { prompt, note in
+            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0) }) { prompt, note in
                 guard change?.id == review.id else { return }
                 change = nil
                 turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
@@ -852,7 +851,7 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $editingPlan) { draft in
-            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, changeId: draft.changeId, file: draft.file)
+            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, explanation: draft.explanation, changeId: draft.changeId, file: draft.file)
         }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {

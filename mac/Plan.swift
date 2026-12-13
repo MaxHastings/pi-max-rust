@@ -4,6 +4,7 @@ struct PlanDraft: Identifiable {
     let id = UUID()
     let text: String
     var originalRequest: String?
+    var explanation: String?
     var changeId: String?
     var file: String?
 }
@@ -13,6 +14,7 @@ struct PlanEditor: View {
     @Binding var plan: Fields
     @State var planDraft: String
     var originalRequest: String?
+    var explanation: String?
     var changeId: String?
     var file: String?
     @State private var remember = false
@@ -69,10 +71,17 @@ struct PlanEditor: View {
                     Toggle(isOn: $forget) { Text(verbatim: "Remove saved comparison for " + previous) }
                 }
             }
-            if let originalRequest {
-                Button("Include original edit request") {
-                    planDraft += "\nRequested change\n" + originalRequest
-                }.disabled(planDraft.contains(originalRequest))
+            HStack {
+                if let originalRequest {
+                    Button("Include original edit request") {
+                        planDraft += "\nRequested change\n" + originalRequest
+                    }.disabled(planDraft.contains(originalRequest))
+                }
+                if let explanation {
+                    Button("Include Qwen’s explanation") {
+                        planDraft += "\n\nQwen’s explanation (unverified)\n" + explanation
+                    }.disabled(planDraft.contains(explanation))
+                }
             }
             TextEditor(text: $planDraft).font(.body).padding(10)
                 .background(.background, in: RoundedRectangle(cornerRadius: 8))
