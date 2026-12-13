@@ -138,8 +138,9 @@ applied turn to a plan omits the attachment. Every write needs new approval.
 Run the check again separately after applying.
 
 Native accepts nonempty plain LF text. Qwen proposes a single replacement
-using an exact quote from the original. Native rejects missing or ambiguous
-quotes, including overlapping matches. It reconstructs the full proposed file
+using an inclusive line range in the numbered original. Native checks the
+range against the reviewed snapshot. A valid range can still target the
+wrong lines. Native reconstructs the full proposed file
 locally and preserves whether it ends in a newline. Lines may be inserted or
 removed. Check both line counts and the entire diff for unintended omissions.
 The whole request must fit the
