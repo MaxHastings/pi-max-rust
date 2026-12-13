@@ -39,6 +39,7 @@ use std::fmt;
 use std::fs;
 use std::fs::File;
 use std::io;
+use std::io::Read;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -337,6 +338,88 @@ pub fn inspect_project(workspace_path: &Path) -> io::Result<Vec<OsString>> {
     }
     entries.sort();
     Ok(entries)
+}
+
+/// Hard byte ceiling for a preview read: three UTF-8 bytes per accepted
+/// excerpt code unit, plus one sentinel byte that makes input filling the
+/// ceiling detectably too large. This bounds how much bytes are pulled into
+/// memory; it is not a statement about how much text may be sent to a model.
+const MAX_PREVIEW_BYTES: usize = MAX_EXCERPT_LENGTH * 3 + 1;
+
+/// Read one UTF-8 file inside `workspace_root` and return its text.
+///
+/// Read-only: nothing is created, modified or deleted, and the path is resolved
+/// before opening, so a `relative` path that escapes the root (for example
+/// `../secret`, an absolute path outside the root, or a symlink resolving
+/// outside it) is refused with an error.
+///
+/// Non-regular files (named pipes, devices, directories, ...) are refused, and
+/// the read is bounded to the preview ceiling (`MAX_PREVIEW_BYTES`): input at or
+/// over that byte ceiling is refused instead of loaded fully, so a file that
+/// grows while being read still yields at most that many bytes.
+///
+/// The returned text is not automatically eligible as a proposal excerpt.
+/// [`MAX_EXCERPT_LENGTH`] UTF-16 code units is still enforced when an excerpt is
+/// handed to `discover`, `clarify` or the prompt builders, and an over-long
+/// excerpt is rejected there before any completion runs. This reader therefore
+/// does not widen what can reach a model; it only limits how much a preview may
+/// read locally.
+///
+/// Concurrency caveat: the protections are best-effort, not atomic, because the
+/// type check, the open and the read are separate steps. A path swapped to a
+/// named pipe after the pre-open check but before `open` still blocks in `open`,
+/// since the standard library offers no non-blocking open; a file swapped,
+/// truncated or grown meanwhile is read as whatever is on disk up to the byte
+/// ceiling. The handle's own metadata is rechecked, so a swap to a non-regular
+/// file that did open successfully is still refused after the fact. Callers
+/// facing hostile concurrent edits should not treat these checks as a guarantee.
+pub fn read_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result<String> {
+    let root = fs::canonicalize(workspace_root)?;
+    let target = root.join(relative);
+    let resolved = fs::canonicalize(&target)?;
+    if !resolved.starts_with(&root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "path escapes the workspace root",
+        ));
+    }
+    // Refuse non-regular files before opening: opening a FIFO for reading
+    // blocks until a writer appears.
+    if !fs::metadata(&resolved)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "workspace file is not a regular file",
+        ));
+    }
+    let file = File::open(&resolved)?;
+    // Recheck the handle in case the path changed between the check and open.
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "workspace file is not a regular file",
+        ));
+    }
+    if meta.len() > MAX_PREVIEW_BYTES as u64 {
+        return Err(too_large_error());
+    }
+    // Bounded read: even if the file grows during the read, at most
+    // MAX_PREVIEW_BYTES are consumed.
+    let mut buf = Vec::new();
+    let mut limited = file.take(MAX_PREVIEW_BYTES as u64);
+    limited.read_to_end(&mut buf)?;
+    if buf.len() >= MAX_PREVIEW_BYTES {
+        return Err(too_large_error());
+    }
+    String::from_utf8(buf)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file is not valid UTF-8"))
+}
+
+fn too_large_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "workspace file exceeds the preview size limit",
+    )
 }
 
 #[cfg(test)]
