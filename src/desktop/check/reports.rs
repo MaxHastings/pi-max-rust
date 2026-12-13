@@ -46,24 +46,49 @@ impl Reports {
         } else {
             "Test output reports"
         };
-        if c.passed == 0 && c.failed == 0 {
-            if incomplete {
-                let mut text = String::from("Incomplete test reports. Execution count unknown.");
-                if c.ignored > 0 {
-                    text.push_str(&format!(" {} ignored in matched reports.", c.ignored));
-                }
-                return Some(text);
+        let mut text = if c.total.passed + c.total.failed > 0 {
+            format!("{label} {}.", c.total.summary())
+        } else if incomplete {
+            let mut message = String::from("Incomplete test reports. Execution count unknown.");
+            if c.total.ignored > 0 {
+                message.push_str(&format!(" {} ignored in matched reports.", c.total.ignored));
             }
-            return Some(format!("{label} no executed tests. {} ignored.", c.ignored));
-        }
-        let mut text = format!(
-            "{label} {} passed, {} failed, {} ignored.",
-            c.passed, c.failed, c.ignored
-        );
+            message
+        } else {
+            format!("{label} no executed tests. {} ignored.", c.total.ignored)
+        };
         if c.integration > 0 {
             text.push_str(&format!(" {} ran under tests/.", c.integration));
         }
+        if c.docs != Totals::default() {
+            text.push_str(&format!(
+                " Documentation tests included · {}.",
+                c.docs.summary()
+            ));
+        }
         Some(text)
+    }
+}
+
+#[derive(Default, PartialEq)]
+struct Totals {
+    passed: u64,
+    failed: u64,
+    ignored: u64,
+}
+
+impl Totals {
+    fn add(&mut self, (passed, failed, ignored): (u64, u64, u64)) {
+        self.passed += passed;
+        self.failed += failed;
+        self.ignored += ignored;
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "{} passed, {} failed, {} ignored",
+            self.passed, self.failed, self.ignored
+        )
     }
 }
 
@@ -71,11 +96,11 @@ impl Reports {
 struct Counts {
     expected: Option<u32>,
     in_tests: bool,
+    in_docs: bool,
     announced: bool,
     incomplete: bool,
-    passed: u64,
-    failed: u64,
-    ignored: u64,
+    total: Totals,
+    docs: Totals,
     integration: u64,
 }
 
@@ -84,6 +109,7 @@ impl Counts {
         if line.starts_with("Running ") || line.starts_with("Doc-tests ") {
             self.incomplete |= self.expected.take().is_some();
             self.in_tests = line.starts_with("Running tests/");
+            self.in_docs = line.starts_with("Doc-tests ");
         } else if let Some(rest) = line.strip_prefix("running ") {
             self.incomplete |= self.expected.is_some();
             self.expected = rest.split_once(' ').and_then(|(n, kind)| {
@@ -100,11 +126,14 @@ impl Counts {
                 self.incomplete = true;
                 return;
             };
-            self.passed += p;
-            self.failed += f;
-            self.ignored += i;
+            self.total.add((p, f, i));
             if integration {
                 self.integration += p + f;
+            }
+            // Rustdoc can emit separate result blocks for merged and
+            // standalone examples under a single Doc-tests header.
+            if self.in_docs {
+                self.docs.add((p, f, i));
             }
         }
     }
@@ -148,7 +177,7 @@ mod tests {
             Doc-tests private\nrunning 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured";
         assert_eq!(
             reported_tests(text, false).unwrap(),
-            "Test output reports 3 passed, 1 failed, 1 ignored. 1 ran under tests/."
+            "Test output reports 3 passed, 1 failed, 1 ignored. 1 ran under tests/. Documentation tests included · 1 passed, 0 failed, 0 ignored."
         );
         assert!(reported_tests(text, true)
             .unwrap()
@@ -173,6 +202,43 @@ mod tests {
                 "Incomplete test reports. Execution count unknown."
             );
         }
+    }
+
+    #[test]
+    fn rustdoc_can_report_several_groups_before_the_next_target() {
+        let output = "Doc-tests sample\nrunning 2 tests\n\
+            test result: ok. 1 passed; 0 failed; 1 ignored\n\
+            running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n\
+            Running tests/example.rs\nrunning 1 test\n\
+            test result: ok. 1 passed; 0 failed; 0 ignored\n\
+            Running unittests src/lib.rs\nrunning 1 test\n\
+            test result: ok. 1 passed; 0 failed; 0 ignored";
+        let totals = "3 passed, 1 failed, 1 ignored. 1 ran under tests/. Documentation tests included · 1 passed, 1 failed, 1 ignored.";
+        assert_eq!(
+            reported_tests(output, false).unwrap(),
+            format!("Test output reports {totals}")
+        );
+        let interrupted = format!("{output}\nDoc-tests next\nrunning 8 tests");
+        assert_eq!(
+            reported_tests(&interrupted, false).unwrap(),
+            format!("Partial output reports {totals}")
+        );
+        let malformed = format!("{interrupted}\ntest result: ok. 1 passed; 0 failed; 0 ignored");
+        assert_eq!(
+            reported_tests(&malformed, false).unwrap(),
+            format!("Partial output reports {totals}")
+        );
+    }
+
+    #[test]
+    fn ignored_examples_are_not_executed_tests() {
+        let skipped =
+            "Doc-tests example\nrunning 1 test\ntest result: ok. 0 passed; 0 failed; 1 ignored";
+        assert_eq!(reported_tests(skipped, false).unwrap(), "Test output reports no executed tests. 1 ignored. Documentation tests included · 0 passed, 0 failed, 1 ignored.");
+        assert_eq!(
+            reported_tests("Doc-tests example\nrunning 1 test", false).unwrap(),
+            "Incomplete test reports. Execution count unknown."
+        );
     }
 
     #[test]

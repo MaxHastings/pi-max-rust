@@ -289,7 +289,10 @@ Use a disposable copy without secrets.
 The sheet shows up to the last 32 KiB of combined Cargo output.
 Native counts matching standard Rust test reports as they arrive,
 including earlier suites that scroll out of the buffer. It identifies
-integration runs from Cargo’s tests/ heading. Each suite needs a matching
+integration runs from Cargo’s tests/ heading. It breaks out passed,
+failed and ignored documentation tests within the overall totals.
+One Doc-tests heading can cover multiple groups, such as merged
+examples and compile-fail examples. Each suite needs a matching
 test count and result. Native labels partial counts when reports disagree,
 when it skips a line over 4 KiB or invalid UTF-8, or when output is
 unfinished. If the test harness announces a count but exits before a
