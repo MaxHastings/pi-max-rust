@@ -131,7 +131,9 @@ use pi_max::{
 // reaches both runnable flows at once.
 #[path = "shared/mod.rs"]
 mod shared;
-use shared::{blocked, display_safe, report_after, report_unchanged, Readback};
+use shared::{
+    blocked, display_safe, follow_up_round, report_after, report_unchanged, FollowUpRound, Readback,
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -574,9 +576,16 @@ fn run() -> Result<(), String> {
                                         // Offline until the reviewer chooses: Send next
                                         // request is the only way to a request, and Cancel,
                                         // Escape and the window close send nothing and end
-                                        // the run with this run's earlier save intact.
-                                        match review_follow_up_for_file(&next_target) {
-                                            Some(FollowUp::Sent(follow_up)) => {
+                                        // the run with this run's earlier save intact. The
+                                        // ask-then-send order and the new task's empty request
+                                        // list live in `shared::follow_up_round`, which its own
+                                        // tests cover, so the send here cannot run before consent.
+                                        match follow_up_round(
+                                            || match review_follow_up_for_file(&next_target) {
+                                                Some(FollowUp::Sent(follow_up)) => Some(follow_up),
+                                                Some(FollowUp::Cancelled) | None => None,
+                                            },
+                                            |follow_up| {
                                                 // The follow-up is a new instruction, so it
                                                 // gets a fresh request and its own diff window.
                                                 println!(
@@ -587,13 +596,15 @@ fn run() -> Result<(), String> {
                                                     current.chars().count()
                                                 );
                                                 request = follow_up;
-                                                // A new task starts here, so it starts with an
-                                                // empty request list: the notes the previous task
-                                                // collected were already shown in that task's own
-                                                // result window and are dropped now, so this task's
-                                                // result lists only what this task asked for. The
-                                                // write this run saved is untouched.
-                                                declined_fix_notes.clear();
+                                            },
+                                            &mut declined_fix_notes,
+                                        ) {
+                                            // The request list was emptied by the call: the
+                                            // previous task's notes were already shown in that
+                                            // task's own result window, so this task's result
+                                            // lists only what it asked for. The write this run
+                                            // saved is untouched.
+                                            FollowUpRound::Approved => {
                                                 println!(
                                                     "New task: its result will list only requests \
                                                      made for it. The previous task's requested \
@@ -603,7 +614,7 @@ fn run() -> Result<(), String> {
                                                 round += 1;
                                                 continue;
                                             }
-                                            Some(FollowUp::Cancelled) | None => {
+                                            FollowUpRound::Cancelled => {
                                                 println!(
                                                     "Cancel or Escape in the follow-up box: no \
                                                      follow-up was sent, so no request was made by \

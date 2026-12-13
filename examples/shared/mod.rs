@@ -9,12 +9,19 @@
 
 use std::path::Path;
 
-use pi_max::{read_workspace_file, review_outcome, ChangeTarget};
+use pi_max::read_workspace_file;
+// The window-backed helper needs the native review module, which exists only with
+// the `macos-review` feature on macOS. Everything else here - the follow-up round
+// and the readback reporting - is plain code, so it is compiled and tested with or
+// without that feature.
+#[cfg(all(feature = "macos-review", target_os = "macos"))]
+use pi_max::{review_outcome, ChangeTarget};
 
 /// Report a blocked outcome in the native window, then return the detail as the
 /// run's error. Every failure after the review target exists comes through here,
 /// so the reason is visible in a window even when the launching terminal is
 /// hidden; nothing about the checks themselves is changed.
+#[cfg(all(feature = "macos-review", target_os = "macos"))]
 pub fn blocked(target: &ChangeTarget<'_>, detail: &str) -> String {
     review_outcome(target, "Blocked", detail);
     detail.to_string()
@@ -74,6 +81,50 @@ pub fn report_after(project: &Path, relative: &Path, label: &str, proposed: &str
         Readback::Verified
     } else {
         Readback::Mismatched
+    }
+}
+
+/// What a follow-up round settled on.
+// Not every example that includes this module takes the Continue branch, so an
+// example without it never references these two items; the tests below are what
+// cover them.
+#[allow(dead_code)]
+pub enum FollowUpRound {
+    /// The reviewer approved the follow-up box: `send` ran with that text and the
+    /// request list was emptied for the new task.
+    Approved,
+    /// The reviewer cancelled or closed the box: `send` was never called and the
+    /// request list is left exactly as it stood.
+    Cancelled,
+}
+
+/// Ask once whether to send, and only send if that answer says so.
+///
+/// This is the whole consent-then-send step of the Continue branch, so the order
+/// cannot be inverted here by mistake: `consent` is asked first and `send` runs
+/// only on its `Some(text)` - the text is exactly what the box returned - and a
+/// `None` (cancel, Escape or the window close) leaves `send` uncalled. The request
+/// list is emptied only on approval, because the approved follow-up starts a new
+/// task and the notes the previous task collected stay in that task's own report.
+///
+/// Nothing about the request itself is decided here: the caller passes what the
+/// window said and what to do with the approved text, so the window code and the
+/// request code stay separate. `tests/follow_up_round.rs` includes this module and
+/// covers both directions of this step.
+#[allow(dead_code)]
+pub fn follow_up_round(
+    mut consent: impl FnMut() -> Option<String>,
+    send: impl FnOnce(String),
+    notes: &mut Vec<String>,
+) -> FollowUpRound {
+    match consent() {
+        Some(follow_up) => {
+            // A new task starts here, so it starts with an empty request list.
+            notes.clear();
+            send(follow_up);
+            FollowUpRound::Approved
+        }
+        None => FollowUpRound::Cancelled,
     }
 }
 
