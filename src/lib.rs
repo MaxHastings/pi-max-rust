@@ -415,6 +415,26 @@ pub fn read_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file is not valid UTF-8"))
 }
 
+/// Render what a proposed edit of one workspace file would look like.
+///
+/// Read-only: the current content is read through [`read_workspace_file`], so
+/// the same escaping-path, regular-file, UTF-8 and size rules apply, and the
+/// proposed `new_text` is only diffed in memory. Nothing is created, modified
+/// or deleted, no approval is implied, and the file's bytes are untouched even
+/// when the diff is non-empty - the returned text is what a reviewer sees before
+/// approving anything.
+///
+/// Returns an empty string when the proposed text equals the current content,
+/// and a unified diff of the current content -> proposed text otherwise.
+pub fn preview_workspace_change(
+    workspace_root: &Path,
+    relative: &Path,
+    new_text: &str,
+) -> io::Result<String> {
+    let current = read_workspace_file(workspace_root, relative)?;
+    Ok(unified_diff(&current, new_text))
+}
+
 fn too_large_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
