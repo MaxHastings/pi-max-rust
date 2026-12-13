@@ -26,7 +26,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-use crate::{GoalError, ProjectGoal, TaskError};
+use crate::{GoalError, ProjectGoal, SearchMatch, TaskError};
 
 /// Largest accepted approved-task length, in UTF-16 code units, matching
 /// `MAX_TASK_DRAFT_LENGTH` in `apps/desktop/contracts/code-suggestion.ts`.
@@ -479,6 +479,34 @@ where
     let entries = crate::inspect_project(root)?;
     let reply = complete(&prompt(&goal, &entries, intent, excerpt, follow_up))?;
     Ok(parse_reply(&reply))
+}
+
+/// Join the caller-selected search matches into one excerpt under
+/// [`MAX_EXCERPT_LENGTH`] UTF-16 code units.
+///
+/// Each match becomes one `path:line: source line` line in the same shape the
+/// search window shows ([`crate::review::search_texts`]), and the lines are
+/// joined with `\n` in the order given, so the excerpt is exactly the selected
+/// matches and nothing else. An empty selection joins to an empty excerpt.
+///
+/// Nothing is read or written here: the matches are already in memory, and the
+/// result is only the text the caller may then supply to a discovery turn as its
+/// excerpt. A selection whose joined text exceeds [`MAX_EXCERPT_LENGTH`] UTF-16
+/// code units is [`ProposalError::ExcerptTooLong`] before it can be returned or
+/// sent, and the measured length is the joined excerpt's, not any one match's.
+pub fn excerpt_from_matches(matches: &[SearchMatch]) -> Result<String, ProposalError> {
+    let excerpt = matches
+        .iter()
+        .map(|m| format!("{}:{}: {}", m.relative_path, m.line_number, m.line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // The limit is checked on the whole joined excerpt, so no caller can hand a
+    // larger excerpt on from a selection of matches that each fit alone.
+    let length = utf16_len(&excerpt);
+    if length > MAX_EXCERPT_LENGTH {
+        return Err(ProposalError::ExcerptTooLong { length });
+    }
+    Ok(excerpt)
 }
 
 /// Propose the corrected full text of one chosen workspace file.
@@ -1062,6 +1090,59 @@ mod tests {
         assert_eq!(task_line("Task:run tests"), None);
         assert_eq!(task_line("Tasks: run tests"), None);
         assert_eq!(task_line("Task:   "), None);
+    }
+
+    #[test]
+    fn excerpt_from_matches_joins_selected_matches_only() {
+        // An empty selection is an empty excerpt, not an error.
+        assert_eq!(excerpt_from_matches(&[]).expect("empty"), "");
+        // The join is exactly the `path:line: source line` shape, one per line.
+        let matches = [
+            SearchMatch {
+                relative_path: "src/a.rs".to_owned(),
+                line_number: 1,
+                line: "let a = 1;".to_owned(),
+            },
+            SearchMatch {
+                relative_path: "src/b.rs".to_owned(),
+                line_number: 2,
+                line: "let b = 2;".to_owned(),
+            },
+        ];
+        assert_eq!(
+            excerpt_from_matches(&matches).expect("joined"),
+            "src/a.rs:1: let a = 1;\nsrc/b.rs:2: let b = 2;"
+        );
+    }
+
+    #[test]
+    fn excerpt_from_matches_refuses_a_selection_over_the_excerpt_limit() {
+        // One match whose joined `path:line: ` line is exactly the limit is kept.
+        let prefix = "a.rs:1: ";
+        assert_eq!(
+            excerpt_from_matches(&[SearchMatch {
+                relative_path: "a.rs".to_owned(),
+                line_number: 1,
+                line: "x".repeat(MAX_EXCERPT_LENGTH - prefix.chars().count()),
+            }])
+            .expect("at the limit"),
+            format!(
+                "{prefix}{}",
+                "x".repeat(MAX_EXCERPT_LENGTH - prefix.chars().count())
+            )
+        );
+        // One unit over is refused before any caller could send it, with the
+        // joined excerpt's length reported, not the source line's.
+        let err = excerpt_from_matches(&[SearchMatch {
+            relative_path: "a.rs".to_owned(),
+            line_number: 1,
+            line: "x".repeat(MAX_EXCERPT_LENGTH - prefix.chars().count() + 1),
+        }])
+        .expect_err("over the limit");
+        let ProposalError::ExcerptTooLong { length } = err else {
+            panic!("an over-limit excerpt must be refused as ExcerptTooLong");
+        };
+        assert_eq!(length, MAX_EXCERPT_LENGTH + 1);
     }
 
     #[test]
