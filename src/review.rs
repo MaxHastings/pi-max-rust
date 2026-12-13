@@ -858,6 +858,95 @@ pub fn review_send_consent_with_answer(
     send_consent_choice(alert.runModal() == NSAlertSecondButtonReturn)
 }
 
+/// What the proposal window says about what it shows and what it does not do.
+///
+/// The discovery turn only proposed: the reply is read here in full, and the
+/// proposal itself changed nothing and executed nothing. Done only acknowledges
+/// that the reviewer has read the reply; it acts on nothing, so the window can
+/// never read as the point where the task was approved or a command ran.
+const PROPOSAL_NOTE: &str =
+    "This window only shows the proposal above, so the proposal itself changed \
+     nothing: no command ran, no file changed and nothing was executed. Done only \
+     acknowledges that you have read it; Cancel or Escape acknowledges nothing \
+     and ends the run.";
+
+/// The words the proposal window uses: a short headline stating that nothing was
+/// executed and nothing was changed, and a panel showing the explanation and the
+/// `Task:` line each verbatim, followed by the proposal note above, whose own
+/// wording states that the proposal changed nothing and executed nothing.
+///
+/// Both pieces of the reply are shown exactly as the model sent them - every
+/// character, line breaks and trailing newlines included - so the full response
+/// is readable in the Mac session itself without the launching terminal. A reply
+/// with no `Task:` line is shown as `Task: none`, never as a missing section.
+/// Split out from [`review_proposal`] so the wording is testable without a window.
+pub fn proposal_texts(explanation: &str, task: Option<&str>) -> (String, String) {
+    let mut panel = String::new();
+    panel.push_str("The explanation, verbatim:\n");
+    panel.push_str(explanation);
+    panel.push_str("\n\nThe proposed task, verbatim:\n");
+    match task {
+        Some(task) => {
+            panel.push_str(&format!("Task: {task}\n"));
+        }
+        None => {
+            panel.push_str("Task: none - the reply carried no Task: line.\n");
+        }
+    }
+    panel.push_str(&format!("\n{PROPOSAL_NOTE}"));
+    (
+        "The proposal: nothing was executed and nothing was changed.".to_string(),
+        panel,
+    )
+}
+
+/// Read the discovery reply in full in a native macOS window, blocking the
+/// calling main thread.
+///
+/// The window is read-only: the explanation and the `Task:` line (from
+/// [`proposal_texts`]) are shown in a scrollable non-editable text view, so the
+/// reviewer reads the full response here rather than only in the terminal that
+/// launched the run. The only buttons are Cancel (first, the Escape target) and
+/// Done; `Some(())` comes only from an explicit Done click, and Cancel, Escape,
+/// closing the window and running off the main thread all return `None`. Nothing
+/// is read, written or executed here, and the window's own wording states that
+/// the proposal itself changed nothing and nothing was executed.
+pub fn review_proposal(explanation: &str, task: Option<&str>) -> Option<()> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here, so the reply is visible
+    // even when the launching terminal is hidden.
+    prepare_application(&app);
+
+    let (message, panel) = proposal_texts(explanation, task);
+    // The same read-only scrollable view the other windows use: plain text, not
+    // editable, so the reply is shown exactly as the model sent it and long
+    // replies scroll instead of growing the window off the screen.
+    let scroll_view = read_only_view(&mtm, &panel);
+
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setAccessoryView(Some(&scroll_view));
+
+    // Cancel is the cancel button and the Escape target; Done is the only way to
+    // acknowledge the reply. No key equivalent is rebound, so Return activates
+    // nothing and the window stays open.
+    let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _done: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Done"));
+
+    alert.layout();
+    raise(&alert.window());
+
+    // Only the explicit Done click acknowledges; everything else returns None.
+    if alert.runModal() == NSAlertSecondButtonReturn {
+        Some(())
+    } else {
+        None
+    }
+}
+
 /// The button the clarification window acts on. The wording names the action by
 /// this exact title, and the window builds its button from the same constant. The
 /// title carries no "send": the click only opens the consent window, so it cannot

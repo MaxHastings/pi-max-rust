@@ -58,7 +58,12 @@
 //! says the first discovery request already happened earlier in the run. Only an explicit Send click runs one discovery turn over
 //! that same snapshot through [`discover_from_snapshot`], which reads nothing from disk:
 //! a direction saved or a root file added while the consent window was open is never
-//! sent. Cancel, Escape and the window close there send nothing - no request is made - and
+//! sent. The reply is then read in full in its own read-only proposal window
+//! (`review_proposal`): the explanation and the `Task:` line verbatim in a
+//! scrollable non-editable panel, with only Cancel and Done, and its wording
+//! states that the proposal itself changed nothing and nothing was executed - so
+//! the full recommendation is readable in this Mac session without the terminal.
+//! Cancel, Escape and the window close there send nothing - no request is made - and
 //! the run ends with success carrying the receipt for the save this run already made:
 //! because the task was written earlier, no line after "Approved task saved." may say
 //! nothing was written. The same receipt rides on the send's own result line, so the
@@ -121,7 +126,9 @@ use pi_max::proposal::{
     create_task, discover_from_snapshot, excerpt_from_matches, select_matches_for_excerpt, Intent,
     Proposal,
 };
-use pi_max::review::{review_clarification, review_send_consent, review_send_consent_with_answer};
+use pi_max::review::{
+    review_clarification, review_proposal, review_send_consent, review_send_consent_with_answer,
+};
 use pi_max::{
     approved_task_file, inspect_project, read_approved_task, read_project_goal,
     review_consent_stale, review_draft_for_task_search, review_search, review_task_search_consent,
@@ -364,6 +371,14 @@ fn run() -> Result<(), String> {
     }
 
     print_proposal(&proposal);
+    // The full recommendation is read in this Mac session, in the read-only
+    // proposal window, before any terminal line: the panel shows the explanation
+    // and the `Task:` line verbatim, and only Done acknowledges it. Cancel there
+    // acknowledges nothing and ends the run, keeping the earlier save.
+    if review_proposal(proposal.explanation(), proposal.task()).is_none() {
+        println!("{}", proposal_cancelled_note(&saved_note));
+        return Ok(());
+    }
     // Honest receipt: the discovery turn wrote nothing and ran nothing, but the run's
     // own earlier save stands, so the line carries it instead of denying any write.
     println!("{}", sent_note(&saved_note));
@@ -445,6 +460,13 @@ fn clarify_then_send(
         |prompt| complete(url, model, token, prompt),
     )
     .map_err(|err| format!("{err}. {saved_note}"))?;
+    // The follow-up reply is read in full in the same read-only proposal window
+    // as the direct path: explanation and `Task:` line verbatim, Cancel and Done
+    // only, and nothing is acknowledged but an explicit Done click.
+    if review_proposal(proposal.explanation(), proposal.task()).is_none() {
+        println!("{}", proposal_cancelled_note(saved_note));
+        return Ok(());
+    }
     print_proposal(&proposal);
     println!("{}", sent_note(saved_note));
     Ok(())
@@ -473,6 +495,18 @@ fn clarification_cancelled_note(saved_note: &str) -> String {
          answer stayed on this machine. The first discovery request was already made earlier in \
          this run and already carried the direction, the entry names and the hit lines; nothing \
          after this point sends anything further. {saved_note}"
+    )
+}
+
+/// The line for a run cancelled in the proposal window: the reply is only
+/// acknowledged by an explicit Done click, so a cancel acknowledges nothing and
+/// ends the run. The discovery turn already proposed - nothing was executed - and
+/// the receipt for the save this run already made stands with it, so the line
+/// never says the run wrote nothing.
+fn proposal_cancelled_note(saved_note: &str) -> String {
+    format!(
+        "Cancelled in the proposal window: the proposal was not acknowledged, so nothing \
+         beyond this point happened. Nothing was executed by this window. {saved_note}"
     )
 }
 
@@ -972,5 +1006,78 @@ mod tests {
         // A failed send keeps the receipt too, so even the error path cannot deny the save.
         let failed = format!("the model refused the request. {saved_note}");
         assert!(failed.contains(&saved_note));
+    }
+
+    /// The reported problem: the final recommendation only appeared in the
+    /// terminal and the app quit. The proposal window shows the full response in
+    /// this Mac session: the explanation and the `Task:` line verbatim, in the
+    /// scrollable read-only panel, and its wording states that the proposal
+    /// itself changed nothing and executed nothing.
+    #[test]
+    fn the_proposal_window_shows_the_explanation_and_the_task_line_verbatim() {
+        let explanation = "The hits show where the term lives.\n\nSecond paragraph:  keep the owl GREEN \u{1F989}.";
+        let task = "  Search for \"needle\" in src\n\nthen re-run the suite\n";
+        let (headline, panel) = pi_max::review::proposal_texts(explanation, Some(task));
+
+        // Both pieces of the reply appear exactly as the model sent them, with
+        // the `Task:` prefix in front of the task text.
+        assert!(panel.contains(explanation), "{panel}");
+        assert!(panel.contains(&format!("Task: {task}")), "{panel}");
+        assert_eq!(panel.matches(explanation).count(), 1, "{panel}");
+        // The wording states the proposal itself changed nothing and executed
+        // nothing, and that Done only acknowledges what was read.
+        assert!(
+            panel.contains("the proposal itself changed nothing"),
+            "{panel}"
+        );
+        assert!(panel.contains("nothing was executed"), "{panel}");
+        assert!(panel.contains("Done only acknowledges"), "{panel}");
+        assert!(
+            panel.contains("Cancel or Escape acknowledges nothing"),
+            "{panel}"
+        );
+        // The headline carries the same facts and stays short enough to read.
+        assert!(headline.contains("nothing was executed"), "{headline}");
+        assert!(headline.contains("nothing was changed"), "{headline}");
+        assert!(headline.chars().count() <= 60, "{headline}");
+
+        // A reply with no `Task:` line is shown as none, never as a blank section.
+        let (_, none_panel) = pi_max::review::proposal_texts(explanation, None);
+        assert!(none_panel.contains("Task: none"), "{none_panel}");
+        assert!(none_panel.contains(explanation), "{none_panel}");
+    }
+
+    /// The receipt after the proposal window respects the earlier approved task
+    /// save: the acknowledgement and cancel lines both name the file the run
+    /// already wrote and never say the run wrote nothing.
+    #[test]
+    fn the_receipt_after_the_proposal_window_respects_the_earlier_save() {
+        let task_file = std::path::Path::new("/tmp/data/project-directions/x.approved-task.json");
+        let saved_note = saved_note(task_file, true);
+
+        // Done: the turn proposed only, and the save this run already made stands.
+        let sent = sent_note(&saved_note);
+        assert!(sent.contains("nothing was executed"), "{sent}");
+        assert!(sent.contains(&saved_note));
+        assert!(sent.contains("already saved"));
+        assert!(!sent.contains("nothing was written"), "{sent}");
+
+        // Cancel: nothing beyond this point happened, but the earlier save stands.
+        let cancelled = proposal_cancelled_note(&saved_note);
+        assert!(
+            cancelled.starts_with("Cancelled in the proposal window:"),
+            "{cancelled}"
+        );
+        assert!(
+            cancelled.contains("Nothing was executed by this window"),
+            "{cancelled}"
+        );
+        assert!(cancelled.contains(&saved_note));
+        assert!(!cancelled.contains("nothing was written"), "{cancelled}");
+
+        // The proposal wording itself never claims a write either.
+        let (headline, panel) = pi_max::review::proposal_texts("why", Some("Task"));
+        assert!(!panel.contains("wrote"), "{panel}");
+        assert!(!headline.contains("wrote"), "{headline}");
     }
 }
