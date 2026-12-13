@@ -12,10 +12,13 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
+use std::fs::File;
 use std::io;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
+
+use tempfile::NamedTempFile;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -62,13 +65,30 @@ const STALE_REVISION: &str =
 const SAVE_IN_PROGRESS: &str = "A project direction save is in progress.";
 
 fn sha256_hex(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        out.push(char::from_digit(u32::from(byte >> 4), 16).expect("hex digit"));
-        out.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("hex digit"));
+    format!("{:x}", Sha256::digest(data))
+}
+
+/// Whitespace as JavaScript defines it for `\s`: U+FEFF counts, U+0085 does
+/// not, unlike Rust's `char::is_whitespace`.
+fn is_js_whitespace(c: char) -> bool {
+    matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+}
+
+/// Matches the reference `text.replace(/\s+/g, " ").trim()`.
+fn normalize_goal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for c in text.chars() {
+        if is_js_whitespace(c) {
+            pending_space = true;
+        } else {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push(c);
+        }
     }
     out
 }
@@ -117,20 +137,26 @@ pub fn save_project_goal(
     text: &str,
     revision: &str,
 ) -> Result<ProjectGoal, GoalError> {
-    let goal = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let goal = normalize_goal(text);
     let file_path = goal_path(data_dir, workspace_path)?;
 
-    let mut pending = SAVE_GUARD.lock().unwrap_or_else(|err| err.into_inner());
-    if !pending.insert(file_path.clone()) {
-        return Err(GoalError::Conflict(SAVE_IN_PROGRESS));
+    // The guard is only held while inserting into (and later removing from) the
+    // pending set, so the per-file busy check is reachable while I/O runs.
+    {
+        let mut pending = SAVE_GUARD.lock().unwrap_or_else(|err| err.into_inner());
+        if !pending.insert(file_path.clone()) {
+            return Err(GoalError::Conflict(SAVE_IN_PROGRESS));
+        }
     }
     let result = save_inner(&file_path, data_dir, &goal, revision);
-    pending.remove(&file_path);
+    SAVE_GUARD
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(&file_path);
     result
 }
 
 static SAVE_GUARD: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn save_inner(
     file_path: &Path,
@@ -148,30 +174,21 @@ fn save_inner(
     let dir = data_dir.join("project-directions");
     fs::create_dir_all(&dir)?;
     let payload = json!({ "text": goal }).to_string();
-    let temp_path = temp_path(file_path);
-    let write_result = (|| -> Result<(), GoalError> {
-        fs::write(&temp_path, payload.as_bytes())?;
-        if read_goal(file_path)?.revision != revision {
-            return Err(GoalError::Conflict(STALE_REVISION));
-        }
-        fs::rename(&temp_path, file_path)?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+    // Unique temp file in the same directory; sync_all before the rename so
+    // concurrent processes never share a temp path.
+    let mut temp_file = NamedTempFile::new_in(&dir)?;
+    temp_file.write_all(payload.as_bytes())?;
+    temp_file.as_file().sync_all()?;
+    if read_goal(file_path)?.revision != revision {
+        return Err(GoalError::Conflict(STALE_REVISION));
     }
-    write_result?;
+    temp_file
+        .persist(file_path)
+        .map_err(|err| GoalError::Io(err.error))?;
+    // Best-effort directory sync; failures (e.g. platforms without directory
+    // handles) must not fail the save.
+    if let Ok(handle) = File::open(&dir) {
+        let _ = handle.sync_all();
+    }
     read_goal(file_path)
-}
-
-fn temp_path(file_path: &Path) -> PathBuf {
-    let name = file_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "goal".to_string());
-    let unique = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    file_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(format!(".{name}.{unique}.tmp"))
 }

@@ -1,30 +1,25 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pi_max::{read_project_goal, save_project_goal, GoalError};
+use tempfile::TempDir;
 
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-/// Fresh data dir plus two real workspace dirs, removed after the test.
+/// Fresh data dir plus two real workspace dirs, removed on drop.
 struct Temp {
     data_dir: PathBuf,
     project_a: PathBuf,
     project_b: PathBuf,
-    root: PathBuf,
+    _root: TempDir,
 }
 
 fn temp(name: &str) -> Temp {
-    let unique = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let root = std::env::temp_dir().join(format!(
-        "pi-max-test-{}-{}-{}",
-        std::process::id(),
-        unique,
-        name
-    ));
-    let data_dir = root.join("data");
-    let project_a = root.join("project-a");
-    let project_b = root.join("project-b");
+    let root = tempfile::Builder::new()
+        .prefix(&format!("pi-max-test-{name}-{}-", std::process::id()))
+        .tempdir()
+        .unwrap();
+    let data_dir = root.path().join("data");
+    let project_a = root.path().join("project-a");
+    let project_b = root.path().join("project-b");
     fs::create_dir_all(&data_dir).unwrap();
     fs::create_dir_all(&project_a).unwrap();
     fs::create_dir_all(&project_b).unwrap();
@@ -32,13 +27,7 @@ fn temp(name: &str) -> Temp {
         data_dir,
         project_a,
         project_b,
-        root,
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        _root: root,
     }
 }
 
@@ -178,4 +167,35 @@ fn invalid_data_errors_and_is_not_overwritten() {
     // Restore valid content and confirm the original save round-trips again.
     fs::write(&file, &original).unwrap();
     assert_eq!(read_project_goal(&t.data_dir, &t.project_a).unwrap(), goal);
+}
+
+#[test]
+fn resaving_electron_normalized_text_is_a_noop() {
+    // Regression: the same pasted text must not change revision when Rust
+    // resaves a value Electron normalized with JS `\s`. JS whitespace includes
+    // U+FEFF but excludes U+0085, unlike Rust's split_whitespace.
+    let t = temp("js-whitespace");
+    let initial = read_project_goal(&t.data_dir, &t.project_a).unwrap();
+    let pasted = "\u{feff}build   the   thing\u{feff}";
+    let saved = save_project_goal(&t.data_dir, &t.project_a, pasted, &initial.revision).unwrap();
+    // U+FEFF counts as whitespace in JS, so it is stripped along with the runs.
+    assert_eq!(saved.text, "build the thing");
+
+    // Resaving the exact same pasted text is a no-op: same revision, no rewrite.
+    let dir = t.data_dir.join("project-directions");
+    let file = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let before = fs::read(&file).unwrap();
+    let resaved = save_project_goal(&t.data_dir, &t.project_a, pasted, &saved.revision).unwrap();
+    assert_eq!(resaved, saved);
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    // U+0085 is NOT whitespace in JS: it survives normalization untouched,
+    // matching what Electron would have stored.
+    let b0 = read_project_goal(&t.data_dir, &t.project_b).unwrap();
+    let nel_pasted = "alpha\u{85}beta";
+    let nel_saved = save_project_goal(&t.data_dir, &t.project_b, nel_pasted, &b0.revision).unwrap();
+    assert_eq!(nel_saved.text, "alpha\u{85}beta");
+    let resaved =
+        save_project_goal(&t.data_dir, &t.project_b, nel_pasted, &nel_saved.revision).unwrap();
+    assert_eq!(resaved, nel_saved);
 }
