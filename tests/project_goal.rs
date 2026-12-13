@@ -131,6 +131,52 @@ fn stale_save_is_rejected_without_overwriting() {
 }
 
 #[test]
+fn clearing_a_direction_saves_blank_text_and_rejects_stale_writes() {
+    let t = temp("clear");
+    let initial = read_project_goal(&t.data_dir, &t.project_a).unwrap();
+    let set = save_project_goal(
+        &t.data_dir,
+        &t.project_a,
+        "old direction",
+        &initial.revision,
+    )
+    .unwrap();
+
+    // There is no deletion API: clearing is saving blank text with the
+    // current revision, which moves the revision forward.
+    let cleared = save_project_goal(&t.data_dir, &t.project_a, "", &set.revision).unwrap();
+    assert_eq!(cleared.text, "");
+    assert_ne!(cleared.revision, set.revision);
+
+    let reopened = read_project_goal(&t.data_dir, &t.project_a).unwrap();
+    assert_eq!(reopened, cleared);
+    assert_eq!(reopened.text, "");
+
+    // A write carrying the pre-clear revision is stale.
+    let error = save_project_goal(&t.data_dir, &t.project_a, "stale rewrite", &set.revision)
+        .expect_err("stale revision after clearing");
+    match error {
+        GoalError::Conflict(message) => assert!(message.contains("Project direction changed.")),
+        other => panic!("unexpected error: {other}"),
+    }
+    // The cleared state survives the rejected write.
+    assert_eq!(
+        read_project_goal(&t.data_dir, &t.project_a).unwrap(),
+        cleared
+    );
+
+    // The post-clear revision saves a new direction cleanly.
+    let fresh = save_project_goal(
+        &t.data_dir,
+        &t.project_a,
+        "new direction",
+        &cleared.revision,
+    )
+    .unwrap();
+    assert_eq!(fresh.text, "new direction");
+}
+
+#[test]
 fn invalid_data_errors_and_is_not_overwritten() {
     let t = temp("invalid");
     let initial = read_project_goal(&t.data_dir, &t.project_a).unwrap();
