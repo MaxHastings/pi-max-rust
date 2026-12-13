@@ -242,28 +242,43 @@ pub enum FixReview {
     Fix(String),
 }
 
-/// What the diff window says when it also offers a fix path.
+/// What the diff window adds when it also offers a fix path: what Request fix
+/// sends to the model, and that the reply still needs approval. Kept short so the
+/// body under the diff does not repeat the note box's own account.
 const FIX_DIFF_NOTE: &str =
-    "Request fix asks what to correct; nothing here writes the file until you approve.";
+    "Request fix asks for a note. Send fix sends it, your original request, this file's reviewed contents and this proposal, to the model; the reply comes back as a new proposal. Nothing is written until you approve it.";
 
-/// What the fix box says about where the typed note goes and what cancels it.
-const FIX_BOX_NOTE: &str = "Your note goes back to the caller exactly as typed.";
-
-/// The words the fix box uses: a headline naming the file and a body naming the
-/// Send fix button, that the note is returned verbatim, that blank input keeps
-/// editing, and that cancelling ends the review.
+/// What the fix box says when nothing was sent, so a blank attempt is explained.
 ///
-/// The body names the button by its real title, "Send fix", and says what
-/// cancelling does here, which is ending the whole review with no approval,
-/// rather than going back to the diff window.
+/// One account of the send, stated once and listing everything it carries - the
+/// note, the original request, the reviewed file contents and the proposal on
+/// screen - because a reviewer is entitled to see all of it before pressing the
+/// button. Saying the window "sends nothing" next to "sends your note" would
+/// contradict itself, so the send is described by its button and nothing else is
+/// claimed.
+const FIX_BOX_NOTE: &str = "Send fix sends this note, your original request, this \
+     file's reviewed contents and the proposal on screen to the model, and its \
+     reply comes back as a new proposal. Nothing is written until you approve \
+     that proposal.";
+
+/// The words the fix box uses: a headline naming the file and a short body that
+/// answers the three questions a reviewer has before pressing the button.
+///
+/// What goes to the model and when (Send fix sends the note, the original request,
+/// the file's reviewed contents and the proposal on screen, and only then - the
+/// full list, so nothing hides behind the word "note"); what still needs approval
+/// (the reply is only a new proposal, and nothing is written until it is approved);
+/// and how to cancel (Cancel or Escape ends this review). Details the reviewer does
+/// not act on - verbatim echo, spaces and trailing newlines - are left out so the
+/// body stays short enough to read at a glance.
 pub fn fix_box_texts(target: &ChangeTarget<'_>) -> (String, String) {
     (
         format!("What should be fixed in {}?", target.label),
-        "Type what to change and press Send fix. The note comes back exactly as \
-         typed, with your spaces, tabs and trailing newline kept. An empty or \
-         blank note keeps this box open with your edits, and nothing is sent. \
-         Cancel or Escape ends this review without approving anything. No file \
-         is read or written here."
+        "Send fix sends this note, your original request, this file's reviewed \
+         contents and the proposal on screen to the model, and its reply comes \
+         back here as a new proposal. Nothing is written until you approve that \
+         proposal. An empty note keeps this box open. Cancel or Escape ends this \
+         review."
             .to_string(),
     )
 }
@@ -589,7 +604,7 @@ mod tests {
 
         assert!(message.contains("notes.txt"), "{message}");
         assert_eq!(note, "tighten the retry note\n", "{note:?}");
-        assert!(informative.contains("exactly as typed"), "{informative}");
+        assert!(informative.contains("Send fix"), "{informative}");
         // Nothing was created, and the named file is still absent.
         assert!(!resolved.exists(), "{} appeared", resolved.display());
         let entries: Vec<_> = std::fs::read_dir(dir.path())
@@ -615,11 +630,8 @@ mod tests {
             !informative.contains("returns to the diff"),
             "{informative}"
         );
-        // No file is named as being written from the note box either.
-        assert!(
-            informative.contains("No file is read or written"),
-            "{informative}"
-        );
+        // No write is promised from the note box itself.
+        assert!(!informative.contains("writes this change"), "{informative}");
     }
 
     #[test]
@@ -634,6 +646,90 @@ mod tests {
         let refusal = format!("Nothing was sent.\n\n{FIX_BOX_NOTE}\n\nYour edits were kept.");
         assert!(refusal.contains("Nothing was sent"), "{refusal}");
         assert!(!refusal.contains("Task not approved"), "{refusal}");
+    }
+
+    #[test]
+    fn the_fix_box_says_what_send_fix_sends_to_the_model() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = fix_box_texts(&target);
+        // The reviewer has to know where the note goes before pressing the button.
+        assert!(message.contains("notes.txt"), "{message}");
+        assert!(
+            informative.contains("sends this note, your original request, this file's reviewed contents and the proposal on screen"),
+            "{informative}"
+        );
+        // When it goes: only on Send fix, and only as a proposal back in the box.
+        assert!(informative.contains("new proposal"), "{informative}");
+        // What still needs approval: the file is written only after approving.
+        assert!(informative.contains("until you approve"), "{informative}");
+        // How to cancel.
+        assert!(informative.contains("Cancel or Escape"), "{informative}");
+    }
+
+    #[test]
+    fn the_fix_texts_stay_short_and_never_contradict_the_send() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = fix_box_texts(&target);
+        // The headline still names the file being fixed.
+        assert!(message.contains("notes.txt"), "{message}");
+        let diff_informative = format!("{}\n\n{}", file_change_texts(&target).1, FIX_DIFF_NOTE);
+
+        // Both windows stay readable: a body of a few sentences, not a paragraph
+        // that repeats itself and pushes the buttons off screen.
+        assert!(informative.chars().count() <= 300, "{informative}");
+        assert!(FIX_BOX_NOTE.chars().count() <= 220, "{FIX_BOX_NOTE}");
+        assert!(FIX_DIFF_NOTE.chars().count() <= 220, "{FIX_DIFF_NOTE}");
+        assert!(
+            diff_informative.chars().count() <= 500,
+            "{diff_informative}"
+        );
+        // The reviewed contents are named in all three accounts, so what is sent
+        // is visible in the diff window, the note box and a refused send alike.
+        assert!(informative.contains("reviewed contents"), "{informative}");
+        assert!(FIX_BOX_NOTE.contains("reviewed contents"), "{FIX_BOX_NOTE}");
+        assert!(
+            FIX_DIFF_NOTE.contains("reviewed contents"),
+            "{FIX_DIFF_NOTE}"
+        );
+
+        // "This window sends nothing" beside "Send fix sends your note" is what
+        // made the old text unreadable, so no window claims both.
+        assert!(
+            !FIX_BOX_NOTE.contains("sends nothing")
+                && !informative.contains("sends nothing")
+                && !FIX_DIFF_NOTE.contains("sends nothing"),
+            "{FIX_BOX_NOTE}"
+        );
+        // Each window states the send once, in one sentence, and never twice.
+        for text in [&informative, FIX_BOX_NOTE, FIX_DIFF_NOTE] {
+            assert_eq!(text.matches("sends").count(), 1, "{text}");
+        }
+        // The diff window and the note box give the same account of the send.
+        assert!(
+            FIX_DIFF_NOTE.contains("Nothing is written until you approve"),
+            "{FIX_DIFF_NOTE}"
+        );
+        assert!(
+            FIX_BOX_NOTE.contains("Nothing is written until you approve"),
+            "{FIX_BOX_NOTE}"
+        );
+        assert!(
+            informative.contains("Nothing is written until you approve"),
+            "{informative}"
+        );
+        // The note box body names no resolved path, so it stays short even for a
+        // deeply nested project.
+        assert_eq!(
+            informative.matches("/tmp/demo/project/notes.txt").count(),
+            0,
+            "{informative}"
+        );
     }
 
     #[test]

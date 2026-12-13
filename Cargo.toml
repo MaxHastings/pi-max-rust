@@ -46,6 +46,12 @@ required-features = ["macos-review"]
 name = "review_file_edit"
 required-features = ["chat", "macos-review"]
 
+# The fix-review example re-proposes on Request fix and re-shows the revised diff in
+# the same loop; only a fresh Approve writes, and Cancel ends the run. It needs both.
+[[example]]
+name = "review_file_edit_fix"
+required-features = ["chat", "macos-review"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Minimal features: just what an NSAlert with a scrollable plain NSTextView
 # needs, plus the activation policy and window access that make the alert take

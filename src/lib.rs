@@ -27,12 +27,15 @@ pub mod chat;
 pub mod review;
 
 #[cfg(all(feature = "macos-review", target_os = "macos"))]
-pub use review::{review_change, review_draft, review_file_change, ChangeTarget};
+pub use review::{
+    review_change, review_draft, review_file_change, review_file_change_with_fix, ChangeTarget,
+    FixReview,
+};
 
 pub use proposal::{
-    approve_and_save, build, build_prompt, clarify, create_task, discover, save_and_build,
-    save_and_maintain, ApprovedTask, Draft, Intent, Proposal, ProposalError, SavedTask,
-    MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
+    approve_and_save, build, build_prompt, clarify, create_task, discover, revise_file_edit,
+    save_and_build, save_and_maintain, ApprovedTask, Draft, Intent, Proposal, ProposalError,
+    SavedTask, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
 };
 
 use std::collections::HashSet;
