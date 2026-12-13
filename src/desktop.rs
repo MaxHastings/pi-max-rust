@@ -248,7 +248,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return state.preview(prompt);
     }
     if op == "edit" {
-        let target = edit::Edit::open(&root, field("file")?, field("answer")?)?;
+        let target = edit::Edit::open(
+            &root,
+            field("file")?,
+            field("answer")?,
+            field("output").unwrap_or_default(),
+        )?;
         let result = state.preview(target.prompt())?;
         state.edit = Some(target);
         return Ok(result);
@@ -276,6 +281,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if op == "folder" {
         return Ok(json!({"text":evidence::folder(&root,field("file")?)?}));
+    }
+    if op == "tail" {
+        return Ok(json!({"text":evidence::tail(&root,field("file")?)?}));
     }
     if matches!(op, "find" | "lines") {
         return Ok(

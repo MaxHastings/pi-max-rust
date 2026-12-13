@@ -32,6 +32,7 @@ private struct Turn: Identifiable {
     var response = ""
     var failure = ""
     var suggestion: EvidenceSelection?
+    var appliedFile: String?
     var progress: String?
     var originalRequest: String?
 }
@@ -127,8 +128,8 @@ private struct RequestReview: View {
             Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
             Group {
                 switch action {
-                case "Revise": Text("Resends the original instruction, original file, current proposal and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
-                case "Edit": Text("Sends this instruction and one entire file to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
+                case "Revise": Text("Resends the original instruction, any attached output, original file, current proposal and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
+                case "Edit": Text("Sends the instruction, any attached output and one entire file to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
                 case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
                 case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
@@ -254,6 +255,7 @@ private struct Workspace: View {
     private var planText: String { plan["text"] ?? "" }
     @State private var editingFile = false
     @State private var target = ""
+    @State private var checkOutput = ""
     @State private var recentFiles: [String] = []
     @State private var change: ChangeReview?
     @State private var request: Fields?
@@ -285,6 +287,7 @@ private struct Workspace: View {
         editingFile = false
         includePlan = false
         target = ""
+        checkOutput = ""
         recentFiles = []
         turns = []
         answer = ""
@@ -357,6 +360,7 @@ private struct Workspace: View {
                 turns[review.index].failure = failure
             } else {
                 turns[review.index].response += "\n" + (result["status"] ?? "")
+                turns[review.index].appliedFile = result["file"]
                 turns[review.index].progress = result["progress"]
                 turns[review.index].originalRequest = result["instruction"]
             }
@@ -369,7 +373,7 @@ private struct Workspace: View {
     private func prepare(_ label: String) {
         let withPlan = label == "Ask" && includePlan
         let result = call(["op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
-                           "answer": answer, "file": target, "planRevision": plan["revision"] ?? ""])
+                           "answer": answer, "file": target, "output": checkOutput, "planRevision": plan["revision"] ?? ""])
         if let message = result["error"] { error = message; return }
         action = withPlan ? "Ask with plan" : label
         error = ""
@@ -426,6 +430,7 @@ private struct Workspace: View {
                 canReply = false
                 newQuestion = false
                 editingFile = false
+                checkOutput = ""
                 change = ChangeReview(fields: result, index: index)
             } else if let reply = result["reply"] {
                 includePlan = false
@@ -482,6 +487,13 @@ private struct Workspace: View {
                                 Text(verbatim: "Suggested search in ." + suggestion.suffix + " files for “" + suggestion.query + "”")
                                     .font(.callout).textSelection(.enabled)
                             }
+                            if let file = turn.appliedFile {
+                                HStack {
+                                    Button("Request fix…") { evidence = EvidenceSelection(fixFile: file) }
+                                        .disabled(busy || editingFile || !answer.isEmpty)
+                                    Text("Use output from a check you ran separately.").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             if !turn.failure.isEmpty {
                                 Text(verbatim: turn.failure).foregroundStyle(.red)
                             } else if !turn.response.isEmpty {
@@ -521,7 +533,7 @@ private struct Workspace: View {
                 HStack {
                     TextField("Project-relative file path", text: $target).accessibilityLabel("Edit file path")
                     Button("Choose…", action: chooseTarget)
-                    Button("Back to chat") { editingFile = false }
+                    Button("Back to chat") { checkOutput = ""; editingFile = false }
                 }
                 if !recentFiles.isEmpty {
                     HStack {
@@ -536,7 +548,7 @@ private struct Workspace: View {
                         }
                     }
                 }
-                Text("Review reads the current file. Send shares the entire file and your instruction, even if you previously shared only an excerpt.")
+                Text("Review reads the current file. Send shares the entire file, your instruction and any attached output, even if you previously shared only an excerpt.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if canReply && !busy {
                 Picker("Message", selection: $newQuestion) {
@@ -557,7 +569,11 @@ private struct Workspace: View {
                     Button("Stop reply", action: stopReply)
                         .help("Discard this turn locally. The request has already been sent.")
                 } else if editingFile {
-                    Text("File and instruction only").font(.caption).foregroundStyle(.secondary)
+                    if checkOutput.isEmpty {
+                        Text("File and instruction only").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button("Remove check output") { checkOutput = "" }
+                    }
                 } else {
                     Button("Project files…") { evidence = EvidenceSelection() }
                     Button("Edit file…") { includePlan = false; target = ""; editingFile = true }
@@ -640,6 +656,14 @@ private struct Workspace: View {
         }
         .sheet(item: $evidence) { selection in
             EvidenceEditor(root: root, selection: selection) { text, files in
+                if let file = selection.fixFile {
+                    target = file
+                    includePlan = false
+                    editingFile = true
+                    checkOutput = text
+                    answer = "Fix the reported failure while preserving unrelated work."
+                    return
+                }
                 answer += (answer.isEmpty ? "" : "\n\n") + text
                 for file in files {
                     recentFiles.removeAll { $0 == file }

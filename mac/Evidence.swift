@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum Source: String, CaseIterable {
-    case folder, locate, outline, find, lines
+    case folder, locate, outline, find, lines, tail
 
     var label: String {
         switch self {
@@ -10,6 +10,7 @@ private enum Source: String, CaseIterable {
         case .outline: "Outline"
         case .find: "Find text"
         case .lines: "Line range"
+        case .tail: "Last 10 lines"
         }
     }
 
@@ -19,6 +20,7 @@ private enum Source: String, CaseIterable {
         case .locate: "Search files under 1 MiB in this folder and its subfolders. Skips links, hidden entries and target. Type . for the whole project. Choose a match to read nearby lines locally, then Line range to adjust."
         case .outline: "Read one Markdown or Rust file under 1 MiB for headings or declaration names."
         case .find: "Read one text file under 1 MiB. Show up to 10 lines containing this exact text, matching case."
+        case .tail: "Read the last ten lines of a project text file under 1 MiB. Use Line range for earlier details or a smaller selection."
         case .lines: "Read one text file under 1 MiB. Show 1 to 10 consecutive lines, numbered from 1."
         }
     }
@@ -26,6 +28,7 @@ private enum Source: String, CaseIterable {
 
 struct EvidenceSelection: Identifiable {
     let id = UUID()
+    var fixFile: String?
     var suffix = ""
     var query = ""
 }
@@ -37,6 +40,7 @@ private struct Excerpt: Hashable {
 
 struct EvidenceEditor: View {
     let root: String
+    let fixing: Bool
     let add: (String, [String]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var source = Source.folder
@@ -57,7 +61,8 @@ struct EvidenceEditor: View {
     init(root: String, selection: EvidenceSelection, add: @escaping (String, [String]) -> Void) {
         self.root = root
         self.add = add
-        _source = State(initialValue: selection.query.isEmpty ? .folder : .locate)
+        fixing = selection.fixFile != nil
+        _source = State(initialValue: fixing ? .tail : selection.query.isEmpty ? .folder : .locate)
         _query = State(initialValue: selection.query)
         _suffix = State(initialValue: selection.suffix)
     }
@@ -180,7 +185,7 @@ struct EvidenceEditor: View {
             }
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(excerpts.isEmpty ? "Add to reply" : "Add kept only") {
+            Button(excerpts.isEmpty ? (fixing ? "Use for correction" : "Add to reply") : "Add kept only") {
                 let items = excerpts.isEmpty ? [current] : excerpts
                 add(items.map(\.text).joined(separator: "\n\n"), items.compactMap(\.file))
                 dismiss()
@@ -190,7 +195,10 @@ struct EvidenceEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Project files").font(.title2.bold())
+            Text(fixing ? "Select check output" : "Project files").font(.title2.bold())
+            if fixing {
+                Text("Choose an existing project log. Check for private data. Pi-Max cannot confirm when or how it was produced.")
+            }
             Picker("Preview", selection: $source) {
                 ForEach(Source.allCases, id: \.self) { mode in
                     Text(mode.label).tag(mode)

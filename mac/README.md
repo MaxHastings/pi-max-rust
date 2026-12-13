@@ -44,6 +44,20 @@ projects. Concurrent external writes or path swaps during the final check
 and replacement remain a race. Native writers on Unix take a short advisory
 lock on the parent folder. This cannot constrain other editors.
 
+After applying, run checks separately. If a check fails, save its plain
+text output in a visible project file under 1 MiB. Choose Request fix on
+the applied turn and enter the log path. Read locally previews the last
+ten lines. Use Line range if the failure is earlier or the output contains
+private details. Native cannot establish when, how or against which version
+the check ran.
+
+Use for correction attaches that snapshot to a new edit of the current
+file at the applied path. Inspect the target and edit the instruction.
+Remove check output drops the attachment. Review the full prompt before
+sending. Further revisions include the attached output again. Saving an
+applied turn to a plan omits the attachment. Every write needs new approval.
+Run the check again separately after applying.
+
 Native accepts nonempty plain LF text. Qwen proposes a single replacement
 using an exact quote from the original. Native rejects missing or ambiguous
 quotes, including overlapping matches. It reconstructs the full proposed file

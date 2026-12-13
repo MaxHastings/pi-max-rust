@@ -157,6 +157,21 @@ fn bounded(text: String) -> Result<String, String> {
     Ok(text)
 }
 
+pub(super) fn tail(root: &Path, name: &str) -> Result<String, String> {
+    let text = source_text(root, name)?;
+    let count = text.lines().count();
+    if count == 0 {
+        return Err("This file is empty.".into());
+    }
+    snapshot(
+        text.lines()
+            .enumerate()
+            .skip(count.saturating_sub(10))
+            .map(|(i, line)| format!("{name}:{}: {line}", i + 1))
+            .collect(),
+    )
+}
+
 pub(super) fn lines(root: &Path, name: &str, query: &str, range: bool) -> Result<String, String> {
     let query = query.trim();
     if query.is_empty() || query.chars().any(char::is_control) {
@@ -266,6 +281,29 @@ mod tests {
         ] {
             assert_eq!(reply_fields(raw), serde_json::json!({"reply":raw}));
         }
+    }
+
+    #[test]
+    fn log_tail_preserves_line_numbers_and_read_limits() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("check.log");
+        let read = || tail(t.path(), "check.log");
+        fs::write(
+            &path,
+            "private\n".to_owned() + &"out\r\n".repeat(9) + "failure\n",
+        )
+        .unwrap();
+        let output = read().unwrap();
+        assert!(!output.contains("private"));
+        assert_eq!(output.lines().count(), 11);
+        assert!(output.ends_with("check.log:11: failure"));
+        fs::write(&path, "short").unwrap();
+        assert!(read().unwrap().ends_with("check.log:1: short"));
+        for invalid in ["".into(), "x".repeat(MAX_EXCERPT_LENGTH), "a\0b".into()] {
+            fs::write(&path, invalid).unwrap();
+            assert!(read().is_err());
+        }
+        assert!(tail(t.path(), "../check.log").is_err());
     }
 
     #[test]
