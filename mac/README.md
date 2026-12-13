@@ -171,7 +171,11 @@ Failed or interrupted checks stay visible beside the approval controls.
 failures outstanding. Each check clears its warning only after a successful
 rerun of the same suite. A library check cannot clear a failed project
 check. If a new check never starts, the previous result still applies.
-A revision starts a new review with no check results.
+A revision starts a new review with no check results. Before a completed
+copy check, Apply names the missing test or Swift type-check result.
+A local syntax parse does not count. Errors starting a check or losing
+its status cannot clear an earlier result. Warnings about a failed check
+or a syntax error take priority on the button.
 
 ### Swift proposals
 
@@ -430,7 +434,7 @@ It is a model claim. Compare it with the actual change and the separate
 local syntax result. Requesting a correction leaves the previous explanation
 out of the next request.
 
-Discard change writes nothing. Apply reviewed change authorizes only this replacement at the displayed location.
+Discard change writes nothing. The Apply button authorizes only this replacement at the displayed location.
 Rust checks the file identity and original bytes again, replaces the file
 and checks the saved text. No commands or tests run. The existing replacement
 routine preserves mode bits but can lose extended metadata. Use disposable

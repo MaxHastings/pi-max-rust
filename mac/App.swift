@@ -76,7 +76,8 @@ private struct ReviewEditor: View {
     let recordCheck: (String, String?) -> Void
     private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
-    @State private var checkStatus = ""
+    @State private var completedCheck = ""
+    @State private var checkProblem = ""
     @State private var checkWarning: String?
 
     @State private var section = "diff"
@@ -91,7 +92,11 @@ private struct ReviewEditor: View {
 
     private var applyTitle: String {
         if checkWarning != nil { return "Apply despite failed check" }
-        return fields["diagnostic"] == nil ? "Apply reviewed change" : "Apply despite syntax error"
+        if fields["diagnostic"] != nil { return "Apply despite syntax error" }
+        if completedCheck.isEmpty {
+            return swiftFile ? "Apply without type-check result" : "Apply without test result"
+        }
+        return "Apply reviewed change"
     }
 
     var body: some View {
@@ -180,7 +185,8 @@ private struct ReviewEditor: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
             syntaxCheck
-            if !checkStatus.isEmpty {
+            if !completedCheck.isEmpty || !checkProblem.isEmpty {
+                let checkStatus = [checkProblem, completedCheck].filter { !$0.isEmpty }.joined(separator: "\n")
                 ScrollView {
                     Text(verbatim: checkStatus).font(.callout).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -253,7 +259,14 @@ private struct ReviewEditor: View {
                 ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { outcome in
                     testing = false
                     if let warning = outcome.warning { checkWarning = warning.isEmpty ? nil : warning }
-                    checkStatus = outcome.record
+                    // A launch or polling problem cannot stand in for a completed
+                    // check or erase an earlier result on the same proposal.
+                    if outcome.progress != nil {
+                        completedCheck = outcome.record
+                        checkProblem = ""
+                    } else {
+                        checkProblem = outcome.record
+                    }
                     recordCheck(outcome.record, outcome.progress)
                     if let excerpt = outcome.excerpt {
                         if note.isEmpty { note = "Please fix the failed proposal check." }
