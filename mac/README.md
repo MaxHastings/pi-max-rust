@@ -12,6 +12,33 @@ entry names from Rust project inspection. Review the full prompt, destination
 and model. Cancel discards it. Send makes one request. Responses are untrusted
 text. Chat, Build and Maintain have no write or command tools.
 
+## Local Rust library tests
+
+For a **trusted** Cargo project, choose Library tests or Test project on
+an applied edit. Review the folder and fixed command. Run library tests
+starts one local `cargo test --offline --locked --all-features --lib`.
+The model has no execution tool. This runs current disk contents, including
+build scripts, dependencies and tests. Files can change during a run.
+A successful exit alone cannot establish test coverage or verify the app.
+
+Requires a project under your home directory with Cargo.toml and Cargo.lock,
+stable Rust installed via rustup for the host architecture, cached crates.io
+packages, Xcode at its default location and macOS sandbox-exec. There is no
+unsandboxed fallback. The profile permits reading the whole project including
+hidden data, system files and tools, the toolchain and the crates.io index
+and package cache. It blocks network access and confines ordinary file writes
+to a new private temporary directory. Expect substantial disk use per run.
+The displayed directory remains after the run and may contain sensitive
+build artifacts. Project code can consume resources and start processes.
+Stop Cargo targets the Cargo child only. Helpers may outlive Cargo or Native.
+Use a disposable copy without secrets.
+
+The sheet shows up to the last 32 KiB of combined output. After failure,
+Prepare correction starts with the last 16 lines. Edit out private details
+before choosing Use excerpt. Review the entire request and target before
+sending. Closing without using an excerpt puts only the command and status
+in the session timeline. Run again explicitly to check a correction.
+
 ## Reviewing a single file edit
 
 Choose Edit file and select an existing small project file. From excerpts
@@ -44,7 +71,7 @@ projects. Concurrent external writes or path swaps during the final check
 and replacement remain a race. Native writers on Unix take a short advisory
 lock on the parent folder. This cannot constrain other editors.
 
-After applying, run checks separately. If a check fails, save its plain
+If a check run outside Native fails, save its plain
 text output in a visible project file under 1 MiB. Choose Request fix on
 the applied turn and enter the log path. Read locally previews the last
 ten lines. Use Line range if the failure is earlier or the output contains

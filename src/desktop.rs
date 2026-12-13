@@ -1,5 +1,6 @@
 //! Single-window Mac bridge. Only Send consumes the immutable preview.
 //! The endpoint and model are pinned at packaging time. No token in the bundle.
+mod check;
 mod edit;
 mod evidence;
 mod outline;
@@ -16,6 +17,8 @@ use std::{
 
 #[derive(Default)]
 struct Session {
+    check: Option<check::Run>,
+    check_preview: Option<Value>,
     preview: Option<String>,
     edit: Option<edit::Edit>,
     review: Option<edit::Review>,
@@ -161,6 +164,33 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if state.running.is_some() {
         return Err("A request is in progress.".into());
+    }
+    if let Some(run) = state.check.as_mut() {
+        if !matches!(op, "check_poll" | "check_stop") {
+            return Err("A check is running.".into());
+        }
+        let (done, progress) = run.poll(op == "check_stop")?;
+        if done {
+            state.check = None;
+        }
+        return Ok(progress);
+    }
+    let check_preview = state.check_preview.take();
+    if matches!(op, "check_preview" | "check_start") {
+        if state.review.is_some() || state.preview.is_some() {
+            return Err("Finish the current review first.".into());
+        }
+        let check = check::Check::prepare(field("root")?.into(), &home)?;
+        let details = check.consent();
+        if op == "check_preview" {
+            state.check_preview = Some(details.clone());
+            return Ok(details);
+        }
+        if check_preview.as_ref() != Some(&details) {
+            return Err("Review this check first.".into());
+        }
+        state.check = Some(check::Run::start(check, input)?);
+        return Ok(json!({}));
     }
     let preview = state.preview.take();
     // A correction preview keeps the current review until Send. Going back

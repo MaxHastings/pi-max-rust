@@ -255,6 +255,7 @@ private struct Workspace: View {
     private var planText: String { plan["text"] ?? "" }
     @State private var editingFile = false
     @State private var target = ""
+    @State private var check: CheckRequest?
     @State private var checkOutput = ""
     @State private var recentFiles: [String] = []
     @State private var change: ChangeReview?
@@ -370,6 +371,21 @@ private struct Workspace: View {
         }
     }
 
+    private func reviewTests(_ file: String? = nil) {
+        let details = call(["op": "check_preview", "root": root])
+        if let problem = details["error"] { error = problem; return }
+        error = ""
+        check = CheckRequest(details: details, file: file)
+    }
+
+    private func correct(_ file: String, output: String) {
+        target = file
+        includePlan = false
+        editingFile = true
+        checkOutput = output
+        answer = "Fix the reported failure while preserving unrelated work."
+    }
+
     private func prepare(_ label: String) {
         let withPlan = label == "Ask" && includePlan
         let result = call(["op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
@@ -450,55 +466,62 @@ private struct Workspace: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     ForEach(turns) { turn in
-                        VStack(alignment: .leading, spacing: 9) {
-                            HStack {
-                                Text("You").fontWeight(.semibold)
-                                Text(turn.label).foregroundStyle(.secondary)
-                                if !["Reply","Revise"].contains(turn.label) {
-                                    Text("· New context").foregroundStyle(.secondary)
-                                }
-                            }.font(.callout)
+                        if turn.label == "Local check" {
+                            Label("Local check", systemImage: "testtube.2").font(.headline)
                             Text(verbatim: turn.message).textSelection(.enabled)
-                                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                            let active = turn.id == activeTurn
-                            HStack(spacing: 8) {
-                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
-                                Text("Qwen").fontWeight(.semibold)
-                                if let suggestion = turn.suggestion {
-                                    Spacer()
-                                    Button("Review search…") { evidence = suggestion }.disabled(busy || editingFile)
-                                } else if let progress = turn.progress, plan["path"] != nil {
-                                    Spacer()
-                                    Button("Add to plan…") {
-                                        let previous = planText.isEmpty ? "" : "\n\n" + planText
-                                        editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest)
-                                    }.disabled(busy)
-                                } else if !active && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
-                                    Spacer()
-                                    Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
-                                }
-                                if active {
-                                    ProgressView().controlSize(.small)
-                                    Text(turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
-                                }
-                            }.font(.callout).padding(.top, 5)
-                            if let suggestion = turn.suggestion {
-                                Text(verbatim: "Suggested search in ." + suggestion.suffix + " files for “" + suggestion.query + "”")
-                                    .font(.callout).textSelection(.enabled)
-                            }
-                            if let file = turn.appliedFile {
+                        } else {
+                            VStack(alignment: .leading, spacing: 9) {
                                 HStack {
-                                    Button("Request fix…") { evidence = EvidenceSelection(fixFile: file) }
-                                        .disabled(busy || editingFile || !answer.isEmpty)
-                                    Text("Use output from a check you ran separately.").font(.caption).foregroundStyle(.secondary)
+                                    Text("You").fontWeight(.semibold)
+                                    Text(turn.label).foregroundStyle(.secondary)
+                                    if !["Reply","Revise"].contains(turn.label) {
+                                        Text("· New context").foregroundStyle(.secondary)
+                                    }
+                                }.font(.callout)
+                                Text(verbatim: turn.message).textSelection(.enabled)
+                                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                                let active = turn.id == activeTurn
+                                HStack(spacing: 8) {
+                                    Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
+                                    Text("Qwen").fontWeight(.semibold)
+                                    if let suggestion = turn.suggestion {
+                                        Spacer()
+                                        Button("Review search…") { evidence = suggestion }.disabled(busy || editingFile)
+                                    } else if let progress = turn.progress, plan["path"] != nil {
+                                        Spacer()
+                                        Button("Add to plan…") {
+                                            let previous = planText.isEmpty ? "" : "\n\n" + planText
+                                            editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest)
+                                        }.disabled(busy)
+                                    } else if !active && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
+                                        Spacer()
+                                        Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
+                                    }
+                                    if active {
+                                        ProgressView().controlSize(.small)
+                                        Text(turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
+                                    }
+                                }.font(.callout).padding(.top, 5)
+                                if let suggestion = turn.suggestion {
+                                    Text(verbatim: "Suggested search in ." + suggestion.suffix + " files for “" + suggestion.query + "”")
+                                        .font(.callout).textSelection(.enabled)
                                 }
-                            }
-                            if !turn.failure.isEmpty {
-                                Text(verbatim: turn.failure).foregroundStyle(.red)
-                            } else if !turn.response.isEmpty {
-                                Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if let file = turn.appliedFile {
+                                    HStack {
+                                        Button("Test project…") { reviewTests(file) }
+                                            .disabled(busy || editingFile || !answer.isEmpty)
+                                        Button("Request fix…") { evidence = EvidenceSelection(fixFile: file) }
+                                            .disabled(busy || editingFile || !answer.isEmpty)
+                                            .help("Use output from a check you ran separately.")
+                                    }
+                                }
+                                if !turn.failure.isEmpty {
+                                    Text(verbatim: turn.failure).foregroundStyle(.red)
+                                } else if !turn.response.isEmpty {
+                                    Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         }
                         Divider()
@@ -608,6 +631,7 @@ private struct Workspace: View {
                         if dirty { Button("Revert") { text = saved; error = "" } }
                         else if !saved.isEmpty { Text("Saved").foregroundStyle(.secondary) }
                     }
+                    Button("Library tests…") { reviewTests() }
                     planSection
                 }
                 Spacer(minLength: 0)
@@ -654,14 +678,17 @@ private struct Workspace: View {
                 send(prompt, correction: note)
             }
         }
+        .sheet(item: $check) { request in
+            CheckSheet(request: request) { status, output in
+                check = nil
+                turns.append(Turn(label: "Local check", message: (request.details["command"] ?? "") + "\n" + status))
+                if let output { correct(request.file ?? "", output: output) }
+            }
+        }
         .sheet(item: $evidence) { selection in
             EvidenceEditor(root: root, selection: selection) { text, files in
                 if let file = selection.fixFile {
-                    target = file
-                    includePlan = false
-                    editingFile = true
-                    checkOutput = text
-                    answer = "Fix the reported failure while preserving unrelated work."
+                    correct(file, output: text)
                     return
                 }
                 answer += (answer.isEmpty ? "" : "\n\n") + text
