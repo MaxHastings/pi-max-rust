@@ -206,8 +206,22 @@ pub fn save_project_goal(
     revision: &str,
 ) -> Result<ProjectGoal, GoalError> {
     let goal = normalize_goal(text);
-    let file_path = goal_path(data_dir, workspace_path)?;
+    save_record(
+        goal_path(data_dir, workspace_path)?,
+        data_dir,
+        &goal,
+        revision,
+    )
+}
 
+// Direction and the optional Mac plan share the same atomic text record format.
+// Each record has its own path, revision and independent save guard.
+fn save_record(
+    file_path: PathBuf,
+    data_dir: &Path,
+    text: &str,
+    revision: &str,
+) -> Result<ProjectGoal, GoalError> {
     // The guard is only held while inserting into (and later removing from) the
     // pending set, so the per-file busy check is reachable while I/O runs.
     {
@@ -216,7 +230,7 @@ pub fn save_project_goal(
             return Err(GoalError::Conflict(SAVE_IN_PROGRESS));
         }
     }
-    let result = save_inner(&file_path, data_dir, &goal, revision);
+    let result = save_inner(&file_path, data_dir, text, revision);
     SAVE_GUARD
         .lock()
         .unwrap_or_else(|err| err.into_inner())

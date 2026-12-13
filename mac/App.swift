@@ -33,12 +33,59 @@ private struct Turn: Identifiable {
     var failure = ""
 }
 
+private struct PlanDraft: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+private struct PlanEditor: View {
+    let root: String
+    @Binding var plan: Fields
+    @State var planDraft: String
+    @State private var planError = ""
+    @Environment(\.dismiss) private var dismiss
+    private var planText: String { plan["text"] ?? "" }
+
+    private func savePlan() {
+        let result = call(["op": "save_plan", "root": root, "text": planDraft,
+                           "revision": plan["revision"] ?? ""])
+        if let message = result["error"] { planError = message; return }
+        plan = result
+        dismiss()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Project plan").font(.title2.bold())
+            Text("Only the text below will be kept on this Mac. Remove anything private. Saving sends nothing and approves no work.")
+            TextEditor(text: $planDraft).font(.body).padding(10)
+                .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("Plan text")
+            Text(verbatim: plan["path"] ?? "").textSelection(.enabled)
+                .foregroundStyle(.secondary).font(.caption)
+            if !planError.isEmpty { Text(planError).foregroundStyle(.red) }
+            HStack {
+                if !planText.isEmpty { Text("Replaces the previous plan.").foregroundStyle(.secondary) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(planText.isEmpty ? "Save plan" : "Replace plan", action: savePlan)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(planDraft == planText || planDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(24).frame(width: 625, height: 475)
+    }
+
+}
+
 private struct Workspace: View {
     @AppStorage("lastProject") private var lastProject = ""
     @State private var root = ""
     @State private var text = ""
     @State private var saved = ""
     @State private var revision = ""
+    @State private var plan: Fields = [:]
+    @State private var editingPlan: PlanDraft?
+    private var planText: String { plan["text"] ?? "" }
     @State private var request: Fields?
     @State private var busy = false
     @State private var error = ""
@@ -54,6 +101,7 @@ private struct Workspace: View {
     private func load(_ path: String) {
         let result = call(["op": "load", "root": path])
         if let message = result["error"] { error = message; return }
+        plan = call(["op": "read_plan", "root": path])
         root = path
         lastProject = path
         saved = result["text"] ?? ""
@@ -87,8 +135,25 @@ private struct Workspace: View {
         error = ""
     }
 
+    @ViewBuilder private var planSection: some View {
+        Divider()
+        if let problem = plan["error"] {
+            Text(problem).font(.caption).foregroundStyle(.secondary)
+        } else if planText.isEmpty {
+            Button("Write a plan…") { editingPlan = PlanDraft(text: "") }
+        } else {
+            Label("Saved plan", systemImage: "bookmark.fill").font(.headline)
+            Text(verbatim: planText).lineLimit(3).font(.callout).textSelection(.enabled)
+            HStack {
+                Button("View plan…") { editingPlan = PlanDraft(text: planText) }
+                Button("Build from plan") { prepare("Resume") }.disabled(dirty || saved.isEmpty)
+            }
+        }
+    }
+
     private func prepare(_ label: String) {
-        let result = call(["op": label.lowercased(), "root": root, "revision": revision, "answer": answer])
+        let result = call(["op": label.lowercased(), "root": root, "revision": revision,
+                           "answer": answer, "planRevision": plan["revision"] ?? ""])
         if let message = result["error"] { error = message; return }
         action = label
         error = ""
@@ -102,7 +167,7 @@ private struct Workspace: View {
 
     private func send(_ prompt: String) {
         request = nil
-        let message = action == "Reply" ? answer : saved
+        let message = action == "Reply" ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
         answer = ""
@@ -154,6 +219,10 @@ private struct Workspace: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
                                 Text("Qwen").fontWeight(.semibold)
+                                if !active && !turn.response.isEmpty && plan["path"] != nil {
+                                    Spacer()
+                                    Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
+                                }
                                 if active {
                                     ProgressView().controlSize(.small)
                                     Text(turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
@@ -227,9 +296,10 @@ private struct Workspace: View {
                         if dirty { Button("Revert") { text = saved; error = "" } }
                         else if !saved.isEmpty { Text("Saved").foregroundStyle(.secondary) }
                     }
+                    planSection
                 }
                 Spacer(minLength: 0)
-                Text("This Mac remembers your last folder and saved directions. Conversations stay in memory until you switch projects or quit.")
+                Text("This Mac remembers your last folder, saved directions and plans. Conversation history clears on project switch or quit.")
                     .font(.caption).foregroundStyle(.secondary)
             }.disabled(busy || !answer.isEmpty).padding(22).frame(width: 310).background(.bar)
             Divider()
@@ -260,13 +330,22 @@ private struct Workspace: View {
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
+        .sheet(item: $editingPlan) { draft in
+            PlanEditor(root: root, plan: $plan, planDraft: draft.text)
+        }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Review \(action) request").font(.title2.bold())
                     Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
                     Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
-                    Text(action == "Reply" ? "Resends this thread, including your new reply. No new project reads." : "Starts a new thread using Direction and top-level names only. Earlier messages stay local.").font(.callout)
+                    Group {
+                        switch action {
+                        case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
+                        case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
+                        default: Text("Starts a new thread with Direction and top-level names only. No saved plan or earlier messages.")
+                        }
+                    }.font(.callout)
                     ScrollView {
                         Text(verbatim: prompt).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading).padding()

@@ -1,5 +1,6 @@
 //! Single-window Mac bridge. Only Send consumes the immutable preview.
 //! The endpoint and model are pinned at packaging time. No token in the bundle.
+mod plan;
 use crate::{chat, inspect_project, proposal, read_project_goal, save_project_goal, Intent};
 use serde_json::{json, Value};
 use std::{
@@ -147,9 +148,16 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("Open an available project folder.".into());
     }
+    if matches!(op, "read_plan" | "save_plan") {
+        let plan = plan::Plan::open(&profile, &root)?;
+        if op == "save_plan" {
+            return plan.save(field("text")?, field("revision")?);
+        }
+        return Ok(plan.fields());
+    }
     let goal = match op {
         "save" => save_project_goal(&profile, &root, field("text")?, field("revision")?),
-        "load" | "build" | "maintain" => read_project_goal(&profile, &root),
+        "load" | "build" | "maintain" | "resume" => read_project_goal(&profile, &root),
         _ => return Err("Unknown action".into()),
     }
     .map_err(|e| e.to_string())?;
@@ -164,12 +172,16 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("Reopen the project and save your direction first.".into());
     }
     let entries = inspect_project(&root).map_err(|e| e.to_string())?;
-    let intent = if op == "build" {
-        Intent::Build
-    } else {
+    let intent = if op == "maintain" {
         Intent::Maintain
+    } else {
+        Intent::Build
     };
-    let prompt = proposal::prompt(&goal, &entries, intent, None, None);
+    let mut prompt = proposal::prompt(&goal, &entries, intent, None, None);
+    if op == "resume" {
+        let plan = plan::Plan::open(&profile, &root)?;
+        plan.include(&mut prompt, field("planRevision")?)?;
+    }
     state.fresh = true;
     state.preview(prompt)
 }

@@ -37,3 +37,16 @@ refuses existing destinations. This personal build reads STRATA_API_KEY from
 the existing ~/.config/opencode/strata-remote/serve-web.sh as plain data at
 send time. It never runs the script. The current personal endpoint uses HTTP,
 so only use it on a trusted connection with non-sensitive project information.
+
+## Returning to a plan
+
+Write a plan or choose Use as plan on a completed reply. Edit the text and
+check the displayed local destination. Save plan keeps just that note for the
+project. Replace plan replaces it after a revision check. Cancel discards the
+draft. The plan is plain text inside a private JSON record in the same app
+profile as Direction. It grants no approval to edit files or run commands.
+
+View plan shows the full note after reopening. Build from plan includes that
+record in the review sheet alongside Direction and the current root listing.
+Send starts a new conversation. Ordinary Build and Maintain omit the plan.
+Follow-ups in a conversation begun from the plan include it again.
