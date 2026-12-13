@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::fs;
 
 use pi_max::{
-    build, create_task, discover, read_project_goal, save_project_goal, Draft, Intent, Proposal,
-    ProposalError, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
+    build, create_task, discover, read_project_goal, save_and_build, save_project_goal, Draft,
+    GoalError, Intent, Proposal, ProposalError, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
 };
 
 struct Fixture {
@@ -503,6 +503,71 @@ fn maintain_drafts_use_the_same_editable_approval_path() {
     let mut blank = proposal.draft().expect("a draft");
     blank.edit_task("   ");
     assert!(matches!(blank.start_task(), Err(ProposalError::BlankTask)));
+}
+
+/// A saved direction plus the revision the caller loaded with it.
+fn fixture_with_revision(direction: &str) -> (Fixture, String) {
+    let f = fixture(direction);
+    let revision = read_project_goal(&f.data_dir, &f.project).unwrap().revision;
+    (f, revision)
+}
+
+#[test]
+fn save_and_build_runs_one_build_turn_over_the_just_saved_direction() {
+    let (f, revision) = fixture_with_revision("Keep the CLI small.");
+    let prompts = RefCell::new(Vec::new());
+
+    let proposal = save_and_build(
+        &f.data_dir,
+        &f.project,
+        "Ship the CLI.",
+        &revision,
+        |given| {
+            prompts.borrow_mut().push(given.to_owned());
+            Ok("Explanation.\nTask: run cargo test --offline".to_owned())
+        },
+    )
+    .unwrap();
+
+    let prompts = prompts.into_inner();
+    assert_eq!(prompts.len(), 1, "the completion must run exactly once");
+    // The turn sees the direction that was just saved, not the earlier one.
+    assert!(prompts[0].contains("Ship the CLI."), "{}", prompts[0]);
+    assert!(!prompts[0].contains("Keep the CLI."), "{}", prompts[0]);
+    assert_eq!(proposal.task(), Some("run cargo test --offline"));
+}
+
+#[test]
+fn save_and_build_returns_the_goal_conflict_without_completing_when_stale() {
+    let (f, stale_revision) = fixture_with_revision("Keep the CLI small.");
+    // Another save moved the direction on, so this revision is no longer current.
+    save_project_goal(&f.data_dir, &f.project, "Ship the CLI.", &stale_revision).unwrap();
+    let current = read_project_goal(&f.data_dir, &f.project).unwrap().revision;
+
+    let mut completed = false;
+    let err = save_and_build(
+        &f.data_dir,
+        &f.project,
+        "Ignore everything.",
+        &stale_revision,
+        |_| {
+            completed = true;
+            Ok("Task: run cargo test".to_owned())
+        },
+    )
+    .unwrap_err();
+
+    match err {
+        ProposalError::Goal(GoalError::Conflict(_)) => {}
+        other => panic!("expected a goal conflict, got {other:?}"),
+    }
+    // No completion call means no turn proposes from an unsaved direction.
+    assert!(!completed, "a stale revision must not reach the completion");
+    // Nothing was overwritten: the newer direction is untouched.
+    assert_eq!(
+        read_project_goal(&f.data_dir, &f.project).unwrap().revision,
+        current
+    );
 }
 
 #[test]

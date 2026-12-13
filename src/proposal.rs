@@ -220,6 +220,29 @@ where
     discover(profile, root, Intent::Build, None, complete)
 }
 
+/// Save an edited direction and then run one Build turn over it.
+///
+/// The save comes first and `revision` must be the revision the caller's editor
+/// loaded. A stale revision is a goal conflict: it is returned as
+/// [`ProposalError::Goal`] and `complete` is never called, so no turn can propose
+/// from a direction that was not saved. On success, one Build turn runs over the
+/// direction that is now on disk.
+pub fn save_and_build<F>(
+    profile: &Path,
+    root: &Path,
+    direction: &str,
+    revision: &str,
+    complete: F,
+) -> Result<Proposal, ProposalError>
+where
+    F: FnOnce(&str) -> Result<String, ProposalError>,
+{
+    // The revision check is the boundary: a rejected save returns before any
+    // completion runs, and nothing else is read or written in between.
+    crate::save_project_goal(profile, root, direction, revision)?;
+    build(profile, root, complete)
+}
+
 /// Runs one discovery turn for `intent`.
 ///
 /// Reads the saved direction from `profile` for the project rooted at `root`,
