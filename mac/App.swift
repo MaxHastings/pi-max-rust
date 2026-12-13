@@ -103,6 +103,41 @@ private struct PlanEditor: View {
 
 }
 
+private struct RequestReview: View {
+    let action: String
+    let request: Fields
+    let prompt: String
+    let cancel: () -> Void
+    let send: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Review \(action) request").font(.title2.bold())
+            Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
+            Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
+            Group {
+                switch action {
+                case "Revise": Text("Resends the original instruction, original file, current proposal and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
+                case "Edit": Text("Sends this instruction and one entire file to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
+                case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
+                case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
+                case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
+                default: Text("Starts a new thread with Direction and top-level names only. No saved plan or earlier messages.")
+                }
+            }.font(.callout)
+            ScrollView {
+                Text(verbatim: prompt).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding()
+            }.background(.background)
+            HStack {
+                Spacer()
+                Button(action == "Revise" ? "Back to change" : "Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Send", action: send).buttonStyle(.borderedProminent)
+            }
+        }.padding(24).frame(width: 710, height: 510)
+    }
+}
+
 private struct ChangeReview: Identifiable {
     let id = UUID()
     let fields: Fields
@@ -112,9 +147,24 @@ private struct ChangeReview: Identifiable {
 private struct ReviewEditor: View {
     let fields: Fields
     let decide: (Bool) -> Void
+    let revise: (String, String) -> Void
     @State private var full = false
+    @State private var note = ""
+    @State private var problem = ""
+    @State private var outbound: Fields?
 
     var body: some View {
+        if let outbound, let prompt = outbound["prompt"] {
+            RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: {
+                _ = call(["op": "back"])
+                self.outbound = nil
+            }) { revise(prompt, note) }.interactiveDismissDisabled()
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review file change").font(.title2.bold())
             Text(verbatim: fields["path"] ?? "").textSelection(.enabled)
@@ -128,11 +178,22 @@ private struct ReviewEditor: View {
                     .fixedSize().padding()
             }.defaultScrollAnchor(.topLeading, for: .alignment)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
+            TextField("What should change in this proposal?", text: $note, axis: .vertical)
+                .lineLimit(1...3).accessibilityLabel("Correction")
+                .onChange(of: note) { problem = "" }
+            if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
             Text("Apply replaces this file in your project. No commands or tests will run.")
             HStack {
                 Button("Discard change") { decide(false) }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Apply reviewed change") { decide(true) }.buttonStyle(.borderedProminent)
+                if note.isEmpty {
+                    Button("Apply reviewed change") { decide(true) }.buttonStyle(.borderedProminent)
+                } else {
+                    Button("Review correction") {
+                        let result = call(["op": "revise", "review": fields["review"] ?? "", "note": note])
+                        if let error = result["error"] { problem = error } else { outbound = result }
+                    }.buttonStyle(.borderedProminent)
+                }
             }
         }.padding(22).frame(width: 760, height: 530).interactiveDismissDisabled()
     }
@@ -280,13 +341,13 @@ private struct Workspace: View {
         activeTurn = nil
     }
 
-    private func send(_ prompt: String) {
+    private func send(_ prompt: String, correction: String? = nil) {
         request = nil
         let typed = ["Ask", "Reply", "Edit"].contains(action)
-        let message = typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved
+        let message = correction ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
-        answer = ""
+        if correction == nil { answer = "" }
         let id = turns[index].id
         activeTurn = id
         phase = "Waiting for Qwen"
@@ -333,7 +394,7 @@ private struct Workspace: View {
                             HStack {
                                 Text("You").fontWeight(.semibold)
                                 Text(turn.label).foregroundStyle(.secondary)
-                                if turn.label != "Reply" {
+                                if !["Reply","Revise"].contains(turn.label) {
                                     Text("· New context").foregroundStyle(.secondary)
                                 }
                             }.font(.callout)
@@ -344,7 +405,7 @@ private struct Workspace: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
                                 Text("Qwen").fontWeight(.semibold)
-                                if !active && turn.label != "Edit" && !turn.response.isEmpty && plan["path"] != nil {
+                                if !active && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
                                     Spacer()
                                     Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
                                 }
@@ -483,7 +544,13 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields) { decide(review, apply: $0) }
+            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0) }) { prompt, note in
+                guard change?.id == review.id else { return }
+                change = nil
+                turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
+                action = "Revise"
+                send(prompt, correction: note)
+            }
         }
         .sheet(isPresented: $showingEvidence) { EvidenceEditor(root: root, answer: $answer) }
         .sheet(item: $editingPlan) { draft in
@@ -491,29 +558,7 @@ private struct Workspace: View {
         }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Review \(action) request").font(.title2.bold())
-                    Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
-                    Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
-                    Group {
-                        switch action {
-                        case "Edit": Text("Sends this instruction and one entire file to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
-                        case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
-                        case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
-                        case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
-                        default: Text("Starts a new thread with Direction and top-level names only. No saved plan or earlier messages.")
-                        }
-                    }.font(.callout)
-                    ScrollView {
-                        Text(verbatim: prompt).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding()
-                    }.background(.background)
-                    HStack {
-                        Spacer()
-                        Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                        Button("Send") { send(prompt) }.buttonStyle(.borderedProminent)
-                    }
-                }.padding(24).frame(width: 710, height: 510)
+                RequestReview(action: action, request: request, prompt: prompt, cancel: cancel) { send(prompt) }
             }
         }
     }

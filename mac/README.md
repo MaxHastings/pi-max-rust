@@ -19,7 +19,14 @@ you want. Review edit request shows the full file, relative name and instruction
 to send, without Direction, saved plan or previous messages. A successful edit
 proposal ends the prior reply context. Send does not authorize a write.
 
-Review the diff and Proposed file. Discard change writes nothing. Apply
+Review the diff and Proposed file. For a correction, type what needs changing
+and choose Review correction. Check the original instruction, original file,
+latest proposal and your correction. Back to change keeps your note without
+sending. Send retires the displayed proposal, even if the next request fails.
+Each revision needs a fresh review. Larger files may fit the initial request
+but exceed the limit when the prior proposal is included.
+
+Discard change writes nothing. Apply
 reviewed change authorizes only this replacement at the displayed location.
 Rust checks the file identity and original bytes again, replaces the file
 and checks the saved text. No commands or tests run. The existing replacement

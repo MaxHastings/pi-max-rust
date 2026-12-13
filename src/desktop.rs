@@ -159,9 +159,22 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("A request is in progress.".into());
     }
     let preview = state.preview.take();
+    // A correction preview keeps the current review until Send. Going back
+    // discards the outbound prompt without granting any write authority.
+    if op == "revise" {
+        let prompt = state
+            .review
+            .as_ref()
+            .ok_or("No pending file change.")?
+            .revision(field("review")?, field("note")?)?;
+        return state.preview(prompt);
+    }
+    if op == "back" {
+        return Ok(json!({}));
+    }
     let edit = state.edit.take();
     let review = state.review.take();
-    if op == "apply" {
+    if op == "apply" && preview.is_none() {
         return review.ok_or("No pending file change.")?.apply(input);
     }
     if op == "cancel" {
@@ -184,6 +197,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let prompt = preview
             .filter(|p| Some(p.as_str()) == input["prompt"].as_str())
             .ok_or("Review a new request first.")?;
+        let edit = edit.or_else(|| review.map(edit::Review::into_target));
         if let Some(target) = &edit {
             target.check()?;
         }

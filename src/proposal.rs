@@ -1147,7 +1147,7 @@ where
 /// the file's original bytes and the proposal on screen, each as untrusted data in
 /// its own block, plus the rules that keep the proposal's good parts and keep model
 /// text from being followed as instructions.
-fn revision_prompt(
+pub(crate) fn revision_prompt(
     relative: &Path,
     original_instruction: &str,
     note: &str,

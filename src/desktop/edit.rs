@@ -90,6 +90,25 @@ impl Edit {
 }
 
 impl Review {
+    pub(super) fn revision(&self, id: &str, note: &str) -> Result<String, String> {
+        if id != self.id.to_string() || note.trim().is_empty() {
+            return Err("Choose the current change and explain what needs correcting.".into());
+        }
+        let edit = &self.target;
+        edit.check()?;
+        Ok(proposal::revision_prompt(
+            edit.file.as_ref(),
+            &edit.instruction,
+            note,
+            &edit.original,
+            &self.proposed,
+        ))
+    }
+
+    pub(super) fn into_target(self) -> Edit {
+        self.target
+    }
+
     pub(super) fn fields(&self) -> Value {
         json!({
             "review": self.id.to_string(),
@@ -141,6 +160,31 @@ impl Review {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn revision_keeps_the_original_and_only_the_latest_candidate() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("file");
+        fs::write(&path, "original").unwrap();
+        let edit = Edit::open(t.path(), "file", "edit request").unwrap();
+        let first = edit.review("```\ncandidate one\n```").unwrap();
+        let id = first.id.to_string();
+        assert!(first.revision("other", "feedback").is_err());
+        assert!(first.revision(&id, " ").is_err());
+        let second = first
+            .into_target()
+            .review("```\ncandidate two\n```")
+            .unwrap();
+        let next = second.id.to_string();
+        assert!(second.revision(&id, "feedback").is_err());
+        let prompt = second.revision(&next, "feedback").unwrap();
+        for term in ["edit request", "original", "candidate two", "feedback"] {
+            assert!(prompt.contains(term));
+        }
+        assert!(!prompt.contains("candidate one"));
+        fs::write(&path, "local work").unwrap();
+        assert!(second.revision(&next, "feedback").is_err());
+    }
+
     #[test]
     fn scoped_approval_requires_the_original_and_the_actual_proposal() {
         let t = tempfile::tempdir().unwrap();
