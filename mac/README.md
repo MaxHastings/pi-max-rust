@@ -106,6 +106,14 @@ before choosing Use excerpt. Review the entire request and target before
 sending. Closing without using an excerpt puts only the command and status
 in the session timeline. Run again explicitly to check a correction.
 
+Optionally check **Keep this excerpt** before Use excerpt. The edited
+excerpt stays with this local check in memory until you switch projects
+or quit. Reuse excerpt starts a fresh draft without running tests or
+sending anything. The output may be stale. Forget excerpt removes only
+this copy. Drafts and requests you already made are unchanged. Keeping
+is off by default and closing the sheet without Use excerpt keeps nothing
+from the log.
+
 When you start from an applied change with Test project or Request fix,
 the editable correction includes that change’s original request. Check
 it before sharing, especially if the goal has changed. Previous model

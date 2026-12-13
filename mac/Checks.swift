@@ -10,11 +10,12 @@ struct CheckRequest: Identifiable {
 
 struct CheckSheet: View {
     let request: CheckRequest
-    let finish: (String, String?, String?) -> Void
+    let finish: (String, String?, String?, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var running = false
     @State private var result: Fields = [:]
     @State private var excerpt = ""
+    @State private var keepExcerpt = false
     @State private var stop = false
     @State private var completed: Date?
 
@@ -42,7 +43,7 @@ struct CheckSheet: View {
         } else {
             progress = nil
         }
-        finish((details["command"] ?? "") + "\n" + status, output, progress)
+        finish((details["command"] ?? "") + "\n" + status, output, progress, keepExcerpt && output != nil)
     }
 
     private func start() {
@@ -118,6 +119,7 @@ struct CheckSheet: View {
                 }.defaultScrollAnchor(.bottom).background(.background)
                 if !excerpt.isEmpty {
                     Text("Last 16 lines. Remove private paths and unrelated output. Review the full edit request before sending.")
+                    Toggle("Keep this excerpt for retries until project switch or quit", isOn: $keepExcerpt)
                     TextEditor(text: $excerpt).font(.callout.monospaced()).frame(height: 106).accessibilityLabel("Check excerpt")
                 }
                 HStack {

@@ -555,6 +555,21 @@ private struct Workspace: View {
                                 }
                             }
                             Text(verbatim: turn.message).textSelection(.enabled)
+                            if !turn.taskOutput.isEmpty {
+                                DisclosureGroup("Kept check excerpt · may be stale") {
+                                    Text(verbatim: turn.taskOutput).font(.callout.monospaced()).textSelection(.enabled)
+                                }
+                                HStack {
+                                    Button("Reuse excerpt…") {
+                                        correct(turn.appliedFile ?? "", output: turn.taskOutput, originalRequest: turn.originalRequest)
+                                    }.disabled(busy || editingFile || !answer.isEmpty)
+                                    Button("Forget excerpt") {
+                                        if let index = turns.firstIndex(where: { $0.id == turn.id }) {
+                                            turns[index].taskOutput = ""
+                                        }
+                                    }.help("Remove this copy only. Existing drafts and requests are unchanged.")
+                                }
+                            }
                         } else {
                             VStack(alignment: .leading, spacing: 9) {
                                 HStack {
@@ -839,9 +854,12 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $check) { request in
-            CheckSheet(request: request) { message, output, progress in
+            CheckSheet(request: request) { message, output, progress, keep in
                 check = nil
-                turns.append(Turn(label: "Local check", message: message, progress: progress))
+                turns.append(Turn(label: "Local check", message: message,
+                                  taskOutput: keep ? (output ?? "") : "",
+                                  appliedFile: request.file, progress: progress,
+                                  originalRequest: request.originalRequest))
                 if let output { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
             }
         }
