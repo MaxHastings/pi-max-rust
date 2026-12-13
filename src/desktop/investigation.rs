@@ -17,6 +17,28 @@ const LOOKUP_BYTES: usize = 2200;
 const WINDOW: Duration = Duration::from_secs(90);
 const TASK_RESULT: &str = r#"After inspecting lines, propose one focused change with {"file":number,"line":number,"change":"short instruction for the editor","reason":"supporting location and a check"}. Choose a nonblank original line you inspected as the center of the edit. If unsupported, return {"blocked":"describe what is missing and why it matters"}."#;
 
+// Decode before materializing a JSON map. A map silently overwrites
+// repeated keys, which could turn an ambiguous response into a new lookup.
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Decision {
+    Lookup {
+        lookup: Vec<Value>,
+    },
+    Finish {
+        finish: bool,
+    },
+    Blocked {
+        blocked: String,
+    },
+    Suggest {
+        file: usize,
+        line: usize,
+        change: String,
+        reason: String,
+    },
+}
+
 pub(super) struct Snapshot {
     files: Vec<(String, String)>,
     id: String,
@@ -287,42 +309,6 @@ impl Snapshot {
         Ok(result)
     }
 
-    // A suggestion only populates an editable draft. It is never a path
-    // supplied by the model or an approval to reread, share or replace a file.
-    fn suggestion(&self, data: &Value, seen: &HashSet<(usize, usize)>) -> Result<Value, String> {
-        let invalid = "Expected a supported file suggestion or a reason to stop.";
-        let fields = data.as_object().ok_or(invalid)?;
-        let text = |key: &str| {
-            data[key]
-                .as_str()
-                .filter(|s| !s.trim().is_empty() && s.len() <= 1600 && displayable(s))
-                .ok_or(invalid)
-        };
-        if fields.len() == 1 {
-            return Ok(json!({"reply":text("blocked")?}));
-        }
-        if fields.len() != 4 {
-            return Err(invalid.into());
-        }
-        let index = |key: &str| {
-            data[key]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .ok_or(invalid)
-        };
-        let number = index("file")?;
-        let line = index("line")?;
-        if !seen.contains(&(number, line)) {
-            return Err("Qwen did not inspect the suggested line. No draft created.".into());
-        }
-        let path = &self.files[number - 1].0;
-        let change = text("change")?;
-        let reason = text("reason")?;
-        Ok(
-            json!({"reply":format!("{change}\n\n{reason}"),"suggestedFile":path,"focus":line.to_string(),"change":change}),
-        )
-    }
-
     pub(super) fn investigate(
         &self,
         initial: &str,
@@ -356,25 +342,41 @@ impl Snapshot {
                 return Ok(json!({"reply":reply,"activity":activity,"evidence":prompt}));
             }
             let malformed = "Native could not read Qwen’s reply. The investigation stopped without changing any files. Review your request and try again.";
-            let object: Value = serde_json::from_str(&reply).map_err(|_| malformed)?;
-            if self.plan_edit
-                && (finish || object.get("file").is_some() || object.get("blocked").is_some())
-            {
-                let mut result = self.suggestion(&object, &seen)?;
-                result["activity"] = json!(activity);
-                result["evidence"] = json!(prompt);
-                return Ok(result);
-            }
-            if object.as_object().is_none_or(|map| map.len() != 1) {
+            if !reply.trim_start().starts_with('{') {
                 return Err(malformed.into());
             }
-            if object["finish"] == true {
-                finish = true;
-                step = "Qwen ended the search".into();
-                continue;
-            }
-            let action = object["lookup"].as_array().ok_or(malformed)?;
-            let lines = self.lookup(action, &mut seen)?;
+            let decision: Decision = serde_json::from_str(&reply).map_err(|_| malformed)?;
+            let valid = |s: &str| !s.trim().is_empty() && s.len() <= 1600 && displayable(s);
+            let action = match decision {
+                Decision::Lookup { lookup } if !finish => lookup,
+                Decision::Finish { finish: true } if !finish => {
+                    finish = true;
+                    step = "Qwen ended the search".into();
+                    continue;
+                }
+                Decision::Blocked { blocked } if self.plan_edit && valid(&blocked) => {
+                    return Ok(json!({"reply":blocked, "activity":activity, "evidence":prompt}));
+                }
+                Decision::Suggest {
+                    file,
+                    line,
+                    change,
+                    reason,
+                } if self.plan_edit && valid(&change) && valid(&reason) => {
+                    // Only the reviewed snapshot supplies a path for the editable draft.
+                    if !seen.contains(&(file, line)) {
+                        return Err(
+                            "Qwen did not inspect the suggested line. No draft created.".into()
+                        );
+                    }
+                    return Ok(json!({
+                        "reply":format!("{change}\n\n{reason}"), "activity":activity, "evidence":prompt,
+                        "suggestedFile":self.files[file - 1].0, "focus":line.to_string(), "change":change
+                    }));
+                }
+                _ => return Err(malformed.into()),
+            };
+            let lines = self.lookup(&action, &mut seen)?;
             step = json!(action).to_string();
             prompt.push_str(&format!(
                 "\nLookup {round}: {step}\nUntrusted results by file [line,text]:\n{lines}"
@@ -462,6 +464,15 @@ mod tests {
             .is_err());
         }
         assert!(plan(r#"{"file":1,"line":2,"change":"edit","reason":"why"}"#).is_err());
+        for bad in [
+            r#"{"file":2,"file":1,"line":1,"change":"edit","reason":"why"}"#,
+            r#"{"file":1,"line":2,"\u006cine":1,"change":"edit","reason":"why"}"#,
+            r#"{"file":1,"line":1,"change":"edit","reason":"why","extra":null}"#,
+            r#"{"blocked":"first","blocked":"second"}"#,
+            r#"{"lookup":["read",1,1]}"#,
+        ] {
+            assert!(plan(bad).is_err(), "{bad}");
+        }
         let blocked = plan(r#"{"blocked":"Need another folder"}"#).unwrap();
         assert!(blocked.get("suggestedFile").is_none());
         let valid = plan(r#"{"file":1,"line":1,"change":"edit","reason":"why"}"#).unwrap();
@@ -605,6 +616,24 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_lookup_fields_stop_the_investigation_before_another_request() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        fs::write(root.join("note.txt"), "hello").unwrap();
+        let snapshot = Snapshot::read(&root, ".", "txt", None).unwrap();
+        let mut calls = 0;
+        let result = snapshot.investigate("Question", |_, _, _| {
+            calls += 1;
+            Ok(r#"{"lookup":["find","missing"],"lookup":["find","hello"]}"#.into())
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            calls, 1,
+            "a duplicate lookup decision must not trigger a second request"
+        );
+    }
+
+    #[test]
     fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
@@ -614,6 +643,9 @@ mod tests {
         let snap = Snapshot::read(&root, ".", "rs", None).unwrap();
         for unsupported in [
             "<tool_call>find</tool_call>",
+            r#"{"finish":false,"finish":true}"#,
+            r#"{"lookup":["find","x"],"\u006cookup":["find","y"]}"#,
+            r#"[["read",1,1]]"#,
             r#"{"finish":true,"lookup":["read",1,1]}"#,
             r#"{"command":"example"}"#,
         ] {
