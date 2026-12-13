@@ -26,6 +26,7 @@ struct InvestigationSheet: View {
     @State private var files: [[String]] = []
     @State private var selection = -1
     @State private var reading = false
+    @State private var carry = false
     @State private var priorNames = ""
     @State private var adding = false
     @State private var error = ""
@@ -112,7 +113,7 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        let input = ["op":"snapshot", "refresh": files.isEmpty ? (reuse ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let input = ["op":"snapshot", "carry":carry ? (reuse ?? "") : "", "refresh": files.isEmpty ? (reuse ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
@@ -175,6 +176,7 @@ struct InvestigationSheet: View {
                         Text(verbatim: priorNames).font(.callout.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(height: 100)
+                    Toggle("Include earlier excerpts from unchanged files in the new investigation", isOn: $carry)
                     if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                     HStack {
                         Button("Read same files locally", action: read)
@@ -212,6 +214,9 @@ struct InvestigationSheet: View {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
                 Text("Up to 6 requests of 16,000 bytes each, including earlier results. No new requests after 90 seconds. No commands or changes. Only the task or question and the context reviewed here are included.")
+                if let carried = review["carried"] {
+                    Text(verbatim: carried).font(.callout.bold())
+                }
                 HStack(alignment: .top, spacing: 12) {
                     List(selection: $selection) {
                         Text("First request").tag(-1)

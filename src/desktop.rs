@@ -22,7 +22,7 @@ struct Session {
     check_preview: Option<Value>,
     applied: std::collections::HashMap<String, edit::Applied>,
     preview: Option<String>,
-    investigation: Option<investigation::Snapshot>,
+    investigation: Option<(investigation::Snapshot, investigation::Evidence)>,
     catalog: Option<investigation::catalog::Catalog>,
     last_task: Option<investigation::TaskRecord>,
     reconsider: Option<String>,
@@ -260,7 +260,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .filter(|task| task.id == id)
             .ok_or("Earlier task evidence is unavailable. Start a new task.")?;
         if op == "task_files" {
-            return Ok(json!({"names":task.paths.join("\n")}));
+            return Ok(json!({"names":task.names()}));
         }
         let root = PathBuf::from(field("root")?);
         let context = plan::Plan::selected(&profile, &root, input)?;
@@ -276,7 +276,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if state.review.is_some() || state.edit.is_some() {
             return Err("Finish the file review first.".into());
         }
-        let previous = state.investigation.as_ref();
+        let previous = state.investigation.as_ref().map(|(snapshot, _)| snapshot);
         let scope = field("scope")?;
         if !previous.map_or_else(|| scope.is_empty(), |s| s.matches(scope)) {
             return Err("Review the scope again.".into());
@@ -310,8 +310,18 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)? {
             snapshot.include_plan(&mut details, &plan, revision)?;
         }
+        let rows = if let Some(id) = input["carry"].as_str().filter(|id| !id.is_empty()) {
+            state
+                .last_task
+                .as_ref()
+                .filter(|task| task.id == id)
+                .ok_or("Earlier evidence expired. Review the task again.")?
+                .reuse(&snapshot, &mut details)?
+        } else {
+            investigation::Evidence::default()
+        };
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
-        state.investigation = Some(snapshot);
+        state.investigation = Some((snapshot, rows));
         return Ok(details);
     }
     let snapshot = state.investigation.take();
@@ -380,7 +390,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .unwrap_or_default();
         if !snapshot
             .as_ref()
-            .map_or_else(|| scope == pending_scope, |s| s.matches(scope))
+            .map_or_else(|| scope == pending_scope, |(s, _)| s.matches(scope))
         {
             return Err("Review this snapshot again.".into());
         }
@@ -393,8 +403,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let run = Arc::new(());
         state.running = Some(run.clone());
         drop(state);
-        if let Some(snapshot) = snapshot {
-            let mut rows = investigation::Evidence::default();
+        if let Some((snapshot, mut rows)) = snapshot {
             let result = snapshot.investigate(&prompt, &mut rows, |next, update, deciding| {
                 {
                     let mut current = session()?;

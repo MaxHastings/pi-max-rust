@@ -110,12 +110,21 @@ Direction unchanged and grants no permission to edit.
 
 If the earlier lookups missed the relevant code, edit the goal in the same
 sheet and choose **Read same files locally**. The last task with reusable
-evidence keeps its relative file names in memory. Native rereads those
+evidence keeps relative names and local SHA-256 digests in memory. Native rereads those
 paths in the same project, including any replacements. A missing or linked
 file blocks the refresh. New neighboring files stay out. Inspect the current
 contents and first request before **Allow and propose**. This starts a new
-bounded investigation without the earlier rows or proposal. Cancel sends
-nothing. Back to task returns to your draft.
+bounded investigation. Cancel sends nothing. Back to task returns to your draft.
+
+By default the fresh investigation starts without earlier excerpts. To
+continue from earlier findings, select **Include earlier excerpts from
+unchanged files** before reading locally. Native compares entire file
+contents with the earlier snapshot using those digests. Only completed
+lookups from matching files are eligible. It favors recent excerpts,
+skips duplicates and reserves room for new searches. Review the count and
+the exact excerpts in First request. Each lookup may resend them. The old
+proposal, recommendations and digests stay out of the request. Qwen may
+still request current lines from any file in the new scope.
 
 Draft edit fills in the file and your original task without investigation
 excerpts. When the task used a saved plan, its revision is selected for

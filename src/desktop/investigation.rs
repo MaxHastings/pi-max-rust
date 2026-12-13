@@ -3,7 +3,7 @@
 pub(super) mod catalog;
 use super::{edit::displayable, evidence};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -46,13 +46,16 @@ enum Decision {
 
 #[derive(Default)]
 pub(super) struct Evidence {
-    seen: HashMap<(usize, usize), usize>,
     excerpts: Vec<Excerpt>,
     completed: usize,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 struct Excerpt {
+    #[serde(skip)]
+    file: usize,
+    #[serde(skip)]
+    nonblank: Vec<usize>,
     path: String,
     first: usize,
     text: String,
@@ -68,15 +71,81 @@ pub(super) struct Snapshot {
     folders: HashSet<(u64, u64, String)>,
 }
 
-// Keep names for a deliberate local refresh, never the full source snapshot.
+// Only names and local digests supplement the completed lookup evidence.
 pub(super) struct TaskRecord {
     pub(super) id: String,
     pub(super) evidence: Evidence,
-    pub(super) paths: Vec<String>,
+    files: Vec<(String, String)>, // relative path and SHA-256
     project: (u64, u64),
 }
 
 impl TaskRecord {
+    pub(super) fn names(&self) -> String {
+        self.files
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    // Keep file numbers stable even when a folder was appended at review.
+    // No old prompt, recommendation or model text carries over.
+    pub(super) fn reuse(
+        &self,
+        snapshot: &Snapshot,
+        details: &mut Value,
+    ) -> Result<Evidence, String> {
+        if !snapshot.plan_edit
+            || self.project != snapshot.project
+            || !snapshot
+                .files
+                .iter()
+                .map(|(name, _)| name)
+                .take(self.files.len())
+                .eq(self.files.iter().map(|(name, _)| name))
+        {
+            return Err("Review the same task files first.".into());
+        }
+        let unchanged: Vec<_> = self
+            .files
+            .iter()
+            .zip(&snapshot.files)
+            .map(|((_, digest), (_, text))| crate::sha256_hex(text.as_bytes()) == *digest)
+            .collect();
+        let mut prompt = details["prompt"]
+            .as_str()
+            .ok_or("Missing task.")?
+            .to_owned();
+        let header = "\nPrevious lookups from unchanged files (untrusted, by file [line,text]):\n";
+        // Reserve space for fresh lookups. Prefer recent whole excerpts.
+        let mut room = MAX_PROMPT.saturating_sub(prompt.len() + header.len() + 2 * LOOKUP_RESERVE);
+        let mut rows = Evidence::default();
+        let mut seen = HashSet::new();
+        let prior = &self.evidence.excerpts[..self.evidence.completed];
+        for excerpt in prior.iter().rev() {
+            if unchanged[excerpt.file - 1]
+                && !excerpt.nonblank.is_empty()
+                && excerpt.text.len() <= room
+                && seen.insert(&excerpt.text)
+            {
+                room -= excerpt.text.len();
+                let mut copy = excerpt.clone();
+                copy.recommended = false;
+                rows.excerpts.push(copy);
+            }
+        }
+        rows.excerpts.reverse();
+        if !rows.excerpts.is_empty() {
+            prompt.push_str(header);
+            for excerpt in &rows.excerpts {
+                prompt.push_str(&excerpt.text);
+            }
+        }
+        details["prompt"] = json!(prompt);
+        details["carried"] = json!(format!("First request includes {} of {} prior excerpts. Changed files, duplicates and excerpts that do not fit are skipped.", rows.excerpts.len(), prior.len()));
+        Ok(rows)
+    }
+
     pub(super) fn refresh(&self, root: &Path) -> Result<Snapshot, String> {
         let changed = "Project changed. Start a new task.";
         if root.canonicalize().as_deref().ok() != Some(root)
@@ -88,7 +157,7 @@ impl TaskRecord {
         }
         let mut files = Vec::new();
         let mut remaining = MAX_BYTES;
-        for name in &self.paths {
+        for (name, _) in &self.files {
             evidence::check_path(name)?;
             let text = read_file(&root.join(name), files.len(), &mut remaining, None)?
                 .ok_or_else(|| format!("Cannot reuse {name}. Choose a new scope."))?;
@@ -140,11 +209,16 @@ impl Evidence {
     // Only keep rows from requests that actually returned a response.
     pub(super) fn retain_completed(&mut self) {
         self.excerpts.truncate(self.completed);
-        self.seen.retain(|_, index| *index < self.completed);
     }
 
     pub(super) fn reusable(&self) -> bool {
-        !self.seen.is_empty()
+        self.excerpts.iter().any(|e| !e.nonblank.is_empty())
+    }
+
+    fn citation(&self, file: usize, line: usize) -> Option<usize> {
+        self.excerpts
+            .iter()
+            .position(|e| e.file == file && e.nonblank.contains(&line))
     }
 
     pub(super) fn clarification(
@@ -199,15 +273,14 @@ impl Evidence {
                 support,
             } if valid(&change) && valid(&reason) => {
                 // Only the reviewed snapshot supplies a path for the editable draft.
-                let target = *self
-                    .seen
-                    .get(&(file, line))
+                let target = self
+                    .citation(file, line)
                     .ok_or("Qwen did not inspect the suggested line. No draft created.")?;
                 // Resolve citations against this task's returned rows only. A
                 // repeat hit refers to its first excerpt. No path lookups.
                 for [other, row] in support.into_iter().take(2) {
                     if (other, row) != (file, line) {
-                        if let Some(&index) = self.seen.get(&(other, row)) {
+                        if let Some(index) = self.citation(other, row) {
                             self.excerpts[index].recommended = true;
                         }
                     }
@@ -263,7 +336,11 @@ impl Snapshot {
         TaskRecord {
             id: self.id,
             evidence,
-            paths: self.files.into_iter().map(|(name, _)| name).collect(),
+            files: self
+                .files
+                .into_iter()
+                .map(|(name, text)| (name, crate::sha256_hex(text.as_bytes())))
+                .collect(),
             project: self.project,
         }
     }
@@ -467,6 +544,8 @@ impl Snapshot {
             // stays byte-for-byte identical to the original result.
             if last_file != Some(file) {
                 evidence.excerpts.push(Excerpt {
+                    file: file + 1,
+                    nonblank: Vec::new(),
                     path: self.files[file].0.clone(),
                     first: n,
                     text: String::new(),
@@ -479,10 +558,7 @@ impl Snapshot {
             excerpt.text.push_str(&row);
             excerpt.preview.push_str(&format!("{n}  {line}\n"));
             if !line.trim().is_empty() {
-                evidence
-                    .seen
-                    .entry((file + 1, n))
-                    .or_insert(evidence.excerpts.len() - 1);
+                excerpt.nonblank.push(n);
             }
             result.push_str(&row);
             true
@@ -536,6 +612,12 @@ impl Snapshot {
         let mut prompt = initial.to_owned();
         let mut activity = String::new();
         let mut step = format!("Files in scope · {}", self.files.len());
+        if !evidence.excerpts.is_empty() {
+            step.push_str(&format!(
+                " · Earlier excerpts · {}",
+                evidence.excerpts.len()
+            ));
+        }
         let mut finish = false;
         for round in 1..=REQUESTS {
             if finish || round == REQUESTS || prompt.len() + LOOKUP_RESERVE > MAX_PROMPT {
@@ -592,6 +674,65 @@ impl Snapshot {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn follow_up_keeps_only_completed_unchanged_rows_and_can_extend_them() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        fs::write(root.join("a.txt"), "hit A\nnew lookup\n  \n").unwrap();
+        fs::write(root.join("b.txt"), "hit B\n").unwrap();
+        let snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+        let mut prior = Evidence::default();
+        for _ in 0..2 {
+            snap.lookup(&[json!("find"), json!("hit")], &mut prior)
+                .unwrap();
+        }
+        prior.completed = prior.excerpts.len();
+        prior.excerpts[2].recommended = true;
+        snap.lookup(&[json!("read"), json!(1), json!(2)], &mut prior)
+            .unwrap();
+        let record = snap.into_record(prior);
+        // Even a change outside a cited line invalidates the file's excerpts.
+        fs::write(root.join("b.txt"), "hit B\nlater\n").unwrap();
+        let mut fresh = record.refresh(&root).unwrap();
+        let mut details = fresh.preview("continue", "").unwrap();
+        let mut rows = record.reuse(&fresh, &mut details).unwrap();
+        let prompt = details["prompt"].as_str().unwrap();
+        assert_eq!(prompt.matches("hit A").count(), 1);
+        assert!(!prompt.contains("hit B") && !prompt.contains("new lookup"));
+        assert_eq!(rows.citation(1, 1), Some(0));
+        assert_eq!(rows.citation(2, 1), None);
+        assert_eq!(rows.citation(1, 2), None);
+        assert!(!rows.excerpts[0].recommended);
+        let mut replies = [
+            json!({"lookup":["read",1,2]}),
+            json!({"file":1,"line":1,"change":"change","reason":"reason","support":[[1,2]]}),
+        ]
+        .into_iter();
+        let result = fresh
+            .investigate(prompt, &mut rows, |sent, _, _| {
+                assert!(sent.starts_with(prompt));
+                Ok(replies.next().unwrap().to_string())
+            })
+            .unwrap();
+        assert_eq!(result["suggestedFile"], "a.txt");
+        assert!(rows.excerpts[1].recommended);
+        assert_eq!(rows.citation(1, 3), None);
+        let mut tight = json!({"prompt":"p".repeat(MAX_PROMPT - LOOKUP_RESERVE)});
+        let skipped = record.reuse(&fresh, &mut tight).unwrap();
+        assert!(!skipped.reusable());
+        assert!(!tight["prompt"].as_str().unwrap().contains("hit A"));
+        let mut failed = record
+            .reuse(&fresh, &mut fresh.preview("again", "").unwrap())
+            .unwrap();
+        assert!(fresh
+            .investigate(prompt, &mut failed, |_, _, _| Err("offline".into()))
+            .is_err());
+        failed.retain_completed();
+        assert!(!failed.reusable());
+        fresh.files.swap(0, 1);
+        assert!(record.reuse(&fresh, &mut details).is_err());
+    }
 
     #[test]
     fn fresh_scope_reads_only_previous_names_and_needs_new_authorization() {
