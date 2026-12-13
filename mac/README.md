@@ -334,7 +334,11 @@ shows a short preview with the same actions.
 
 After a successful write, Add to plan opens a draft with the relative file
 name, line counts and locations from the reviewed diff, the readback result
-and the previous plan. Removed lines refer to the original file and added
+and the previous plan. **Write verified** shows the Mac’s local time when
+Rust checked the written file against the approved proposal. It stays
+with that edit even when saving the note or running tests later. It uses
+the system clock and does not establish ordering across machines.
+Removed lines refer to the original file and added
 lines to the saved version. A span runs from the first to last affected line
 and may include unchanged lines. Counts exclude context. No source lines or
 fingerprint are needed for this summary. This records what happened

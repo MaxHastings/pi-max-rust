@@ -345,10 +345,14 @@ private struct Workspace: View {
             if let failure = result["error"] {
                 turns[review.index].failure = failure
             } else {
-                turns[review.index].response += "\n" + (result["status"] ?? "")
+                let moment = result["verifiedAt"].flatMap { TimeInterval($0) }.map {
+                    Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .standard)
+                } ?? "Time unavailable"
+                let receipt = "Write verified · " + moment + "\n"
+                turns[review.index].response += "\n" + receipt + (result["status"] ?? "")
                 turns[review.index].appliedFile = result["file"]
                 turns[review.index].changeId = result["changeId"]
-                turns[review.index].progress = result["progress"]
+                turns[review.index].progress = result["progress"].map { receipt + $0 }
                 turns[review.index].originalRequest = result["instruction"]
             }
         } else {

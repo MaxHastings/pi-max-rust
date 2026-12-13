@@ -415,6 +415,11 @@ impl Review {
         if super::evidence::source_text(&edit.root, &edit.file).as_ref() != Ok(&self.proposed) {
             return Err("The write completed but the file could not be verified. Inspect it before continuing.".into());
         }
+        // A clock anomaly must not turn a successful, verified write into an error.
+        let verified_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs().to_string())
+            .unwrap_or_default();
         let applied = Applied {
             id: self.id.to_string(),
             root,
@@ -425,6 +430,7 @@ impl Review {
         Ok((
             json!({
                 "changeId": applied.id,
+                "verifiedAt": verified_at,
                 "status": "Applied. File contents match the reviewed change. No tests were run.",
                 "progress": format!("Applied a change to {}.\nReviewed diff · {}\nThe saved file matched the reviewed proposal at the time. Applying the edit did not run tests.", applied.file, self.stats),
                 "instruction": edit.instruction,
@@ -792,7 +798,20 @@ mod tests {
         assert!(swapped.apply(&fields).is_err());
         let r = review();
         let approval = r.fields();
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let before = now();
         let (result, applied) = r.apply(&approval).unwrap();
+        let verified_at = result["verifiedAt"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!((before..=now()).contains(&verified_at));
         assert_eq!(result["changeId"], approval["review"]);
         assert!(!result.to_string().contains(&applied.digest));
         assert!(applied.verify(&applied.root).is_ok());
