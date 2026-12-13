@@ -1,6 +1,8 @@
 //! Name-only discovery. A model reply selects numbers for display, never
 //! paths to open. A separate local choice precedes snapshot disclosure.
-use super::{check_output, displayable, evidence, read_file, Snapshot, ID, MAX_BYTES, MAX_PROMPT};
+use super::{
+    check_output, displayable, evidence, read_file, Scope, Snapshot, ID, MAX_BYTES, MAX_PROMPT,
+};
 use crate::desktop::plan::Plan;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -32,6 +34,7 @@ pub(in crate::desktop) struct Catalog {
     project: (u64, u64),
     names: Vec<(String, Identity)>,
     offered: Vec<usize>,
+    scope: Scope,
 }
 
 fn source(ext: &str) -> bool {
@@ -121,11 +124,27 @@ impl Catalog {
             project: (meta.dev(), meta.ino()),
             names,
             offered: vec![],
+            scope: Scope::Narrow,
         })
     }
 
     pub(in crate::desktop) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(in crate::desktop) fn local_choices(&mut self) -> Value {
+        self.scope = Scope::Selected;
+        self.offered = (1..=self.names.len()).collect();
+        let rows: Vec<_> = self
+            .names
+            .iter()
+            .enumerate()
+            .map(|(i, (name, identity))| {
+                json!([(i + 1).to_string(), name, identity.bytes.to_string()])
+            })
+            .collect();
+        let (files, bytes) = self.scope.limits();
+        json!({"choices":json!(rows).to_string(), "maxFiles":files.to_string(), "maxBytes":bytes.to_string()})
     }
 
     pub(in crate::desktop) fn prompt(
@@ -161,6 +180,9 @@ impl Catalog {
     }
 
     pub(in crate::desktop) fn suggest(&mut self, reply: &str) -> Result<Value, String> {
+        if matches!(self.scope, Scope::Selected) {
+            return Err("Review the local selection.".into());
+        }
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Selection {
@@ -198,7 +220,7 @@ impl Catalog {
         id: &str,
         approved: &str,
     ) -> Result<Snapshot, String> {
-        let invalid = "Review the suggested files again.";
+        let invalid = "Review the selected files again.";
         let ids: Vec<usize> = serde_json::from_str(approved).map_err(|_| invalid)?;
         let selected: HashSet<_> = ids.iter().copied().collect();
         if root != self.root
@@ -213,18 +235,23 @@ impl Catalog {
         {
             return Err(invalid.into());
         }
-        let mut remaining = MAX_BYTES;
+        let (max_files, mut remaining) = self.scope.limits();
+        if ids.len() > max_files
+            || ids.iter().map(|n| self.names[n - 1].1.bytes).sum::<u64>() > remaining as u64
+        {
+            return Err("Too many files or bytes. Choose a smaller selection.".into());
+        }
         let mut files = Vec::new();
         for n in &self.offered {
             if !selected.contains(n) {
                 continue;
             }
             let (name, meta) = &self.names[n - 1];
-            let text = read_file(&root.join(name), files.len(), &mut remaining, Some(meta))?
-                .ok_or(invalid)?;
+            let text = read_file(&root.join(name), &mut remaining, Some(meta))?.ok_or(invalid)?;
             files.push((name.clone(), text));
         }
         Ok(Snapshot {
+            scope: self.scope,
             files,
             project: self.project,
             folders: HashSet::new(),
@@ -297,6 +324,87 @@ mod tests {
         assert!(names.read(&root, names.id(), "[1]").is_err());
         assert!(Catalog::list(&root, "../", "").is_err());
         assert!(Catalog::list(&root, "alias", "").is_err());
+    }
+
+    #[test]
+    fn reviewed_catalog_keeps_explicit_files_across_lookups_and_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for i in 1..=97 {
+            fs::write(
+                root.join(format!("project_module_{i:03}.md")),
+                format!("needle {i}"),
+            )
+            .unwrap();
+        }
+        let mut list = Catalog::list(&root, ".", "").unwrap();
+        let choices = list.local_choices();
+        assert!(!choices.to_string().contains("needle"));
+        assert!(list.suggest(r#"{"files":[1],"reason":"other"}"#).is_err());
+        let range = |n| json!((2..=n).collect::<Vec<_>>()).to_string();
+        for invalid in [
+            "[0]",
+            "[1,1]",
+            "[98]",
+            "[]",
+            &json!((1..=97).collect::<Vec<_>>()).to_string(),
+        ] {
+            assert!(list.read(&root, list.id(), invalid).is_err());
+        }
+        let snap = list.read(&root, list.id(), &range(97)).unwrap();
+        let preview = snap.preview("Find a needle", "").unwrap();
+        assert!(!preview["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("project_module_001"));
+        let mut evidence = super::super::Evidence::default();
+        let (found, _) = Snapshot::lookup(
+            &snap.files,
+            &[json!("find"), json!("needle 97")],
+            &mut evidence,
+        )
+        .unwrap();
+        assert!(found.contains("project_module_097"));
+        assert!(Snapshot::lookup(
+            &snap.files,
+            &[json!("read"), json!(97), json!(1)],
+            &mut evidence
+        )
+        .is_err());
+        let record = snap.into_record(evidence);
+        fs::write(root.join("new.md"), "new body").unwrap();
+        let fresh = record.refresh(&root).unwrap();
+        assert_eq!(fresh.files.len(), 96);
+        assert!(!fresh.files.iter().any(|(n, _)| n == "new.md"));
+        fs::write(root.join("project_module_097.md"), "changed").unwrap();
+        assert!(list.read(&root, list.id(), "[97]").is_err());
+        fs::write(
+            root.join("project_module_097.md"),
+            "x".repeat(MAX_BYTES + 1),
+        )
+        .unwrap();
+        assert!(record.refresh(&root).is_err());
+    }
+
+    #[test]
+    fn selection_size_is_enforced_before_reading_and_again_on_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for i in 1..=5 {
+            fs::write(root.join(format!("{i}.md")), "a".repeat(MAX_BYTES)).unwrap();
+        }
+        let mut list = Catalog::list(&root, ".", "").unwrap();
+        list.local_choices();
+        assert!(list.read(&root, list.id(), "[1,2,3,4,5]").is_err());
+        let snap = list.read(&root, list.id(), "[1,2,3,4]").unwrap();
+        assert!(Snapshot::read(&root, ".", "md", Some(&snap)).is_err());
+        fs::write(root.join("5.md"), "x").unwrap();
+        fs::write(root.join("1.md"), "x").unwrap();
+        let mut list = Catalog::list(&root, ".", "").unwrap();
+        list.local_choices();
+        let snap = list.read(&root, list.id(), "[1,2,3,4,5]").unwrap();
+        fs::write(root.join("1.md"), "z".repeat(MAX_BYTES)).unwrap();
+        assert!(snap.into_record(Default::default()).refresh(&root).is_err());
     }
 
     #[test]

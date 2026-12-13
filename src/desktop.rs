@@ -283,11 +283,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Err("Finish the current review first.".into());
         }
         let root = PathBuf::from(field("root")?);
-        let names =
+        let mut names =
             investigation::catalog::Catalog::list(&root, field("folder")?, field("suffix")?)?;
-        let context = plan::Plan::selected(&profile, &root, input)?;
-        let prompt = names.prompt(field("answer")?, context)?;
-        let mut result = state.preview(prompt)?;
+        let mut result = if input["local"] == "yes" {
+            names.local_choices()
+        } else {
+            let context = plan::Plan::selected(&profile, &root, input)?;
+            let prompt = names.prompt(field("answer")?, context)?;
+            state.preview(prompt)?
+        };
         result["scope"] = json!(names.id());
         state.catalog = Some(names);
         return Ok(result);
@@ -944,6 +948,38 @@ mod tests {
         SESSION.lock().unwrap().preview = Some("old".into());
         dispatch(&json!({"op":"cancel"})).unwrap();
         assert!(dispatch(&json!({"op":"send","prompt":"old"})).is_err());
+    }
+
+    #[test]
+    fn local_catalog_never_previews_a_send_and_cancel_retires_the_selection() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        *SESSION.lock().unwrap() = Session::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("a.md"), "selected body").unwrap();
+        fs::write(root.join("b.md"), "private body").unwrap();
+        let list = json!({"op":"list_sources","root":root,"folder":"","suffix":"","local":"yes"});
+        let names = dispatch(&list).unwrap();
+        assert!(names["prompt"].is_null() && !names.to_string().contains("body"));
+        assert!(SESSION.lock().unwrap().preview.is_none());
+        let mut read = json!({"op":"snapshot","root":root,"catalog":names["scope"],"approved":"[1]","scope":"","answer":"What does it say?"});
+        dispatch(&json!({"op":"cancel"})).unwrap();
+        assert!(dispatch(&read).is_err());
+        read["catalog"] = dispatch(&list).unwrap()["scope"].clone();
+        let preview = dispatch(&read).unwrap();
+        assert!(preview["files"].as_str().unwrap().contains("selected body"));
+        assert!(
+            !preview.to_string().contains("b.md") && !preview.to_string().contains("private body")
+        );
+        assert!(!preview["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("selected body"));
+        dispatch(&json!({"op":"cancel"})).unwrap();
+        assert!(dispatch(
+            &json!({"op":"send","scope":preview["scope"],"prompt":preview["prompt"]})
+        )
+        .is_err());
     }
 
     #[test]

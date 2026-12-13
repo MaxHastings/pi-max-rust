@@ -420,6 +420,7 @@ fn task_suggestions_require_returned_lines_and_cannot_supply_paths() {
 #[test]
 fn names_can_guide_the_first_lookup_without_sharing_bodies() {
     let snap = Snapshot {
+        scope: Scope::Narrow,
         files: vec![(
             "index.rs".into(),
             "fn cache_entry() { hidden_body(); }\nfn unrelated() {}".into(),

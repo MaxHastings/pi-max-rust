@@ -14,6 +14,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
+// Folder reads happen before the engineer sees the matching file list.
+// A larger snapshot requires an explicit selection from a local catalog.
+#[derive(Clone, Copy, Default)]
+enum Scope {
+    #[default]
+    Narrow,
+    Selected,
+}
+
+impl Scope {
+    fn limits(self) -> (usize, usize) {
+        match self {
+            Self::Narrow => (12, MAX_BYTES),
+            Self::Selected => (96, 2 * 1024 * 1024),
+        }
+    }
+}
+
 const REQUESTS: usize = 6;
 const MAX_PROMPT: usize = 16_000;
 const LOOKUP_BYTES: usize = 2200;
@@ -68,6 +86,7 @@ struct Excerpt {
 }
 
 pub(super) struct Snapshot {
+    scope: Scope,
     files: Vec<(String, String)>,
     id: String,
     pub(super) plan_edit: bool,
@@ -77,6 +96,7 @@ pub(super) struct Snapshot {
 
 // Only names and local digests supplement the completed lookup evidence.
 pub(super) struct TaskRecord {
+    scope: Scope,
     pub(super) id: String,
     pub(super) evidence: Evidence,
     files: Vec<(String, String)>, // relative path and SHA-256
@@ -160,14 +180,15 @@ impl TaskRecord {
             return Err(changed.into());
         }
         let mut files = Vec::new();
-        let mut remaining = MAX_BYTES;
+        let mut remaining = self.scope.limits().1;
         for (name, _) in &self.files {
             evidence::check_path(name)?;
-            let text = read_file(&root.join(name), files.len(), &mut remaining, None)?
+            let text = read_file(&root.join(name), &mut remaining, None)?
                 .ok_or_else(|| format!("Cannot reuse {name}. Choose a new scope."))?;
             files.push((name.clone(), text));
         }
         Ok(Snapshot {
+            scope: self.scope,
             files,
             project: self.project,
             folders: HashSet::new(),
@@ -304,7 +325,6 @@ static ID: AtomicU64 = AtomicU64::new(1);
 
 fn read_file(
     path: &Path,
-    count: usize,
     remaining: &mut usize,
     expected: Option<&catalog::Identity>,
 ) -> Result<Option<String>, String> {
@@ -318,17 +338,20 @@ fn read_file(
         return Ok(None);
     }
     if expected.is_some_and(|old| old != &catalog::Identity::of(&meta)) {
-        return Err("Suggested file changed. Review the names again.".into());
+        return Err("Selected file changed. Review the names again.".into());
     }
-    if count >= 12 || meta.len() > *remaining as u64 {
-        return Err("Narrow the scope to 12 files and 512 KiB combined.".into());
+    let room = MAX_BYTES.min(*remaining);
+    if meta.len() > room as u64 {
+        return Err(
+            "File exceeds 512 KiB or the remaining snapshot limit. Choose a smaller scope.".into(),
+        );
     }
     let mut text = String::new();
     input
-        .take(*remaining as u64 + 1)
+        .take(room as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
-    if text.len() > *remaining || !displayable(&text) {
+    if text.len() > room || !displayable(&text) {
         return Err("Choose smaller LF text files without unsupported control characters.".into());
     }
     *remaining -= text.len();
@@ -338,6 +361,7 @@ fn read_file(
 impl Snapshot {
     pub(super) fn into_record(self, evidence: Evidence) -> TaskRecord {
         TaskRecord {
+            scope: self.scope,
             id: self.id,
             evidence,
             files: self
@@ -385,7 +409,9 @@ impl Snapshot {
             .map(|prior| prior.files.clone())
             .unwrap_or_default();
         let kept = files.len();
-        let mut remaining = MAX_BYTES - files.iter().map(|(_, text)| text.len()).sum::<usize>();
+        let mut remaining = MAX_BYTES
+            .checked_sub(files.iter().map(|(_, text)| text.len()).sum::<usize>())
+            .ok_or("Start over to change a large selection.")?;
         // Different spellings can point at the same folder on macOS.
         let meta = dir.metadata().map_err(fail)?;
         let mut folders = previous.map(|s| s.folders.clone()).unwrap_or_default();
@@ -414,7 +440,10 @@ impl Snapshot {
             if files[..kept].iter().any(|(prior, _)| prior == name) {
                 continue;
             }
-            let Some(text) = read_file(&path, files.len(), &mut remaining, None)? else {
+            if files.len() >= Scope::Narrow.limits().0 {
+                return Err("Use the local file picker to review more than 12 files.".into());
+            }
+            let Some(text) = read_file(&path, &mut remaining, None)? else {
                 continue;
             };
             files.push((name.to_owned(), text));
@@ -425,6 +454,7 @@ impl Snapshot {
         files[kept..].sort_unstable();
 
         Ok(Self {
+            scope: Scope::Narrow,
             files,
             project,
             folders,
@@ -499,12 +529,13 @@ impl Snapshot {
              You have up to five lookups. Choose terms from the question or the evidence. {conclusion}\n\
              Question: {}{evidence}\nFiles [number,path,line_count]: {}\nSelected Rust declaration names matching question or check output words [file number, line and name only]: {}",
             json!(question),json!(self.catalog()),json!(anchors));
-        if prompt.len() > 3500 + output.len() {
+        if prompt.len() + 2 * LOOKUP_RESERVE > MAX_PROMPT {
             return Err("Shorten the question or choose a narrower scope.".into());
         }
         Ok(
             json!({"scope":self.id,"prompt":prompt,"url":super::URL,"model":super::MODEL,
-                   "files":json!(self.files).to_string()}),
+                   "files":json!(self.files).to_string(),
+                   "canAdd": if self.files.len() < Scope::Narrow.limits().0 && self.files.iter().map(|(_, text)| text.len()).sum::<usize>() < MAX_BYTES {"yes"} else {"no"}}),
         )
     }
 

@@ -28,17 +28,28 @@ evidence. Build and Maintain omit it. A retry or clarification starts with
 the plan revision used for that task.
 You can switch it off before previewing.
 
-## Getting file suggestions
+## Choosing what Qwen can investigate
 
-In an investigation or task, **List source names** scans locally from the
-project root or the folder you enter, including three levels of subfolders.
-It looks for common source types and Markdown and TOML unless you specify an
-extension. It skips hidden entries, target, node_modules, vendor, build and
+In an investigation or task, **Review source files** and **List source names**
+scan locally from the project root or the folder you enter, including
+three levels of subfolders.
+Both look for common source types and Markdown and TOML unless you specify an
+extension. Both skip hidden entries, target, node_modules, vendor, build and
 dist during traversal. Narrow the folder if the scan exceeds 500 entries,
 or filter by extension if the request exceeds 16,000 bytes.
 
-Review the exact request before **Send names and goal**. This optional
-request shares the task or question, relative names and sizes, which can
+Use **Review source files** to search across folders without a preliminary
+model request. Nothing is selected by default. Review the list, exclude
+sensitive files and choose **Read selected locally** for up to 96 files
+and 2 MiB in total. Files over 512 KiB and empty files are omitted from
+both lists. Narrow the selection if its names leave too little room for
+lookups. Inspect the snapshot before allowing any disclosure. Qwen can
+then search across all selected files, including ones whose names give
+little indication of what they do. Choose Start over to change the set.
+
+To have Qwen choose a smaller set (up to 12 files and 512 KiB), use
+**List source names**. Review the exact request before **Send names and goal**.
+This optional request shares the task or question, relative names and sizes, which can
 themselves be sensitive. From Build from plan, **List names with plan**
 also shows your saved plan. **Send names, goal and plan** includes it so
 the model can choose files relevant to the next step. Choose ordinary
