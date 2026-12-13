@@ -254,6 +254,7 @@ private struct Workspace: View {
     private var planText: String { plan["text"] ?? "" }
     @State private var editingFile = false
     @State private var target = ""
+    @State private var recentFiles: [String] = []
     @State private var change: ChangeReview?
     @State private var request: Fields?
     @State private var activeTurn: UUID?
@@ -284,6 +285,7 @@ private struct Workspace: View {
         editingFile = false
         includePlan = false
         target = ""
+        recentFiles = []
         turns = []
         answer = ""
         canReply = false
@@ -521,7 +523,20 @@ private struct Workspace: View {
                     Button("Choose…", action: chooseTarget)
                     Button("Back to chat") { editingFile = false }
                 }
-                Text("One small text file. Review the complete request before sending and check the diff for unintended removals.")
+                if !recentFiles.isEmpty {
+                    HStack {
+                        Text("From excerpts").font(.caption).foregroundStyle(.secondary)
+                        ScrollView(.horizontal) {
+                            HStack {
+                                ForEach(recentFiles, id: \.self) { file in
+                                    Button { target = file } label: { Text(verbatim: file) }
+                                        .buttonStyle(.link)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("Review reads the current file. Send shares the entire file and your instruction, even if you previously shared only an excerpt.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if canReply && !busy {
                 Picker("Message", selection: $newQuestion) {
@@ -545,7 +560,7 @@ private struct Workspace: View {
                     Text("File and instruction only").font(.caption).foregroundStyle(.secondary)
                 } else {
                     Button("Project files…") { evidence = EvidenceSelection() }
-                    Button("Edit file…") { includePlan = false; editingFile = true }
+                    Button("Edit file…") { includePlan = false; target = ""; editingFile = true }
                 }
                 Spacer()
                 if !answer.isEmpty { Button("Clear") { answer = "" } }
@@ -624,7 +639,14 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $evidence) { selection in
-            EvidenceEditor(root: root, answer: $answer, selection: selection)
+            EvidenceEditor(root: root, selection: selection) { text, files in
+                answer += (answer.isEmpty ? "" : "\n\n") + text
+                for file in files {
+                    recentFiles.removeAll { $0 == file }
+                    recentFiles.insert(file, at: 0)
+                }
+                recentFiles = Array(recentFiles.prefix(5))
+            }
         }
         .sheet(item: $editingPlan) { draft in
             PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest)

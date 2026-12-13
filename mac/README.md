@@ -14,7 +14,10 @@ text. Chat, Build and Maintain have no write or command tools.
 
 ## Reviewing a single file edit
 
-Choose Edit file and select an existing small project file. Enter the change
+Choose Edit file and select an existing small project file. From excerpts
+offers the last five files whose previews you added to drafts in the current
+project session. Picking one fills the path only. Review reads the current
+file, including lines outside any previous excerpt. Enter the change
 you want. Review edit request shows the full file, relative name and instruction
 to send, without Direction, saved plan or previous messages. A successful edit
 proposal ends the prior reply context. Send does not authorize a write.

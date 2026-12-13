@@ -30,9 +30,14 @@ struct EvidenceSelection: Identifiable {
     var query = ""
 }
 
+private struct Excerpt: Hashable {
+    let text: String
+    let file: String?
+}
+
 struct EvidenceEditor: View {
     let root: String
-    @Binding var answer: String
+    let add: (String, [String]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var source = Source.folder
     @State private var file = ""
@@ -43,15 +48,15 @@ struct EvidenceEditor: View {
     @State private var searching = false
     @State private var locations: [String] = []
     @State private var selected = ""
-    @State private var excerpts: [String] = []
+    @State private var excerpts: [Excerpt] = []
     @State private var showingExcerpts = false
     @State private var preview = ""
     @State private var error = ""
     private var needsQuery: Bool { source == .find || source == .lines || source == .locate }
 
-    init(root: String, answer: Binding<String>, selection: EvidenceSelection) {
+    init(root: String, selection: EvidenceSelection, add: @escaping (String, [String]) -> Void) {
         self.root = root
-        _answer = answer
+        self.add = add
         _source = State(initialValue: selection.query.isEmpty ? .folder : .locate)
         _query = State(initialValue: selection.query)
         _suffix = State(initialValue: selection.suffix)
@@ -138,13 +143,22 @@ struct EvidenceEditor: View {
                         excerpts.removeAll { $0 == item }
                         error = ""
                     }
-                    Text(verbatim: item).font(.system(.callout, design: .monospaced))
+                    Text(verbatim: item.text).font(.system(.callout, design: .monospaced))
                         .textSelection(.enabled)
                     Divider()
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding()
         }.frame(width: 520, height: 300)
             .onChange(of: excerpts) { if excerpts.isEmpty { showingExcerpts = false } }
+    }
+
+    // Only keep paths from local file previews. Never infer a target from
+    // the draft, a model citation or a directory listing.
+    private var current: Excerpt {
+        if let split = selected.lastIndex(of: ":") {
+            return Excerpt(text: preview, file: String(selected[..<split]))
+        }
+        return Excerpt(text: preview, file: usesFolder ? nil : file)
     }
 
     private var actions: some View {
@@ -154,21 +168,21 @@ struct EvidenceEditor: View {
                     .popover(isPresented: $showingExcerpts) { keptExcerpts }
             }
             if !preview.isEmpty {
-                Button(excerpts.contains(preview) ? "Kept" : "Keep excerpt") {
-                    let total = excerpts.reduce(preview.utf16.count) { $0 + $1.utf16.count + 2 }
+                Button(excerpts.contains(current) ? "Kept" : "Keep excerpt") {
+                    let total = excerpts.reduce(preview.utf16.count) { $0 + $1.text.utf16.count + 2 }
                     guard total <= 16_000 else {
                         error = "Excerpts exceed the request limit. Remove an excerpt or select fewer lines."
                         return
                     }
                     error = ""
-                    excerpts.append(preview)
-                }.disabled(excerpts.contains(preview))
+                    excerpts.append(current)
+                }.disabled(excerpts.contains(current))
             }
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button(excerpts.isEmpty ? "Add to reply" : "Add kept only") {
-                let items = excerpts.isEmpty ? [preview] : excerpts
-                answer += (answer.isEmpty ? "" : "\n\n") + items.joined(separator: "\n\n")
+                let items = excerpts.isEmpty ? [current] : excerpts
+                add(items.map(\.text).joined(separator: "\n\n"), items.compactMap(\.file))
                 dismiss()
             }.disabled(excerpts.isEmpty && preview.isEmpty).buttonStyle(.borderedProminent)
         }
