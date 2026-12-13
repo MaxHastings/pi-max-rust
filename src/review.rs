@@ -485,6 +485,123 @@ fn fix_box(mtm: &MainThreadMarker, target: &ChangeTarget<'_>) -> FixBox {
     }
 }
 
+/// What the direction editor says about what Save and Cancel do.
+///
+/// One account of what Save keeps and when it happens - only on the Save click -
+/// plus how a blank direction is treated, because a reviewer who clears the text
+/// and clicks Save must not have an empty direction accepted by accident.
+const DIRECTION_NOTE: &str = "Save keeps the text you typed as this project's direction. \
+     Nothing is written until you click Save. An empty direction keeps this box open.";
+
+/// The words the direction window uses: a short headline naming what is being
+/// set, and a body that answers what Save keeps, when it happens, and how to
+/// decline. Split out from [`review_direction`] so the wording can be checked
+/// without a window.
+pub fn direction_texts() -> (String, String) {
+    (
+        "Set this project's direction.".to_string(),
+        format!("{DIRECTION_NOTE}\n\nCancel or Escape accepts nothing."),
+    )
+}
+
+/// The answer the direction window gives, split out so it can be checked without
+/// a window.
+///
+/// `Some(text)` only from a Save click with a real direction, and the text is
+/// returned exactly as typed - spaces, tabs, blank lines and the trailing newline
+/// included. Everything else is `None`: Cancel, Escape and the window close
+/// (`save_clicked` false), and a Save click on an empty or whitespace-only
+/// direction, which is refused so the box can stay open with the edits.
+pub fn direction_outcome(save_clicked: bool, typed: &str) -> Option<String> {
+    if !save_clicked {
+        return None;
+    }
+    if typed.trim().is_empty() {
+        None
+    } else {
+        Some(typed.to_string())
+    }
+}
+
+/// Review this project's direction in a native macOS window, blocking the calling
+/// main thread.
+///
+/// `current` is the text the editor starts from, so an existing direction is
+/// there to edit rather than to retype; it is only ever seeded into the editor.
+/// The same window shape as [`review_draft`] and the fix box - Cancel first as the
+/// default button and the Escape target, Save second, the editor focused, and the
+/// typed text carried into the next iteration after a refused Save - with no
+/// smart substitutions, smart insert/delete, text replacement or spelling
+/// correction, so what was typed is read back unchanged.
+///
+/// `Some(direction)` comes only from an explicit Save click with a non-blank
+/// direction, and it is exactly what was typed. Cancel, Escape, closing the window
+/// and running off the main thread all return `None`, as does a blank attempt,
+/// which keeps this box open with the edits intact.
+///
+/// This function reads and writes no file: the direction is only returned to the
+/// caller, which decides what to do with it.
+pub fn review_direction(current: &str) -> Option<String> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here, so the editor takes
+    // keyboard focus even from a terminal launch.
+    prepare_application(&app);
+
+    let (message, informative) = direction_texts();
+    // The typed text from an earlier refused attempt, so a blank Save keeps the
+    // edits instead of dropping back to `current`.
+    let mut typed = current.to_string();
+
+    loop {
+        let (scroll_view, text_view) = editor(&mtm, &typed);
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&NSString::from_str(&message));
+        alert.setInformativeText(&NSString::from_str(&informative));
+        alert.setAccessoryView(Some(&scroll_view));
+
+        // Cancel first, so it is the default button and the Escape target; Save
+        // needs an explicit click.
+        let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let _save: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Save"));
+
+        alert.layout();
+        focus_editor(&alert.window(), &text_view);
+
+        if alert.runModal() != NSAlertSecondButtonReturn {
+            return None;
+        }
+
+        // Read the text back before deciding, so a blank attempt still carries
+        // what was typed into the next iteration.
+        typed = task_text(&text_view);
+        match direction_outcome(true, &typed) {
+            Some(direction) => return Some(direction),
+            None => show_direction_feedback(
+                &mtm,
+                &format!("Nothing was saved.\n\n{DIRECTION_NOTE}\n\nYour edits were kept."),
+            ),
+        }
+    }
+}
+
+/// Report that no direction was saved, then let the user keep editing.
+///
+/// Same keep-editing alert as [`show_feedback`], headed for the direction box:
+/// nothing was refused as a task here, so the task wording does not apply.
+fn show_direction_feedback(mtm: &MainThreadMarker, message: &str) {
+    let alert = NSAlert::new(*mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str("No direction saved"));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.addButtonWithTitle(&NSString::from_str("Keep editing"));
+    alert.layout();
+    raise(&alert.window());
+    alert.runModal();
+}
+
 /// The outcome window's headline and body: the headline is the decision with the
 /// file it is about, and the body is the caller's `detail` verbatim. Split out
 /// from [`review_outcome`] so all three outcomes can be checked without a window.
@@ -849,6 +966,78 @@ mod tests {
             0,
             "{informative}"
         );
+    }
+
+    #[test]
+    fn a_blank_direction_and_the_cancel_path_both_answer_none_without_touching_disk() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Nothing in this path is allowed to create a file, so a path that stays
+        // absent proves the disk was not touched.
+        let direction_file = dir.path().join("direction.json");
+
+        // Cancel, Escape and the window close: not the Save button, so nothing is
+        // accepted no matter what is in the editor.
+        assert_eq!(
+            direction_outcome(false, "port all of Pi-Max to Rust"),
+            None,
+            "cancel accepted a direction"
+        );
+
+        // A blank attempt is refused, and the typed text survives it so the user
+        // goes on editing the same direction rather than losing it.
+        let typed = "   \n";
+        assert_eq!(
+            direction_outcome(true, typed),
+            None,
+            "a blank save was accepted"
+        );
+        assert_eq!(typed, "   \n", "{typed:?}");
+
+        // A real direction comes back verbatim: spaces, tabs, blank lines and the
+        // trailing newline all survive the read-back.
+        let real = "  port all of Pi-Max to Rust\t\n\ndone when the tests pass\n";
+        assert_eq!(
+            direction_outcome(true, real),
+            Some(real.to_string()),
+            "{real:?}"
+        );
+
+        // Neither answer created anything, and the named file is still absent.
+        assert!(
+            !direction_file.exists(),
+            "{} appeared",
+            direction_file.display()
+        );
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read temp dir")
+            .collect();
+        assert!(entries.is_empty(), "{} entries", entries.len());
+    }
+
+    #[test]
+    fn the_direction_window_wording_matches_its_buttons_and_claims_no_write() {
+        let (message, informative) = direction_texts();
+        // The headline names what is being set and stays short enough to read.
+        assert_eq!(message, "Set this project's direction.");
+        assert!(message.chars().count() <= 60, "{message}");
+        // The buttons the user sees are "Save" and "Cancel", so the body names them.
+        assert!(informative.contains("Save"), "{informative}");
+        assert!(informative.contains("Cancel or Escape"), "{informative}");
+        // A blank direction is refused rather than accepted silently.
+        assert!(informative.contains("keeps this box open"), "{informative}");
+        // What happens is only described by Save, and nothing is claimed to have
+        // landed from this window alone.
+        assert!(
+            informative.contains("Nothing is written until you click Save"),
+            "{informative}"
+        );
+        assert!(informative.contains("accepts nothing"), "{informative}");
+        // No resolved path and no task wording: this box edits no file.
+        assert!(!informative.contains("notes.txt"), "{informative}");
+        assert!(!informative.contains("Task not approved"), "{informative}");
+        // The body stays short enough to read under the editor.
+        assert!(informative.chars().count() <= 300, "{informative}");
+        assert!(DIRECTION_NOTE.chars().count() <= 220, "{DIRECTION_NOTE}");
     }
 
     #[test]
