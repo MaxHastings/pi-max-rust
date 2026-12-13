@@ -593,13 +593,66 @@ fn list_each_location_once(
 /// the proposed change works, and a mismatch is never presented as proof the
 /// file changed.
 pub fn review_quoted_lines(checks: &[(NamedQuote, QuotedLineStatus)]) -> Option<()> {
+    show_quoted_check_window(checks, String::new()).map(|_| ())
+}
+
+const QUOTED_REPORT_BUTTON: &str = "Report the failed check";
+const QUOTED_REPORT_NOTE: &str = "Report the failed check opens a preview. The report adds only \
+    failed locations and verdicts. New source stays on this machine. The original search excerpt \
+    and proposal will be included again. This button sends nothing. Review the request before Send.";
+
+/// Only the report action offers evidence for a separately consented follow-up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotedCheckReview {
+    Acknowledged,
+    ReportFailedCheck { evidence: String },
+}
+
+// Build from verdicts directly. Never copy the local panel, which contains current source.
+fn failed_quote_evidence(checks: &[(NamedQuote, QuotedLineStatus)]) -> String {
+    let mut body = String::new();
+    for (quote, status) in list_each_location_once(checks) {
+        let verdict = match status {
+            QuotedLineStatus::StillMatches
+            | QuotedLineStatus::NotRead
+            | QuotedLineStatus::Undisclosed
+            | QuotedLineStatus::NothingQuoted => continue,
+            QuotedLineStatus::Mismatched { .. } => {
+                "the quoted original does not equal the current line"
+            }
+            QuotedLineStatus::DisclosureDiffers { .. } => "the file has changed since the search",
+            QuotedLineStatus::LineMissing => "the current file holds no line at this number",
+        };
+        body.push_str(&format!(
+            "{}:{}: {}\n",
+            quote.relative_path, quote.line_number, verdict
+        ));
+    }
+    body
+}
+
+/// Offer a report only for failed checks. The caller must obtain consent before sending it.
+pub fn review_quoted_lines_with_report(
+    checks: &[(NamedQuote, QuotedLineStatus)],
+) -> Option<QuotedCheckReview> {
+    show_quoted_check_window(checks, failed_quote_evidence(checks))
+}
+
+fn show_quoted_check_window(
+    checks: &[(NamedQuote, QuotedLineStatus)],
+    evidence: String,
+) -> Option<QuotedCheckReview> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
     let app = NSApplication::sharedApplication(mtm);
-    // Same foreground setup as the other windows.
+    // Same foreground setup as every other window here.
     prepare_application(&app);
 
-    let (message, informative) = quoted_line_check_texts(checks);
+    let (message, mut informative) = quoted_line_check_texts(checks);
+    if !evidence.is_empty() {
+        informative.push_str("\n\n");
+        informative.push_str(QUOTED_REPORT_NOTE);
+    }
     let scroll_view = diff_view(&mtm, &informative);
 
     let alert = NSAlert::new(mtm);
@@ -607,15 +660,21 @@ pub fn review_quoted_lines(checks: &[(NamedQuote, QuotedLineStatus)]) -> Option<
     alert.setMessageText(&NSString::from_str(&message));
     alert.setAccessoryView(Some(&scroll_view));
 
-    // Cancel is the cancel button and the Escape target; Done only acknowledges.
     let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
     let _done: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Done"));
+    if !evidence.is_empty() {
+        let _added: Retained<NSButton> =
+            alert.addButtonWithTitle(&NSString::from_str(QUOTED_REPORT_BUTTON));
+    }
 
     alert.layout();
     raise(&alert.window());
 
-    if alert.runModal() == NSAlertSecondButtonReturn {
-        Some(())
+    let response = alert.runModal();
+    if response == NSAlertSecondButtonReturn {
+        Some(QuotedCheckReview::Acknowledged)
+    } else if response == NSAlertThirdButtonReturn && !evidence.is_empty() {
+        Some(QuotedCheckReview::ReportFailedCheck { evidence })
     } else {
         None
     }
@@ -3160,6 +3219,52 @@ mod tests {
             body_distinct.contains("no complete, unambiguous change was given"),
             "{body_distinct}"
         );
+    }
+
+    #[test]
+    fn the_failed_check_evidence_carries_locations_and_verdicts_and_no_current_text() {
+        let pair = |line_number, status| {
+            (
+                NamedQuote {
+                    relative_path: "src/a.rs".into(),
+                    line_number,
+                    original: Some("original".into()),
+                    replacement: Some("replacement".into()),
+                },
+                status,
+            )
+        };
+        let mut checks = vec![
+            pair(1, QuotedLineStatus::StillMatches),
+            pair(2, QuotedLineStatus::NotRead),
+            pair(3, QuotedLineStatus::Undisclosed),
+            pair(4, QuotedLineStatus::NothingQuoted),
+        ];
+        assert!(failed_quote_evidence(&checks).is_empty());
+        checks.extend([
+            pair(
+                5,
+                QuotedLineStatus::Mismatched {
+                    current: "PRIVATE".into(),
+                },
+            ),
+            pair(
+                6,
+                QuotedLineStatus::DisclosureDiffers {
+                    current: "NEW PRIVATE".into(),
+                },
+            ),
+            pair(7, QuotedLineStatus::LineMissing),
+        ]);
+        let evidence = failed_quote_evidence(&checks);
+        assert_eq!(evidence.lines().count(), 3);
+        assert!(
+            evidence.contains("src/a.rs:5: the quoted original does not equal the current line")
+        );
+        assert!(evidence.contains("src/a.rs:6: the file has changed"));
+        assert!(evidence.contains("src/a.rs:7: the current file holds no line"));
+        assert!(!evidence.contains("PRIVATE"));
+        assert!(QUOTED_REPORT_NOTE.contains(QUOTED_REPORT_BUTTON));
     }
 
     #[test]

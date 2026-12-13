@@ -114,6 +114,17 @@
 //! lines of prose: only the quoted term is searched, and a quoted span that is blank,
 //! spans lines, or names only a path is skipped while the scan keeps looking.
 //!
+//! The quoted-line check window can then report a failed check back. When at least
+//! one quoted line failed, `review_quoted_lines_with_report` shows the same window
+//! with a third button, "Report the failed check": the click types nothing and
+//! sends nothing, it returns the failed verdicts with their `path:line` locations
+//! and none of the file's current text, and the follow-up still goes through the
+//! one [`send_follow_up`] path - so a fresh send-consent window names the proposal,
+//! that evidence and any preserved clarification before its explicit Send, and
+//! cancelling there is final. The privacy limit is the point: the source this
+//! re-check read stays local even when a check fails, and only the verdict and the
+//! already disclosed location can leave.
+//!
 //! Run with:
 //!
 //! ```text
@@ -155,7 +166,15 @@
 //! answered a question, that question and answer, then press Send and read the
 //! follow-up proposal; press Cancel in either window and confirm the stop line
 //! says the follow-up was not made and names the requests that already happened.
-//! Run the same
+//! If a check fails instead - press the quoted-line window's "Report the failed
+//! check" - confirm the evidence it carries names the failed `path:line` locations
+//! and their verdicts and no current source text, check that the consent window
+//! names the proposal, that evidence and the URL, model, direction and hit lines,
+//! then press Send and read the corrected proposal; press Cancel in either window
+//! and confirm no follow-up was made and the current text never left this machine.
+//! Run the same flow with a reply whose quoted lines all match: the quoted-line
+//! window then offers only Cancel and Done, because there is nothing failed to
+//! report. Run the same
 //! flow without `PI_MAX_CHAT_URL` set: the search and the results window still work, and
 //! the run then stops before sending with success, naming the missing setting and the
 //! saved task rather than failing. Leave the search
@@ -173,8 +192,9 @@ use pi_max::proposal::{
     FollowUp, Intent, Proposal,
 };
 use pi_max::review::{
-    review_clarification, review_proposal, review_quoted_lines, review_send_consent,
-    review_send_consent_with_answer, ProposalReview, PROPOSAL_ASK_REQUEST,
+    proposal_verbatim, review_clarification, review_proposal, review_quoted_lines_with_report,
+    review_send_consent, review_send_consent_with_answer, ProposalReview, QuotedCheckReview,
+    PROPOSAL_ASK_REQUEST,
 };
 use pi_max::{
     approved_task_file, inspect_project, quoted_lines_named_by, read_approved_task,
@@ -190,11 +210,14 @@ const CORRECTION_ASK_LABEL: &str = "[Added by the app after your correction, not
 const PROPOSAL_ASK_LEAD: &str =
     "The reviewer asked for the exact change without typing a correction. ";
 
-fn correction_ask_request() -> String {
-    let shape = PROPOSAL_ASK_REQUEST
+fn exact_change_shape() -> &'static str {
+    PROPOSAL_ASK_REQUEST
         .strip_prefix(PROPOSAL_ASK_LEAD)
-        .unwrap_or(PROPOSAL_ASK_REQUEST);
-    format!("{CORRECTION_ASK_LABEL}{shape}")
+        .unwrap_or(PROPOSAL_ASK_REQUEST)
+}
+
+fn correction_ask_request() -> String {
+    format!("{CORRECTION_ASK_LABEL}{}", exact_change_shape())
 }
 
 fn correction_typed(typed: &str) -> String {
@@ -549,9 +572,41 @@ fn read_proposals(
         // and the window close end the review here: the proposal is never shown.
         let named = quoted_lines_named_by(current.explanation());
         let checks = verify_quoted_lines(snapshot.project, &named, snapshot.selected);
-        if review_quoted_lines(&checks).is_none() {
-            println!("{}", quoted_check_cancelled_note(saved_note));
-            return Ok(());
+        match review_quoted_lines_with_report(&checks) {
+            Some(QuotedCheckReview::Acknowledged) => {}
+            Some(QuotedCheckReview::ReportFailedCheck { evidence }) => {
+                let report = format!(
+                    "[Pi-Max local quote check]\n{evidence}\nCorrect the proposal using the disclosed \
+                     excerpt. If a line changed or disappeared, explain what needs a fresh search \
+                     without guessing its current text. For supported edits only, use this format. {}",
+                    exact_change_shape()
+                );
+                let shown =
+                    proposal_verbatim(current.explanation(), current.task(), current.task_line());
+                current = match send_follow_up(
+                    snapshot,
+                    FollowUp {
+                        earlier: &shown,
+                        typed: &report,
+                        clarification: clarified_pair(clarification),
+                    },
+                    &continuation_pieces(
+                        "the local check report and request for a correction",
+                        clarification,
+                    ),
+                    config,
+                    saved_note,
+                ) {
+                    Ok(Some(proposal)) => proposal,
+                    Ok(None) => return Ok(()),
+                    Err(message) => return Err(message),
+                };
+                continue;
+            }
+            None => {
+                println!("{}", quoted_check_cancelled_note(saved_note));
+                return Ok(());
+            }
         }
 
         match review_proposal(current.explanation(), current.task(), current.task_line()) {
