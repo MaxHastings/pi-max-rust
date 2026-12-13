@@ -38,8 +38,57 @@ struct Line<'a> {
 /// two rows alive. An edit in a large file therefore costs a few lines rather
 /// than a table the size of the file.
 pub fn unified_diff(before: &str, after: &str) -> String {
+    reviewed_diff(before, after).0
+}
+
+#[derive(Default)]
+struct ChangedLines {
+    count: usize,
+    first: usize,
+    last: usize,
+}
+
+impl ChangedLines {
+    fn record(&mut self, offset: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if self.count == 0 {
+            self.first = offset + 1;
+        }
+        self.count += count;
+        self.last = offset + count;
+    }
+
+    fn describe(&self, action: &str, version: &str) -> String {
+        match self.count {
+            0 => format!("{action} 0"),
+            1 => format!("{action} 1 ({version} line {})", self.first),
+            n => format!("{action} {n} ({version} span {}–{})", self.first, self.last),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DiffStats {
+    removed: ChangedLines,
+    added: ChangedLines,
+}
+
+impl std::fmt::Display for DiffStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} · {}",
+            self.removed.describe("Removed", "original"),
+            self.added.describe("Added", "saved")
+        )
+    }
+}
+
+pub(crate) fn reviewed_diff(before: &str, after: &str) -> (String, DiffStats) {
     if before == after {
-        return String::new();
+        return Default::default();
     }
     let a = split_lines(before);
     let b = split_lines(after);
@@ -66,7 +115,8 @@ pub fn unified_diff(before: &str, after: &str) -> String {
     render(&ops, &a, &b)
 }
 
-fn render(ops: &[Op], a: &[Line<'_>], b: &[Line<'_>]) -> String {
+fn render(ops: &[Op], a: &[Line<'_>], b: &[Line<'_>]) -> (String, DiffStats) {
+    let mut stats = DiffStats::default();
     let hunks = hunk_ranges(ops);
     let mut out = String::new();
     // Cursor over the op stream plus the current line index on each side, so no
@@ -130,6 +180,8 @@ fn render(ops: &[Op], a: &[Line<'_>], b: &[Line<'_>]) -> String {
                         }
                         i += 1;
                     }
+                    stats.removed.record(ai, removed);
+                    stats.added.record(bi, added);
                     for _ in 0..removed {
                         push_line(&mut out, '-', &a[ai]);
                         ai += 1;
@@ -143,7 +195,7 @@ fn render(ops: &[Op], a: &[Line<'_>], b: &[Line<'_>]) -> String {
         }
         pos = start + len;
     }
-    out
+    (out, stats)
 }
 
 /// Split the op stream into hunks: each changed op keeps CONTEXT unchanged
@@ -275,6 +327,27 @@ fn lcs_row(a: &[Line<'_>], b: &[Line<'_>]) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_tracks_actual_changes_across_hunks_and_shifted_lines() {
+        let (diff, stats) = reviewed_diff(
+            "a\nb\n1\n2\n3\n4\n5\n6\n7\n8\nz\n",
+            "a\nB\nC\n1\n2\n3\n4\n5\n6\n7\n8\nZ\n",
+        );
+        assert_eq!(diff.matches("@@ -").count(), 2);
+        assert_eq!(
+            stats.to_string(),
+            "Removed 2 (original span 2–11) · Added 3 (saved span 2–12)"
+        );
+        assert_eq!(
+            reviewed_diff("a\n", "a\n+new\n").1.to_string(),
+            "Removed 0 · Added 1 (saved line 2)"
+        );
+        assert_eq!(
+            reviewed_diff("-old\na", "a").1.to_string(),
+            "Removed 1 (original line 1) · Added 0"
+        );
+    }
 
     #[test]
     fn identical_text_yields_no_diff() {

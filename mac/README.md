@@ -324,7 +324,11 @@ View plan opens it for editing. Once conversation starts, the sidebar
 shows a short preview with the same actions.
 
 After a successful write, Add to plan opens a draft with the relative file
-name, the readback result and the previous plan. This records what happened
+name, line counts and locations from the reviewed diff, the readback result
+and the previous plan. Removed lines refer to the original file and added
+lines to the saved version. A span runs from the first to last affected line
+and may include unchanged lines. Counts exclude context. No source lines or
+fingerprint are needed for this summary. This records what happened
 at apply time. It does not check whether the file has since changed. Include
 original edit request is optional. **Include Qwen’s explanation** adds the
 applied proposal’s account of the change, labeled unverified. This is also

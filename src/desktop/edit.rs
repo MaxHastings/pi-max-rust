@@ -1,6 +1,6 @@
 //! The selected file and its original bytes come only from the local editor.
 //! A model response supplies text, never a destination or authority to write.
-use crate::{pin_workspace_file, unified_diff, verify_workspace_pin, WorkspacePin};
+use crate::{pin_workspace_file, verify_workspace_pin, WorkspacePin};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -79,6 +79,7 @@ pub(super) struct Review {
     proposed: String,
     replacement: String,
     diff: String,
+    stats: crate::diff::DiffStats,
     explanation: Option<String>,
     syntax: Option<Value>,
 }
@@ -312,7 +313,7 @@ impl Edit {
         let (proposed, replacement, explanation) =
             replacement(&self.original, reply, &self.window)?;
         self.check()?;
-        let diff = unified_diff(&self.original, &proposed);
+        let (diff, stats) = crate::diff::reviewed_diff(&self.original, &proposed);
         let syntax = super::syntax::language(&self.file).map(|_| {
             super::syntax::check(&self.file, &self.original, &proposed)
                 .unwrap_or_else(|error| json!({"status":error}))
@@ -327,6 +328,7 @@ impl Edit {
             explanation,
             syntax,
             diff,
+            stats,
         })
     }
 }
@@ -424,7 +426,7 @@ impl Review {
             json!({
                 "changeId": applied.id,
                 "status": "Applied. File contents match the reviewed change. No tests were run.",
-                "progress": format!("Applied a change to {}. The saved file matched the reviewed proposal at the time. Applying the edit did not run tests.",applied.file),
+                "progress": format!("Applied a change to {}.\nReviewed diff · {}\nThe saved file matched the reviewed proposal at the time. Applying the edit did not run tests.", applied.file, self.stats),
                 "instruction": edit.instruction,
                 "file": applied.file,
             }),
@@ -799,6 +801,7 @@ mod tests {
         assert!(applied.verify(other.path()).is_err());
         let progress = result["progress"].as_str().unwrap();
         assert!(progress.contains("note"));
+        assert!(progress.contains("Removed 1 (original line 1) · Added 1 (saved line 1)"));
         assert!(!progress.contains("keep"));
         assert!(!progress.contains("after"));
         assert_eq!(result["file"], "note");
