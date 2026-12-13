@@ -9,6 +9,12 @@
 //! (empty string hash when the file is missing), and saves are guarded by a
 //! revision check plus an atomic replacement with a final revision recheck.
 
+pub mod proposal;
+
+pub use proposal::{
+    build, build_prompt, ApprovedTask, Draft, Proposal, ProposalError, MAX_TASK_DRAFT_LENGTH,
+};
+
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -71,7 +77,7 @@ fn sha256_hex(data: &[u8]) -> String {
 
 /// Whitespace as JavaScript defines it for `\s`: U+FEFF counts, U+0085 does
 /// not, unlike Rust's `char::is_whitespace`.
-fn is_js_whitespace(c: char) -> bool {
+pub(crate) fn is_js_whitespace(c: char) -> bool {
     matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
         | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
 }
