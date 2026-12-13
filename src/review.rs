@@ -1284,14 +1284,33 @@ const PROPOSAL_ASK_BUTTON: &str = "Ask for the exact change";
 /// Nothing was typed - the click only returns [`ProposalReview::Ask`] with the
 /// proposal verbatim - so this is the reviewer's message to the model, asking it
 /// to continue the same turn and state the exact change for the proposal it
-/// already gave. The caller still owes the reviewer a fresh send-consent window,
-/// which names this text verbatim alongside the proposal before any explicit
-/// Send, so the new text is disclosed before it leaves the machine. Pure text:
-/// nothing is read, written or sent from it.
+/// already gave. The ask is plural and per location: a proposal can touch more
+/// than one place, so the request asks for the change at **each** location the
+/// proposal touches, not just one.
+///
+/// It asks for the shape [`crate::quoted_lines_named_by`] reads, because the
+/// check attributes nothing else: prose written inline - the before-line in one
+/// code span and the replacement in another - fences no block, so the review
+/// window reports that location as having no complete change and the reviewer
+/// has to reconstruct the edit by hand. The request therefore names each location
+/// once as `path:line` on its own line - a second mention between the blocks
+/// would end the first citation's span - and asks for exactly two fenced blocks
+/// there, the current line first and its replacement second, one line each, which
+/// is the only shape the check reads as one original-and-replacement pair.
+///
+/// The request claims only that nothing has been executed: the run's "Search and
+/// save" click already wrote the task file, so it does not say nothing was
+/// written. The caller still owes the reviewer a fresh send-consent window, which
+/// names this text verbatim alongside the proposal before any explicit Send, so
+/// the new text is disclosed before it leaves the machine. Pure text: nothing is
+/// read, written or sent from it.
 pub const PROPOSAL_ASK_REQUEST: &str = "The reviewer asked for the exact change without \
-     typing a correction. Continue the same turn and state the exact change for the \
-     proposal: quote the source line it would change exactly as it reads now, and give \
-     the replacement text for that line.";
+     typing a correction. Continue the same turn and give the change for each location \
+     the proposal touches, not just one. For each location, name it once as path:line on \
+     its own line, then one fenced block holding that line exactly as it reads now, then \
+     a second fenced block holding its replacement: one line per block, the current line \
+     first, and no other location named between the two blocks. Nothing has been \
+     executed, so state the change rather than carrying it out.";
 
 /// The button the correction box acts on. Same account as the clarification
 /// box's button: the click sends nothing and only opens the send-consent window.
@@ -4748,8 +4767,9 @@ mod tests {
     }
 
     /// The ask button's title and the text it adds: the click types nothing, so
-    /// the added text is the app's own, it asks for the exact change, and the
-    /// consent wording can name it verbatim before the send.
+    /// the added text is the app's own, it asks for the exact change in the shape
+    /// the review reads, and the consent wording can name it verbatim before the
+    /// send.
     #[test]
     fn the_ask_button_carries_no_typed_text_and_asks_for_the_exact_change() {
         assert_eq!(PROPOSAL_ASK_BUTTON, "Ask for the exact change");
@@ -4758,22 +4778,91 @@ mod tests {
             !PROPOSAL_ASK_BUTTON.contains("Send"),
             "{PROPOSAL_ASK_BUTTON}"
         );
-        // The added text asks for the exact change and quotes the source line
-        // with its replacement, so the model is asked for the change itself.
+        // Nothing was typed, and the ask covers every location, not one.
         assert!(
             PROPOSAL_ASK_REQUEST.contains("exact change"),
             "{PROPOSAL_ASK_REQUEST}"
         );
         assert!(
-            PROPOSAL_ASK_REQUEST.contains("replacement text"),
-            "{PROPOSAL_ASK_REQUEST}"
-        );
-        // The text says nothing was typed, so the request never claims a typed
-        // correction the reviewer never gave.
-        assert!(
             PROPOSAL_ASK_REQUEST.contains("without typing a correction"),
             "{PROPOSAL_ASK_REQUEST}"
         );
+        assert!(
+            PROPOSAL_ASK_REQUEST.contains("each location the proposal touches"),
+            "{PROPOSAL_ASK_REQUEST}"
+        );
+        // It names the cited location and the two fenced blocks the check reads
+        // as one pair, so the reply comes back reviewable instead of inline.
+        assert!(
+            PROPOSAL_ASK_REQUEST.contains("path:line"),
+            "{PROPOSAL_ASK_REQUEST}"
+        );
+        assert!(
+            PROPOSAL_ASK_REQUEST.contains("fenced block"),
+            "{PROPOSAL_ASK_REQUEST}"
+        );
+        // It claims only that nothing was executed: the run already saved the task,
+        // so a "nothing was written" claim would be false here.
+        assert!(
+            PROPOSAL_ASK_REQUEST.contains("Nothing has been executed"),
+            "{PROPOSAL_ASK_REQUEST}"
+        );
+        assert!(
+            !PROPOSAL_ASK_REQUEST.contains("nothing was written"),
+            "{PROPOSAL_ASK_REQUEST}"
+        );
+    }
+
+    /// The shape the ask text asks for is the shape the review reads, over one
+    /// reply that names two different locations: each is read as its own pair, and
+    /// the inline reply it replaces - both edits written beside their own
+    /// citation - reads as nothing complete at either. Checked through
+    /// [`crate::quoted_lines_named_by`] rather than through the request's wording,
+    /// so the check cannot pass on phrasing alone.
+    #[test]
+    fn the_asked_for_shape_is_the_shape_the_review_reads_at_each_location() {
+        // Two locations in one reply, each cited once on its own line and then
+        // followed by the current line and its replacement as two fenced blocks:
+        // one pair per location, each attributed to its own `path:line`.
+        let shaped = "src/main.rs:12\n```\nlet shortcut = \"one\";\n```\n```\nlet \
+                      shortcut = \"one, expanded\";\n```\nsrc/util.rs:30\n```\nconst \
+                      MAX = 4;\n```\n```\nconst MAX = 8;\n```\n";
+        let named = crate::quoted_lines_named_by(shaped);
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert_eq!(named[0].relative_path, "src/main.rs");
+        assert_eq!(named[0].line_number, 12);
+        assert_eq!(
+            named[0].original.as_deref(),
+            Some("let shortcut = \"one\";")
+        );
+        assert_eq!(
+            named[0].replacement.as_deref(),
+            Some("let shortcut = \"one, expanded\";")
+        );
+        assert_eq!(named[1].relative_path, "src/util.rs");
+        assert_eq!(named[1].line_number, 30);
+        assert_eq!(named[1].original.as_deref(), Some("const MAX = 4;"));
+        assert_eq!(named[1].replacement.as_deref(), Some("const MAX = 8;"));
+
+        // The reported failure at both locations at once: each edit inline beside
+        // its citation. No block is fenced at either, so both locations are named
+        // with nothing attributed and the window has nothing to compare with either
+        // file.
+        let inline = "src/main.rs:12 reads `let shortcut = \"one\";` and should become \
+                      `let shortcut = \"one, expanded\";`.\nsrc/util.rs:30 reads \
+                      `const MAX = 4;` and should become `const MAX = 8;`.\n";
+        let inline_named = crate::quoted_lines_named_by(inline);
+        let locations: Vec<(&str, usize)> = inline_named
+            .iter()
+            .map(|quote| (quote.relative_path.as_str(), quote.line_number))
+            .collect();
+        assert_eq!(locations, vec![("src/main.rs", 12), ("src/util.rs", 30)]);
+        for quote in &inline_named {
+            assert!(
+                quote.original.is_none() && quote.replacement.is_none(),
+                "{inline_named:?}"
+            );
+        }
     }
 
     /// The consent window names every piece of the ask request before the send:
