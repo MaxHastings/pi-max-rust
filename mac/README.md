@@ -147,6 +147,32 @@ with the conversation.
 
 ## Testing a proposal before applying
 
+### Swift proposals
+
+Choose **Check Swift proposal** and **Read Swift inputs** to inspect
+the proposed file’s folder. This supports a single flat module of visible
+.swift files with at most one visible .h file as the bridging header.
+Native reads up to 512 entries and 8 MiB of inputs. It skips hidden
+entries and subfolders and rejects linked inputs. No package resolution,
+custom build flags, linking, app launch or tests are included.
+
+Review the file list. **Keep copy and type-check** rechecks the proposal
+and input digest before running Xcode’s Swift compiler. Use trusted inputs
+only. The compiler and macro helpers run together inside one deny-default
+macOS sandbox. Native turns off Swift’s nested subprocess sandbox inside
+that boundary because the two cannot nest. The tools can read the staged
+copy, system files and Xcode, execute Xcode tools and write to separate
+scratch storage. The working project and network are outside that scope.
+The private source copy and scratch files remain after the run.
+
+Compiler output may include source and paths. Native keeps the first
+32 KiB locally. **Prepare correction** starts with the first 16 lines.
+**Add later lines** extends that draft. Review the excerpt and the request
+separately before sending. A successful type check cannot establish
+runtime behavior. After applying, verify the built app independently.
+
+### Cargo proposals
+
 For a trusted, single-package Cargo project, choose **Test proposal**
 in the change review. **Read Cargo inputs** collects Cargo.toml, Cargo.lock,
 optional build.rs and visible .rs and .sb files under src, tests, examples
@@ -475,7 +501,7 @@ or contain private text, so review it before saving or sharing.
 For an edit with a completed proposal check, a second optional checkbox
 also remembers the last checked copy’s combined SHA-256 fingerprint, suite
 and exit outcome. It saves no additional paths or contents. After a file
-match, **Compare Cargo inputs** reads the current bounded Cargo input set
+match, **Compare Swift inputs** or **Compare Cargo inputs** reads the corresponding input set
 locally and compares the names and bytes with that fingerprint. This is
 a separate choice each time. A match can include a failed check. It says
 nothing about dependencies, tools, excluded files, or test coverage.
@@ -488,7 +514,7 @@ prove who saved the fingerprint, that tests passed or that the project is
 unchanged. An unavailable file, link or changed project identity prevents
 comparison.
 
-After a match, **Review Cargo tests** opens a separate command review.
+After a match for a non-Swift file, **Review Cargo tests** opens a separate command review.
 Native checks the same saved plan revision, file and fingerprint when
 preparing the command, immediately before starting the check and after
 Cargo exits. A changed plan or file before launch blocks the linked run.

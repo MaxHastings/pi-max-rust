@@ -1,4 +1,4 @@
-//! Fixed Cargo actions from the native consent sheet. No shell, free-form
+//! Fixed local checks from the native consent sheet. No shell, free-form
 //! arguments, inherited environment, shared target directory or fallback.
 mod proposal;
 use super::{
@@ -84,11 +84,18 @@ impl Reference {
     }
 }
 
+enum Runner {
+    Cargo {
+        suite: Suite,
+        toolchain: PathBuf,
+        registry: PathBuf,
+    },
+    Swift,
+}
+
 pub(super) struct Check {
-    suite: Suite,
+    runner: Runner,
     root: PathBuf,
-    toolchain: PathBuf,
-    registry: PathBuf,
     identity: (u64, u64),
     reference: Option<Reference>,
     proposal: Option<proposal::Proposal>,
@@ -141,13 +148,39 @@ impl Check {
         }
         directory(DEVELOPER.into())?;
         Ok(Self {
-            suite,
+            runner: Runner::Cargo {
+                suite,
+                toolchain,
+                registry,
+            },
             root,
-            toolchain,
-            registry,
             identity: (meta.dev(), meta.ino()),
             reference,
             proposal: None,
+        })
+    }
+
+    pub(super) fn swift(
+        root: PathBuf,
+        home: &Path,
+        id: &str,
+        file: &str,
+        original: &str,
+        proposed: &str,
+    ) -> Result<Self, String> {
+        let root = directory(root)?;
+        if home.starts_with(&root) || !root.starts_with(home) {
+            return Err("Choose a trusted Swift project below your home folder.".into());
+        }
+        directory(DEVELOPER.into())?;
+        let meta = root.metadata().map_err(|e| e.to_string())?;
+        let proposal = proposal::Proposal::swift(&root, id, file, original, proposed)?;
+        Ok(Self {
+            runner: Runner::Swift,
+            root,
+            identity: (meta.dev(), meta.ino()),
+            reference: None,
+            proposal: Some(proposal),
         })
     }
 
@@ -165,19 +198,27 @@ impl Check {
     }
 
     pub(super) fn consent(&self) -> Value {
-        let suite = match self.suite {
-            Suite::Library => "library",
-            Suite::Project => "project",
+        let mut details = match &self.runner {
+            Runner::Cargo {
+                suite,
+                toolchain,
+                registry,
+            } => json!({"suite":match suite { Suite::Library=>"library",Suite::Project=>"project"},
+                "command":format!("cargo {}",suite.args().join(" ")),"toolchain":toolchain,"registry":registry}),
+            Runner::Swift => {
+                json!({"suite":"swift","command":"swiftc -typecheck · one module, listed Swift files and any listed bridging header"})
+            }
         };
         let (change, revision, file) = match &self.reference {
             Some(Reference::Applied(edit)) => (edit.id.as_str(), "", edit.file.as_str()),
             Some(Reference::Saved { revision, file, .. }) => ("", revision.as_str(), file.as_str()),
             None => ("", "", ""),
         };
-        let mut details = json!({"root":self.root,"suite":suite,"command": format!("cargo {}",self.suite.args().join(" ")),
-               "identity":format!("{}:{}",self.identity.0,self.identity.1),
-               "changeId":change,"planRevision":revision,"linkedFile":file,
-               "toolchain":self.toolchain,"registry":self.registry});
+        details["root"] = json!(self.root);
+        details["identity"] = json!(format!("{}:{}", self.identity.0, self.identity.1));
+        details["changeId"] = json!(change);
+        details["planRevision"] = json!(revision);
+        details["linkedFile"] = json!(file);
         if let Some(copy) = &self.proposal {
             details["proposalId"] = json!(copy.id);
             details["candidateFile"] = json!(copy.target);
@@ -220,44 +261,84 @@ impl Check {
             ));
             cmd.arg("-D").arg(format!("P{i}={}", parent.display()));
         }
-        for (key, path) in [
-            ("PROJECT", &project),
-            ("RUST", &self.toolchain),
-            ("SCRATCH", &scratch),
-        ] {
-            cmd.arg("-D").arg(format!("{key}={}", path.display()));
-        }
-        for kind in ["cache", "index"] {
-            let target = self.registry.join(kind).join(REGISTRY);
-            let folder = scratch.join("registry").join(kind);
-            std::fs::create_dir_all(&folder)?;
-            symlink(&target, folder.join(REGISTRY))?;
-            cmd.arg("-D")
-                .arg(format!("{}={}", kind.to_uppercase(), target.display()));
-        }
-        let bin = self.toolchain.join("bin");
+        cmd.arg("-D")
+            .arg(format!("PROJECT={}", project.display()))
+            .arg("-D")
+            .arg(format!("SCRATCH={}", scratch.display()));
         let tools = format!("{DEVELOPER}/Toolchains/XcodeDefault.xctoolchain/usr/bin");
+        cmd.env_clear()
+            .env("HOME", &scratch)
+            .env("TMPDIR", &scratch);
+        let swift = matches!(self.runner, Runner::Swift);
+        match &self.runner {
+            Runner::Cargo {
+                suite,
+                toolchain,
+                registry,
+            } => {
+                policy.push_str(include_str!("cargo.sb"));
+                cmd.arg("-D").arg(format!("RUST={}", toolchain.display()));
+                for kind in ["cache", "index"] {
+                    let target = registry.join(kind).join(REGISTRY);
+                    let folder = scratch.join("registry").join(kind);
+                    std::fs::create_dir_all(&folder)?;
+                    symlink(&target, folder.join(REGISTRY))?;
+                    cmd.arg("-D")
+                        .arg(format!("{}={}", kind.to_uppercase(), target.display()));
+                }
+                let bin = toolchain.join("bin");
+                cmd.arg("-p")
+                    .arg(policy)
+                    .arg(bin.join("cargo"))
+                    .args(suite.args())
+                    .env("CARGO_HOME", &scratch)
+                    .env("CARGO_TARGET_DIR", scratch.join("target"))
+                    .env(
+                        "PATH",
+                        format!(
+                            "{}:{tools}:{DEVELOPER}/usr/bin:/usr/bin:/bin",
+                            bin.display()
+                        ),
+                    )
+                    .env("CC", format!("{tools}/clang"))
+                    .env("AR", format!("{tools}/ar"));
+            }
+            Runner::Swift => {
+                let copy = self
+                    .proposal
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("Swift requires a proposal copy."))?;
+                policy.push_str(include_str!("swift.sb"));
+                // Xcode's plugin server cannot nest sandbox-exec. Enclose
+                // the entire toolchain in one deny-default sandbox instead.
+                cmd.arg("-p")
+                    .arg(policy)
+                    .arg(format!("{tools}/swiftc"))
+                    .args([
+                        "-typecheck",
+                        "-diagnostic-style",
+                        "llvm",
+                        "-Xfrontend",
+                        "-disable-sandbox",
+                        "-parse-as-library",
+                        "-whole-module-optimization",
+                        "-module-name",
+                        "Reviewed",
+                        "-module-cache-path",
+                    ])
+                    .arg(scratch.join("cache"))
+                    .env("PATH", format!("{tools}:/usr/bin:/bin"));
+                if let Some(header) = copy.files.keys().find(|name| name.ends_with(".h")) {
+                    cmd.arg("-import-objc-header").arg(format!("./{header}"));
+                }
+                for file in copy.files.keys().filter(|name| name.ends_with(".swift")) {
+                    cmd.arg(format!("./{file}"));
+                }
+            }
+        }
         let (mut reader, writer) = io::pipe()?;
         let child = cmd
-            .arg("-p")
-            .arg(policy)
-            .arg(bin.join("cargo"))
-            .args(self.suite.args())
             .current_dir(&project)
-            .env_clear()
-            .env("HOME", &scratch)
-            .env("TMPDIR", &scratch)
-            .env("CARGO_HOME", &scratch)
-            .env("CARGO_TARGET_DIR", scratch.join("target"))
-            .env(
-                "PATH",
-                format!(
-                    "{}:{tools}:{DEVELOPER}/usr/bin:/usr/bin:/bin",
-                    bin.display()
-                ),
-            )
-            .env("CC", format!("{tools}/clang"))
-            .env("AR", format!("{tools}/ar"))
             .env("MACOSX_DEPLOYMENT_TARGET", "26.0")
             .env(
                 "SDKROOT",
@@ -267,7 +348,10 @@ impl Check {
             .stdout(writer.try_clone()?)
             .stderr(writer)
             .spawn()?;
-        let output = Arc::new(Mutex::new(Output::default()));
+        let output = Arc::new(Mutex::new(Output {
+            keep_first: swift,
+            ..Output::default()
+        }));
         let copy = output.clone();
         std::thread::spawn(move || {
             let mut bytes = [0; 4096];
@@ -281,13 +365,20 @@ impl Check {
         });
         Ok(Run {
             child,
+            swift,
             output,
             scratch: folder,
             candidate: self.proposal.map(|copy| Candidate {
                 digest: copy.digest(),
                 file: copy.target,
                 review: copy.id,
-                library_only: matches!(self.suite, Suite::Library),
+                library_only: matches!(
+                    self.runner,
+                    Runner::Cargo {
+                        suite: Suite::Library,
+                        ..
+                    }
+                ),
             }),
             root: self.root,
             reference: self.reference,
@@ -297,6 +388,9 @@ impl Check {
 
 #[derive(Default)]
 struct Output {
+    // Compiler diagnostics often cascade after an early syntax error.
+    // Test reports, in contrast, normally appear at the end.
+    keep_first: bool,
     bytes: VecDeque<u8>,
     truncated: bool,
     closed: bool,
@@ -307,7 +401,11 @@ impl Output {
         self.bytes.extend(data);
         if self.bytes.len() > MAX_OUTPUT {
             self.truncated = true;
-            self.bytes.drain(..self.bytes.len() - MAX_OUTPUT);
+            if self.keep_first {
+                self.bytes.truncate(MAX_OUTPUT);
+            } else {
+                self.bytes.drain(..self.bytes.len() - MAX_OUTPUT);
+            }
         }
     }
 
@@ -412,16 +510,22 @@ pub(super) struct CheckedInputs {
     pub digest: String,
     pub library_only: bool,
     pub success: bool,
+    #[serde(default)]
+    pub swift: bool,
 }
 
 impl CheckedInputs {
-    pub fn matches(&self, root: &Path) -> Result<bool, String> {
+    pub fn matches(&self, root: &Path, file: &str) -> Result<bool, String> {
+        if self.swift {
+            return Ok(proposal::Proposal::swift_digest(root, file)? == self.digest);
+        }
         Ok(proposal::Proposal::current_digest(root)? == self.digest)
     }
 }
 
 pub(super) struct Run {
     child: Child,
+    swift: bool,
     output: Arc<Mutex<Output>>,
     scratch: PathBuf,
     candidate: Option<Candidate>,
@@ -462,15 +566,20 @@ impl Run {
             }
         }
         let mut output = self.output.lock().unwrap();
+        let tool = if self.swift {
+            "Swift type check"
+        } else {
+            "Cargo"
+        };
         let status = match exit {
-            Some(code) if code.success() => "Cargo exited successfully".into(),
+            Some(code) if code.success() => format!("{tool} exited successfully"),
             Some(code) => format!("Check failed or interrupted ({code})"),
-            None if stop_error.is_some() => "Could not stop Cargo. Still running.".into(),
-            None => "Running Cargo…".into(),
+            None if stop_error.is_some() => format!("Could not stop {tool}. Still running."),
+            None => format!("Running {tool}…"),
         };
         let partial = output.truncated || (exit.is_some() && !output.closed);
         let text = output.text();
-        let summary = if exit.is_some() {
+        let summary = if exit.is_some() && !self.swift {
             reported_tests(&text, partial).unwrap_or_default()
         } else {
             String::new()
@@ -485,10 +594,15 @@ impl Run {
                             digest: copy.digest.clone(),
                             library_only: copy.library_only,
                             success: code.success(),
+                            swift: self.swift,
                         },
                     );
                 }
-                format!("Cargo ran on a copy with the proposal for {}. Working files may differ. Coverage is unknown.", copy.file)
+                if self.swift {
+                    format!("Swift type check on a copy with the proposal for {}. No linking, app launch or tests. Working files may differ.",copy.file)
+                } else {
+                    format!("Cargo ran on a copy with the proposal for {}. Working files may differ. Coverage is unknown.", copy.file)
+                }
             }
             _ => String::new(),
         };
@@ -508,10 +622,12 @@ mod tests {
     #[test]
     fn approval_covers_every_execution_field() {
         let fixture = || Check {
-            suite: Suite::Library,
             root: "project".into(),
-            toolchain: "rust".into(),
-            registry: "registry".into(),
+            runner: Runner::Cargo {
+                suite: Suite::Library,
+                toolchain: "rust".into(),
+                registry: "registry".into(),
+            },
             identity: (1, 2),
             reference: None,
             proposal: None,
@@ -523,7 +639,11 @@ mod tests {
         );
         assert!(Suite::parse("test --workspace").is_err());
         let project = Check {
-            suite: Suite::parse("project").unwrap(),
+            runner: Runner::Cargo {
+                suite: Suite::parse("project").unwrap(),
+                toolchain: "rust".into(),
+                registry: "registry".into(),
+            },
             ..fixture()
         };
         let other = project.consent();
@@ -581,6 +701,7 @@ mod tests {
             digest: digest.clone(),
             library_only: true,
             success: false,
+            swift: false,
         };
         review.record_check(approval["review"].as_str().unwrap(), record);
         review.record_check(
@@ -589,6 +710,7 @@ mod tests {
                 digest: "wrong".into(),
                 library_only: false,
                 success: true,
+                swift: false,
             },
         );
         let (_, applied) = review.apply(&approval).unwrap();
@@ -653,11 +775,13 @@ mod tests {
             revision: revision.into(),
         };
         let check = Check {
-            suite: Suite::Project,
             root: root.clone(),
             identity: edit.project,
-            toolchain: "rust".into(),
-            registry: "registry".into(),
+            runner: Runner::Cargo {
+                suite: Suite::Project,
+                toolchain: "rust".into(),
+                registry: "registry".into(),
+            },
             reference: Some(saved_ref()),
             proposal: None,
         };
@@ -743,5 +867,88 @@ mod tests {
         assert_eq!(output.bytes.len(), MAX_OUTPUT);
         assert!(output.truncated);
         assert!(output.text().ends_with("���\n"));
+    }
+
+    #[test]
+    fn swift_copy_binds_siblings_header_and_target_before_launch() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let root = base.join("Module");
+        let folder = root.join("UI");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = "UI/Screen.swift";
+        let header = folder.join("Shared.h");
+        std::fs::write(root.join(file), "before").unwrap();
+        std::fs::write(folder.join("Other.swift"), "helper").unwrap();
+        std::fs::write(folder.join(".secret.swift"), "hidden").unwrap();
+        std::fs::write(root.join("Elsewhere.swift"), "excluded").unwrap();
+        std::fs::write(&header, "header").unwrap();
+        let capture = || proposal::Proposal::swift(&root, "42", file, "before", "after");
+        let copy = capture().unwrap();
+        assert_eq!(copy.files.len(), 3);
+        assert_eq!(copy.files[file], b"after");
+        assert_eq!(copy.files["UI/Shared.h"], b"header");
+        let digest = copy.digest();
+        let prepare = || Check {
+            root: root.clone(),
+            identity: (1, 1),
+            runner: Runner::Swift,
+            reference: None,
+            proposal: Some(capture().unwrap()),
+        };
+        let details = prepare().consent();
+        assert_eq!(details["suite"], "swift");
+        assert_eq!(
+            details["inputs"],
+            "UI/Other.swift\nUI/Screen.swift\nUI/Shared.h"
+        );
+        assert!(details.get("registry").is_none());
+        std::fs::write(&header, "changed").unwrap();
+        assert_ne!(capture().unwrap().digest(), digest);
+        assert!(matches!(Run::start(prepare(),&details),Err(e) if e.contains("changed")));
+        std::fs::write(&header, "header").unwrap();
+        std::fs::write(folder.join("Another.h"), "ambiguous").unwrap();
+        assert!(capture().is_err());
+        assert!(Suite::parse("swift").is_err());
+    }
+
+    #[test]
+    fn swift_sources_refuse_links_and_compare_only_the_reviewed_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let name = "Test.swift";
+        let path = root.join(name);
+        std::fs::write(&path, "before").unwrap();
+        let proposal = proposal::Proposal::swift(&root, "1", name, "before", "after").unwrap();
+        let checked = CheckedInputs {
+            swift: true,
+            library_only: false,
+            success: true,
+            digest: proposal.digest(),
+        };
+        assert!(!checked.matches(&root, name).unwrap());
+        std::fs::write(&path, "after").unwrap();
+        assert!(checked.matches(&root, name).unwrap());
+        std::fs::write(root.join("Other.swift"), "more").unwrap();
+        assert!(!checked.matches(&root, name).unwrap());
+        symlink(&path, root.join("Link.swift")).unwrap();
+        assert!(checked.matches(&root, name).is_err());
+        assert!(
+            proposal::Proposal::swift(&root, "1", "../Secret.swift", "before", "after").is_err()
+        );
+    }
+
+    #[test]
+    fn bounded_compiler_output_keeps_first_diagnostic() {
+        let mut out = Output {
+            keep_first: true,
+            ..Output::default()
+        };
+        out.append(b"missing declaration\n");
+        out.append(&vec![b'x'; MAX_OUTPUT]);
+        out.append(b"last");
+        assert!(out.truncated);
+        assert_eq!(out.bytes.len(), MAX_OUTPUT);
+        assert!(out.text().starts_with("missing declaration\n"));
     }
 }

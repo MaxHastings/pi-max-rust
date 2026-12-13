@@ -1,0 +1,3 @@
+(allow process-exec)
+(allow file-read* file-map-executable
+    (subpath (param "RUST")) (subpath (param "CACHE")) (subpath (param "INDEX")))

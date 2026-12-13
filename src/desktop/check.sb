@@ -1,13 +1,12 @@
 (version 1)
 (deny default)
-(allow process-fork process-exec sysctl-read)
+(allow process-fork sysctl-read)
 (allow file-read* file-map-executable
     (subpath "/System/Library")
     (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/usr/libexec")
     (subpath "/usr/share") (subpath "/bin") (subpath "/sbin")
     (subpath "/Applications/Xcode.app/Contents/Developer")
-    (subpath (param "RUST")) (subpath (param "PROJECT"))
-    (subpath (param "CACHE")) (subpath (param "INDEX"))
+    (subpath (param "PROJECT"))
     (literal "/" "/dev/random" "/dev/urandom" "/dev/null" "/dev/zero"
              "/private/etc/ssl/openssl.cnf"))
 (allow file-read-metadata (literal "/" "/Applications" "/Applications/Xcode.app"

@@ -8,6 +8,7 @@ struct CheckRequest {
 
 struct ProposalCheck: View {
     let review: String
+    let swiftFile: Bool
     let finish: (String, String?, String?) -> Void
     @State private var details: Fields?
     @State private var error = ""
@@ -20,15 +21,15 @@ struct ProposalCheck: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 15) {
-                Text("Test this proposal before applying").font(.title2.bold())
-                Text("For a trusted Cargo package, read Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches into memory. Up to 512 entries and 8 MiB. Hidden files and target are skipped. Links are unsupported.")
+                Text(swiftFile ? "Type-check the Swift proposal" : "Test this proposal before applying").font(.title2.bold())
+                Text(swiftFile ? "Read visible .swift files in the proposed file’s folder and up to one .h file as a bridging header. One flat module, up to 512 entries and 8 MiB. No subfolders, hidden files or links. This does not build or run the app." : "For a trusted Cargo package, read Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches into memory. Up to 512 entries and 8 MiB. Hidden files and target are skipped. Links are unsupported.")
                 Text("Review the list before creating a copy or running tests. No files are changed or sent to Qwen.")
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                 HStack {
                     Spacer()
                     Button("Cancel") { dismiss() }
-                    Button("Read Cargo inputs") {
-                        let result = call(["op":"check_preview", "proposalId":review, "suite":"library"])
+                    Button(swiftFile ? "Read Swift inputs" : "Read Cargo inputs") {
+                        let result = call(["op":"check_preview", "proposalId":review, "suite":swiftFile ? "swift" : "library"])
                         if let problem = result["error"] { error = problem } else { details = result }
                     }.buttonStyle(.borderedProminent)
                 }
@@ -44,13 +45,18 @@ struct CheckSheet: View {
     @State private var running = false
     @State private var result: Fields = [:]
     @State private var excerpt = ""
-    @State private var earlierLines: [Substring] = []
+    @State private var remainingLines: [Substring] = []
 
-    private func prependOutput() {
-        let lines = earlierLines.suffix(16)
-        let prefix = lines.joined(separator: "\n")
-        excerpt = excerpt.isEmpty ? prefix : prefix + "\n" + excerpt
-        earlierLines.removeLast(lines.count)
+    private func extendExcerpt() {
+        if swiftCheck {
+            let lines = remainingLines.prefix(16)
+            excerpt += (excerpt.isEmpty ? "" : "\n") + lines.joined(separator: "\n")
+            remainingLines.removeFirst(lines.count)
+        } else {
+            let lines = remainingLines.suffix(16)
+            excerpt = lines.joined(separator: "\n") + (excerpt.isEmpty ? "" : "\n") + excerpt
+            remainingLines.removeLast(lines.count)
+        }
     }
 
     @State private var keepExcerpt = false
@@ -59,6 +65,7 @@ struct CheckSheet: View {
 
     @State private var selection: Fields?
     private var details: Fields { selection ?? request.details }
+    private var swiftCheck: Bool { details["suite"] == "swift" }
     private var proposal: Bool { details["proposalId"] != nil }
     private var suite: Binding<String> {
         Binding(get: { details["suite"] ?? "library" }, set: { choice in
@@ -76,7 +83,7 @@ struct CheckSheet: View {
 
     private func close(output: String? = nil) {
         let status = [result["status"], result["summary"], result["link"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-        // Only a confirmed Cargo exit has a bounded status independent of
+        // Only a confirmed command exit has a bounded status independent of
         // project output. Setup and polling errors can contain private paths.
         let progress: String?
         if let completed, let command = details["command"] {
@@ -120,8 +127,8 @@ struct CheckSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
-            if result.isEmpty && !running {
+            Text(swiftCheck ? "Type-check a proposal copy" : proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
+            if result.isEmpty && !running && !swiftCheck {
                 Picker("Tests", selection: suite) {
                     Text("Library only").tag("library")
                     Text("Project tests").tag("project")
@@ -145,7 +152,7 @@ struct CheckSheet: View {
                         Text(verbatim: inputs).font(.callout.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(minHeight: 72).background(.background)
-                    Text("Run only trusted code. The proposal, build scripts, dependencies and tests can execute. The sandbox can read the copy, system tools, Xcode, stable Rust and cached packages. Network and writes to the copy or working project are blocked.")
+                    Text(swiftCheck ? "Use trusted inputs only. Xcode tools and macro helpers run together inside one sandbox, with no nested plugin sandbox. They can read this copy, system tools and Xcode. Network and writes to the copy or working project are blocked. No app launch or tests." : "Run only trusted code. The proposal, build scripts, dependencies and tests can execute. The sandbox can read the copy, system tools, Xcode, stable Rust and cached packages. Network and writes to the copy or working project are blocked.")
                     Text("The source copy and build files remain in private temporary storage, even on failure. No automatic cleanup. Nothing goes to Qwen.").bold()
                 } else {
                     Text("Only run trusted projects. Cargo can execute build scripts, dependencies and tests from the current project, including changes since review.").bold()
@@ -154,12 +161,12 @@ struct CheckSheet: View {
                         .font(.caption).textSelection(.enabled)
                     Text("Each run leaves a private temporary folder with build files that may contain source or other project data and use substantial space. No automatic cleanup. Nothing goes to Qwen.")
                 }
-                Text("Stopping Cargo or quitting may leave helper processes running.").foregroundStyle(.secondary)
+                Text("Stopping a check or quitting may leave helper processes running.").foregroundStyle(.secondary)
                 Spacer()
                 HStack {
                     Spacer()
                     Button("Cancel") { _ = call(["op": "check_cancel"]); dismiss() }
-                    Button(proposal ? "Keep copy and run tests" : details["suite"] == "project" ? "Run project tests" : "Run library tests", action: start).buttonStyle(.borderedProminent)
+                    Button(swiftCheck ? "Keep copy and type-check" : proposal ? "Keep copy and run tests" : details["suite"] == "project" ? "Run project tests" : "Run library tests", action: start).buttonStyle(.borderedProminent)
                 }
             } else {
                 HStack {
@@ -179,13 +186,13 @@ struct CheckSheet: View {
                 ScrollView {
                     Text(verbatim: result["output"] ?? "").font(.callout.monospaced()).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                }.defaultScrollAnchor(.bottom).background(.background)
+                }.defaultScrollAnchor(swiftCheck ? .top : .bottom).background(.background)
                 if !excerpt.isEmpty {
                     HStack {
                         Text("Remove private paths and unrelated output. Review the request before sending.")
-                        if !earlierLines.isEmpty {
-                            Button("Add earlier lines") { prependOutput() }
-                                .help("Prepend up to 16 earlier lines of local output to this draft.")
+                        if !remainingLines.isEmpty {
+                            Button(swiftCheck ? "Add later lines" : "Add earlier lines") { extendExcerpt() }
+                                .help("Include up to 16 more lines from the local output.")
                         }
                     }
                     if !proposal { Toggle("Keep this excerpt for retries until project switch or quit", isOn: $keepExcerpt) }
@@ -194,15 +201,15 @@ struct CheckSheet: View {
                 HStack {
                     Spacer()
                     if running {
-                        Button("Stop Cargo") { stop = true }.disabled(stop)
+                        Button(swiftCheck ? "Stop check" : "Stop Cargo") { stop = true }.disabled(stop)
                     } else {
                         Button("Close") { close() }
                         if result["failed"] == "true", let output = result["output"], !output.isEmpty {
                             if excerpt.isEmpty {
                                 Button("Prepare correction…") {
-                                    earlierLines = output.split(separator: "\n", omittingEmptySubsequences: false)
-                                    if earlierLines.last == "" { earlierLines.removeLast() }
-                                    prependOutput()
+                                    remainingLines = output.split(separator: "\n", omittingEmptySubsequences: false)
+                                    if remainingLines.last == "" { remainingLines.removeLast() }
+                                    extendExcerpt()
                                 }
                             } else {
                                 Button("Use excerpt") { close(output: excerpt) }

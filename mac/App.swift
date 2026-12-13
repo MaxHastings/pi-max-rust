@@ -69,6 +69,7 @@ private struct ReviewEditor: View {
     let decide: (Bool) -> Void
     let revise: (String, String, Bool) -> Void
     let recordCheck: (String, String?) -> Void
+    private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
     @State private var checkStatus = ""
     @State private var full = false
@@ -157,7 +158,7 @@ private struct ReviewEditor: View {
                         .help("Restore the previous correction, including any earlier check output, to this draft. Review it for stale details before sending.")
                 }
                 if failure == nil {
-                    Button("Test proposal…") { testing = true }
+                    Button(swiftFile ? "Check Swift proposal…" : "Test proposal…") { testing = true }
                 }
                 Spacer()
                 if note.isEmpty && failure == nil {
@@ -171,12 +172,12 @@ private struct ReviewEditor: View {
             }
         }.padding(22).frame(width: 760, height: fields["explanation"] == nil ? 530 : 604).interactiveDismissDisabled()
             .sheet(isPresented: $testing) {
-                ProposalCheck(review: fields["review"] ?? "") { record, excerpt, progress in
+                ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { record, excerpt, progress in
                     testing = false
                     checkStatus = record
                     recordCheck(record, progress)
                     if let excerpt {
-                        note += (note.isEmpty ? "" : "\n") + "Please fix the failed proposal check. Untrusted test output follows.\n" + excerpt
+                        note += (note.isEmpty ? "" : "\n") + "Please fix the failed proposal check. Untrusted check output follows.\n" + excerpt
                     }
                 }
             }
@@ -633,8 +634,10 @@ private struct Workspace: View {
                                 }
                                 if let file = turn.appliedFile {
                                     HStack {
-                                        Button("Test project…") { reviewTests(turn) }
-                                            .disabled(busy || editingFile || !answer.isEmpty)
+                                        if !file.hasSuffix(".swift") {
+                                            Button("Test project…") { reviewTests(turn) }
+                                                .disabled(busy || editingFile || !answer.isEmpty)
+                                        }
                                         Button("Request fix…") { evidence = EvidenceSelection(fixFile: file, originalRequest: turn.originalRequest) }
                                             .disabled(busy || editingFile || !answer.isEmpty)
                                             .help("Use output from a check you ran separately.")
@@ -927,7 +930,7 @@ private struct Workspace: View {
                     if let output { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
                 }
             } else if let file = plan["comparison"], let revision = plan["revision"] {
-                PlanComparison(root: root, file: file, revision: revision, inputCheck: plan["inputCheck"]) { details in
+                PlanComparison(root: root, file: file, revision: revision, inputCheck: plan["inputCheck"], swiftInputs: plan["swiftInputs"] == "yes") { details in
                     check = CheckRequest(details: details, file: file, originalRequest: nil)
                 }
             }

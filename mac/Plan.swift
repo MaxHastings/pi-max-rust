@@ -143,6 +143,7 @@ struct PlanComparison: View {
     let file: String
     let revision: String
     let inputCheck: String?
+    let swiftInputs: Bool
     let reviewTests: (Fields) -> Void
     @State private var inputResult = ""
     @State private var matched = false
@@ -162,8 +163,8 @@ struct PlanComparison: View {
             if matched, let inputCheck {
                 Divider()
                 Text(verbatim: "Last saved proposal copy · " + inputCheck).bold()
-                Text("Compare Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches. Reads up to 512 entries and 8 MiB locally. Excludes tools and dependencies.")
-                Button("Compare Cargo inputs") {
+                Text(swiftInputs ? "Compare visible Swift files and up to one bridging header in this folder. Reads up to 512 entries and 8 MiB locally. Excludes tools and SDKs." : "Compare Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches. Reads up to 512 entries and 8 MiB locally. Excludes tools and dependencies.")
+                Button(swiftInputs ? "Compare Swift inputs" : "Compare Cargo inputs") {
                     let reply = call(["op":"compare_inputs", "root":root, "file":file, "revision":revision])
                     inputResult = reply["status"] ?? reply["error"] ?? "Comparison unavailable."
                 }
@@ -174,7 +175,7 @@ struct PlanComparison: View {
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                if matched {
+                if matched && !file.hasSuffix(".swift") {
                     Button("Review Cargo tests…") {
                         let preview = call(["op":"check_preview", "root":root, "suite":"library",
                                             "changeId":"", "linkedFile":file, "planRevision":revision])

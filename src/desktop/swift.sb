@@ -1,0 +1,2 @@
+(allow process-exec (subpath "/Applications/Xcode.app/Contents/Developer"))
+(allow file-read* file-map-executable (subpath "/Applications/Xcode.app/Contents/SharedFrameworks"))

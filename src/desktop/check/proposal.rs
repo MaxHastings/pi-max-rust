@@ -1,4 +1,4 @@
-//! An explicit copy of a bounded, single-package Cargo input set. Collect
+//! An explicit copy of bounded inputs for a local check. Collect
 //! bytes before launch so the bytes reviewed by digest are the ones staged.
 use crate::desktop::evidence;
 use std::collections::BTreeMap;
@@ -8,7 +8,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const LIMIT: usize = 8 * 1024 * 1024;
-const TOO_LARGE: &str = "Proposal checks support up to 512 entries and 8 MiB of Cargo inputs.";
+const TOO_LARGE: &str = "Proposal checks support up to 512 entries and 8 MiB of inputs.";
 
 pub(super) struct Proposal {
     pub id: String,
@@ -84,6 +84,77 @@ impl Proposal {
                 paths.push(name);
             }
         }
+        Self::read_inputs(root, paths, change)
+    }
+
+    // One flat module. No manifests, package plugins, recursive search or
+    // project-supplied build options. A solitary header is the bridge.
+    fn swift_inputs(
+        root: &Path,
+        target: &str,
+        change: Option<(&str, &str, &str)>,
+    ) -> Result<BTreeMap<String, Vec<u8>>, String> {
+        evidence::check_path(target)?;
+        if !target.ends_with(".swift") {
+            return Err("Choose a Swift proposal.".into());
+        }
+        let parent = target.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let folder = evidence::directory(root, parent)?;
+        let mut paths = Vec::new();
+        let mut header = false;
+        for (index, entry) in fs::read_dir(folder).map_err(|e| e.to_string())?.enumerate() {
+            if index >= 512 {
+                return Err(TOO_LARGE.into());
+            }
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            if crate::is_hidden_search_entry(&name) {
+                continue;
+            }
+            let name = name.to_str().ok_or("Unsupported name in Swift folder.")?;
+            if !name.ends_with(".swift") && !name.ends_with(".h") {
+                continue;
+            }
+            if name.ends_with(".h") && std::mem::replace(&mut header, true) {
+                return Err(
+                    "Swift checks support at most one bridging header in the folder.".into(),
+                );
+            }
+            let path = Path::new(parent).join(name).to_string_lossy().into_owned();
+            evidence::check_path(&path)?;
+            if !super::super::edit::displayable(&path) {
+                return Err("Unsupported Swift input name.".into());
+            }
+            paths.push(path);
+        }
+        if !paths.iter().any(|p| p == target) {
+            return Err("Swift target missing from the folder.".into());
+        }
+        Self::read_inputs(root, paths, change)
+    }
+
+    pub fn swift(
+        root: &Path,
+        id: &str,
+        target: &str,
+        original: &str,
+        proposed: &str,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            id: id.into(),
+            target: target.into(),
+            files: Self::swift_inputs(root, target, Some((target, original, proposed)))?,
+        })
+    }
+
+    pub fn swift_digest(root: &Path, file: &str) -> Result<String, String> {
+        Ok(Self::fingerprint(&Self::swift_inputs(root, file, None)?))
+    }
+
+    fn read_inputs(
+        root: &Path,
+        paths: Vec<String>,
+        change: Option<(&str, &str, &str)>,
+    ) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let mut remaining = LIMIT;
         let mut files = BTreeMap::new();
         for name in paths {

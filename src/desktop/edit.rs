@@ -455,6 +455,16 @@ impl Review {
             return Err("Review the current proposal first.".into());
         }
         self.target.check()?;
+        if suite == "swift" {
+            return super::check::Check::swift(
+                self.target.root.clone(),
+                home,
+                id,
+                &self.target.file,
+                &self.target.original,
+                &self.proposed.text,
+            );
+        }
         super::check::Check::prepare(self.target.root.clone(), home, suite, None)?.with_proposal(
             id,
             &self.target.file,

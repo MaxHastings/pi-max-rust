@@ -110,12 +110,17 @@ impl<'a> Plan<'a> {
         if let Some(c) = &self.comparison {
             result["comparison"] = json!(c.file);
             if let Some(inputs) = &c.inputs {
-                let suite = if inputs.library_only {
+                let suite = if inputs.swift {
+                    result["swiftInputs"] = json!("yes");
+                    "Swift type check"
+                } else if inputs.library_only {
                     "Library only"
                 } else {
                     "Project tests"
                 };
-                let outcome = if inputs.success {
+                let outcome = if inputs.swift && inputs.success {
+                    "Compiler exited successfully"
+                } else if inputs.success {
                     "Cargo exited successfully"
                 } else {
                     "Failed or interrupted"
@@ -177,8 +182,14 @@ impl<'a> Plan<'a> {
         if !self.matches(root, revision, file)? {
             return Err("The saved file differs. Review it before comparing other inputs.".into());
         }
-        let matches = inputs.matches(root)?;
-        let status = if matches {
+        let matches = inputs.matches(root, file)?;
+        let status = if inputs.swift {
+            if matches {
+                "Swift inputs match the saved copy fingerprint."
+            } else {
+                "Swift inputs differ from the saved copy."
+            }
+        } else if matches {
             "Cargo input names and contents match the saved copy fingerprint."
         } else {
             "Cargo inputs differ from the saved copy. Check the current project before relying on the old result."
