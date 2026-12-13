@@ -60,7 +60,8 @@
 //! a direction saved or a root file added while the consent window was open is never
 //! sent. The reply is then read in full in its own read-only proposal window
 //! (`review_proposal`): the explanation and the `Task:` line verbatim in a
-//! scrollable non-editable panel, with Cancel, Done and "Correct the proposal",
+//! scrollable non-editable panel, with Cancel, Done, "Correct the proposal" and
+//! "Ask for the exact change",
 //! and its wording states that the proposal itself changed nothing and nothing was
 //! executed - so the full recommendation is readable in this Mac session without
 //! the terminal. "Correct the proposal" opens a correction box with the proposal
@@ -74,7 +75,19 @@
 //! window ends the run, and an earlier clarification, if there was one, is kept:
 //! a correction of a proposal that already answered a question carries that question
 //! and the answer already given in the follow-up, so the consent window names them
-//! verbatim and the request does not lose them. The task section never claims a
+//! verbatim and the request does not lose them. "Ask for the exact change" is the
+//! no-typed continuation: the click opens no box and types nothing, and the
+//! follow-up resends the same proposal verbatim over the same snapshot with the
+//! fixed [`pi_max::review::PROPOSAL_ASK_REQUEST`] text asking the model for the
+//! exact change, a fresh send-consent window names the proposal, that new text and
+//! any preserved clarification verbatim before its explicit Send, and only that
+//! Send runs the follow-up turn; Cancel there is final and its stop line names the
+//! requests that already happened. Every follow-up - the answer, the correction and
+//! the ask - takes the one [`send_follow_up`] path, so the consent window, the Send
+//! line and the stop line are built once and name the same pieces: a correction is
+//! reported as the proposal and the typed correction, never as a question and an
+//! answer this run never gave, and an ask is never reported as a typed correction.
+//! The task section never claims a
 //! missing `Task:` line where one was there and only refused: a fenced reply whose
 //! `Task:` line the rules rejected is shown as `Task: none accepted` with the rule
 //! that refused it, and the resend and the consent name that same account.
@@ -132,7 +145,15 @@
 //! URL, model, direction and hit lines, then press Send and read the corrected
 //! proposal in the window, even when its reply carries no `Task:` line; press
 //! Cancel in either window and confirm the stop line names the request that
-//! already happened. Run the same
+//! already happened *and* names the proposal and your typed correction as the
+//! pieces that were not sent - not a question this run never answered. If the proposal needs more precision rather than a typed
+//! correction, press "Ask for the exact change" in the proposal window - it opens
+//! no box and types nothing - check that the consent window names the proposal
+//! verbatim, the fixed ask text about the exact change and, when the run already
+//! answered a question, that question and answer, then press Send and read the
+//! follow-up proposal; press Cancel in either window and confirm the stop line
+//! says the follow-up was not made and names the requests that already happened.
+//! Run the same
 //! flow without `PI_MAX_CHAT_URL` set: the search and the results window still work, and
 //! the run then stops before sending with success, naming the missing setting and the
 //! saved task rather than failing. Leave the search
@@ -151,7 +172,7 @@ use pi_max::proposal::{
 };
 use pi_max::review::{
     review_clarification, review_proposal, review_quoted_lines, review_send_consent,
-    review_send_consent_with_answer, ProposalReview,
+    review_send_consent_with_answer, ProposalReview, PROPOSAL_ASK_REQUEST,
 };
 use pi_max::{
     approved_task_file, inspect_project, quoted_lines_named_by, read_approved_task,
@@ -414,22 +435,15 @@ fn run() -> Result<(), String> {
 /// follow-up resends the question with the answer, so both are shown - and only an
 /// explicit Send continues the same discovery turn over the same snapshot with
 /// `follow_up = Some((question, answer))`. Nothing is read from disk here, so the
-/// consented values are exactly what leaves the machine.
+/// consented values are exactly what leaves the machine. The follow-up and the
+/// answer ride the one [`send_follow_up`] path the correction and ask continuations
+/// use, so this branch cannot disclose or cancel differently from them.
 fn clarify_then_send(
     snapshot: ConsentedSnapshot<'_>,
     question: &str,
     config: &ChatConfig,
     saved_note: &str,
 ) -> Result<(), String> {
-    let ChatConfig { url, model, token } = config;
-    let ConsentedSnapshot {
-        project: _,
-        goal,
-        entry_names,
-        excerpt,
-        selected,
-        dropped,
-    } = snapshot;
     println!("The reply asked a question; opening the clarification window.");
     let answer = match review_clarification(question) {
         Some(answer) => answer,
@@ -449,43 +463,20 @@ fn clarify_then_send(
         answer: answer.clone(),
     };
 
-    let entries: Vec<String> = entry_names
-        .iter()
-        .map(|name| name.to_string_lossy().into_owned())
-        .collect();
-    let follow_up = FollowUp::answer(question, answer.as_str());
-    match review_send_consent_with_answer(
-        url,
-        model,
-        &goal.text,
-        &entries,
-        selected,
-        dropped,
-        Some(follow_up),
+    // One path for every follow-up turn: the consent window names this follow-up,
+    // the Send line and the stop line name the same pieces, and the request sends
+    // exactly the value the reviewer approved.
+    let proposal = match send_follow_up(
+        snapshot,
+        FollowUp::answer(question, answer.as_str()),
+        "the model's question and the typed answer",
+        config,
+        saved_note,
     ) {
-        Some(()) => {}
-        None => {
-            // Honest receipt: the follow-up is not sent, but the first discovery
-            // request already happened and already carried the direction, entry
-            // names and hit lines, so the line says which request happened.
-            let line = follow_up_stopped_note("Cancelled in the consent window", saved_note);
-            println!("{line}");
-            return Ok(());
-        }
-    }
-    println!(
-        "Send clicked: continuing the same discovery turn with the question and the typed answer."
-    );
-
-    let proposal = discover_from_snapshot(
-        goal,
-        entry_names,
-        Intent::Build,
-        Some(excerpt),
-        Some(follow_up),
-        |prompt| complete(url, model, token, prompt),
-    )
-    .map_err(|err| format!("{err}. {saved_note}"))?;
+        Ok(Some(proposal)) => proposal,
+        Ok(None) => return Ok(()),
+        Err(message) => return Err(message),
+    };
     // The follow-up reply is read in the same proposal window as the direct path,
     // including its correction branch: even when no `Task:` line parsed here, the
     // window shows the reply verbatim, and a correction goes over the same snapshot.
@@ -494,19 +485,23 @@ fn clarify_then_send(
     read_proposals(snapshot, proposal, config, saved_note, Some(&clarified))
 }
 
-/// Read the proposal in the window, and while "Correct the proposal" keeps being
-/// chosen, correct it over the same snapshot without starting over.
+/// Read the proposal in the window, and while "Correct the proposal" or "Ask for
+/// the exact change" keeps being chosen, continue it over the same snapshot
+/// without starting over.
 ///
 /// Done acknowledges the reply and the run ends with the receipt; Cancel
-/// acknowledges nothing and ends the run, keeping the earlier save; "Correct the
-/// proposal" types a correction, and [`correct_then_send`] continues the run: a
-/// fresh send-consent window names the proposal being corrected and the typed
-/// correction verbatim, and only an explicit Send runs one follow-up turn over the
-/// same snapshot. `clarification` is the exchange this run already had, when it had
-/// one: it rides along with every correction, so the consent window names it and the
-/// request keeps the question and the answer already given. The corrected reply is
-/// then read in the same window even when no `Task:` line was accepted - the panel
-/// says which of the two happened, `Task: none` for a reply with no `Task:` line and
+/// acknowledges nothing and ends the run, keeping the earlier save. Both
+/// continuations take the one [`send_follow_up`] path and differ only in the
+/// follow-up they build: "Correct the proposal" carries the proposal verbatim the
+/// correction box already showed together with the typed correction, and "Ask for
+/// the exact change" carries that same proposal verbatim together with the fixed
+/// ask text the click adds and nothing typed. `clarification` is the exchange this
+/// run already had, when it had one: [`clarified_pair`] puts it on the follow-up and
+/// [`continuation_pieces`] names it, so the consent window, the Send line and the
+/// stop line all name the same pieces and neither continuation can describe the
+/// pieces the other sends. The corrected or
+/// asked reply is then read in the same window even when no `Task:` line was accepted -
+/// the panel says which of the two happened, `Task: none` for a reply with no `Task:` line and
 /// `Task: none accepted` for one whose visible line the rules refused - so the
 /// actual before and after stay readable here without retyping the goal or naming
 /// source lines, and each correction gets its own fresh consent. The reply is
@@ -551,14 +546,38 @@ fn read_proposals(
             }
             Some(ProposalReview::Correction { typed, proposal }) => {
                 // The verbatim the box showed is reused as the resend, so it is
-                // assembled once and nothing is printed until the run resolves.
-                current = match correct_then_send(
+                // assembled once and nothing is printed until the run resolves. The
+                // follow-up and the words naming its pieces are built together from
+                // the preserved exchange, so the consent, the Send line and the stop
+                // line name the same pieces.
+                current = match send_follow_up(
                     snapshot,
-                    &typed,
-                    &proposal,
+                    FollowUp::correcting(&proposal, &typed, clarified_pair(clarification)),
+                    &continuation_pieces("the typed correction", clarification),
                     config,
                     saved_note,
-                    clarification,
+                ) {
+                    Ok(Some(proposal)) => proposal,
+                    Ok(None) => return Ok(()),
+                    Err(message) => return Err(message),
+                };
+            }
+            Some(ProposalReview::Ask { proposal }) => {
+                // The click typed nothing: the same verbatim is resent with the
+                // fixed ask text, over the same snapshot, after fresh consent.
+                current = match send_follow_up(
+                    snapshot,
+                    FollowUp {
+                        earlier: &proposal,
+                        typed: PROPOSAL_ASK_REQUEST,
+                        clarification: clarified_pair(clarification),
+                    },
+                    &continuation_pieces(
+                        "the ask text the click adds, nothing typed",
+                        clarification,
+                    ),
+                    config,
+                    saved_note,
                 ) {
                     Ok(Some(proposal)) => proposal,
                     Ok(None) => return Ok(()),
@@ -569,27 +588,28 @@ fn read_proposals(
     }
 }
 
-/// One correction of one shown proposal: consent first, then the follow-up turn
-/// over the same snapshot.
+/// One follow-up turn over the consented snapshot: fresh consent, then the send.
 ///
-/// `before` is the proposal verbatim the correction box already showed - handed back
-/// by [`pi_max::review::review_proposal`], not assembled again here - and the
-/// follow-up carries that text with the typed `correction`, so the request carries
-/// exactly what the fresh consent window named. `clarification` is the earlier
-/// exchange this run already had: it is carried on the follow-up, named in the
-/// consent window and sent again in the request, so correcting a proposal does not
-/// lose the question it answered or the answer already given. `Ok(None)` ends the
-/// run - cancelled in the consent window, with the receipt naming the request that
-/// already happened. `Ok(Some(proposal))` is the corrected reply, parsed the same way
+/// This is the only path a follow-up takes, so the answer to a question, a
+/// correction of a proposal and the no-typed ask cannot drift apart in what they
+/// disclose, what stays on this machine, or what cancelling does. `follow_up` is one
+/// value for both the consent window and the request, so what the reviewer approved
+/// is exactly what is sent, and `pieces` - built by [`continuation_pieces`] for a
+/// proposal continuation - names the same pieces in the Send line and in the stop
+/// line. Nothing is read from disk here: the consented direction, entry names and
+/// hit lines are exactly what leaves the machine, and nothing else is sent.
+///
+/// `Ok(None)` ends the run - cancelled in the consent window, with the receipt
+/// naming the pieces that were not sent and the requests that already happened; that
+/// cancel is final. `Ok(Some(proposal))` is the follow-up reply, parsed the same way
 /// as every other turn: a reply with no accepted `Task:` line yields no task, and
 /// nothing here weakens that or writes anything.
-fn correct_then_send(
+fn send_follow_up(
     snapshot: ConsentedSnapshot<'_>,
-    correction: &str,
-    before: &str,
+    follow_up: FollowUp<'_>,
+    pieces: &str,
     config: &ChatConfig,
     saved_note: &str,
-    clarification: Option<&Clarification>,
 ) -> Result<Option<Proposal>, String> {
     let ChatConfig { url, model, token } = config;
     let ConsentedSnapshot {
@@ -604,16 +624,11 @@ fn correct_then_send(
         .iter()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    let clarified = clarification.map(|c| (c.question.as_str(), c.answer.as_str()));
-    // One value for both the consent window and the request, so what the reviewer
-    // approved is exactly what is sent - the proposal verbatim the box already
-    // showed, the correction and, when there was one, the preserved clarification.
-    let follow_up = FollowUp::correcting(before, correction, clarified);
 
     // Fresh informed consent: the window names the exact URL and model, the
-    // direction, the entry names, every hit line, the proposal being corrected,
-    // the typed correction and the preserved clarification - every piece this
-    // request carries. Cancel, Escape and the window close send nothing.
+    // direction, the entry names, every hit line, and every piece of the follow-up -
+    // the model's earlier text, the reviewer's message and, when there was one, the
+    // preserved clarification. Cancel, Escape and the window close send nothing.
     match review_send_consent_with_answer(
         url,
         model,
@@ -625,23 +640,16 @@ fn correct_then_send(
     ) {
         Some(()) => {}
         None => {
-            // Honest receipt: the correction is not sent, but the requests that
-            // already happened in this run stand, so the line names them.
-            let line = follow_up_stopped_note("Cancelled in the consent window", saved_note);
+            // Honest receipt: the follow-up is not sent, but the requests that
+            // already happened in this run stand, so the line names them and names
+            // the pieces this follow-up would have carried, and nothing else.
+            let line =
+                follow_up_stopped_note("Cancelled in the consent window", pieces, saved_note);
             println!("{line}");
             return Ok(None);
         }
     }
-    match clarified {
-        Some((_, _)) => println!(
-            "Send clicked: continuing the same discovery turn with the proposal, the typed \
-             correction and the earlier question and answer."
-        ),
-        None => println!(
-            "Send clicked: continuing the same discovery turn with the proposal and the typed \
-             correction."
-        ),
-    }
+    println!("Send clicked: continuing the same discovery turn with {pieces}.");
 
     let proposal = discover_from_snapshot(
         goal,
@@ -653,6 +661,31 @@ fn correct_then_send(
     )
     .map_err(|err| format!("{err}. {saved_note}"))?;
     Ok(Some(proposal))
+}
+
+/// The preserved exchange as a follow-up carries it: `None` when this run never
+/// answered a question, so no continuation can put a question or an answer on the
+/// request that was never given.
+fn clarified_pair(clarification: Option<&Clarification>) -> Option<(&str, &str)> {
+    clarification.map(|c| (c.question.as_str(), c.answer.as_str()))
+}
+
+/// The pieces one proposal continuation carries, named once: the proposal verbatim
+/// the window already showed, the reviewer's own message, and - when this run
+/// already answered a question - the preserved question and answer.
+///
+/// Both continuations build their list here, from their own message and the
+/// preserved exchange, and the same list is what the Send line and the stop line
+/// name while the consent window names the follow-up those pieces come from. So a
+/// correction is never reported as resending a question this run never answered, and
+/// an ask is never reported as a typed correction. Pure formatting: nothing is read,
+/// written or sent.
+fn continuation_pieces(message: &str, clarification: Option<&Clarification>) -> String {
+    if clarification.is_some() {
+        format!("the proposal verbatim, {message}, and the earlier question and answer")
+    } else {
+        format!("the proposal verbatim and {message}")
+    }
 }
 
 /// The exchange this run already answered: the model's question and the answer the
@@ -705,18 +738,22 @@ fn proposal_cancelled_note(saved_note: &str) -> String {
     )
 }
 
-/// The line for a run stopped before the follow-up request: `reason` names what
-/// happened, the follow-up (the model's question and the typed answer) did not go
-/// out, and the receipt says which request already happened - the first discovery
-/// request, made earlier in this run, which carried the direction, the entry names
-/// and the hit lines. Cancelling here cannot claim nothing left the machine: the
-/// first request already did.
-fn follow_up_stopped_note(reason: &str, saved_note: &str) -> String {
+/// The line for a run stopped before a follow-up request: `reason` names what
+/// happened and `pieces` names, from the one follow-up value, exactly what that
+/// request would have carried.
+///
+/// Every follow-up - the answer to a question, a correction of a proposal and the
+/// no-typed ask - stops here, so the receipt can never describe pieces this run
+/// never sent: a correction is reported as the proposal and the correction, never
+/// as a question and an answer, and an ask is never reported as a typed correction.
+/// Cancelling cannot claim nothing left the machine either: the requests that
+/// already happened stand, and the cancel is final.
+fn follow_up_stopped_note(reason: &str, pieces: &str, saved_note: &str) -> String {
     format!(
-        "{reason}: the follow-up request was not made, so the model's question and the typed \
-         answer were not sent again. The first discovery request was already made earlier in this \
-         run and already carried the direction, the entry names and the hit lines; nothing after \
-         this point sends anything further. {saved_note}"
+        "{reason}: the follow-up request was not made, so {pieces} were not sent again. The \
+         first discovery request was already made earlier in this run and already carried the \
+         direction, the entry names and the hit lines, and every request made after it stands; \
+         nothing after this point sends anything further. {saved_note}"
     )
 }
 
@@ -1181,7 +1218,12 @@ mod tests {
     #[test]
     fn the_follow_up_stop_line_names_the_request_that_already_happened() {
         let saved_note = saved_note(std::path::Path::new("/tmp/task.json"), true);
-        let line = follow_up_stopped_note("Cancelled in the consent window", &saved_note);
+        // The answer branch's pieces: the question and the typed answer.
+        let line = follow_up_stopped_note(
+            "Cancelled in the consent window",
+            "the model's question and the typed answer",
+            &saved_note,
+        );
 
         assert!(line.starts_with("Cancelled in the consent window:"));
         assert!(line.contains("the follow-up request was not made"));
@@ -1197,6 +1239,122 @@ mod tests {
         assert!(clarified.contains("the follow-up request was not made"));
         assert!(clarified.contains("The first discovery request was already made"));
         assert!(clarified.contains(&saved_note));
+    }
+
+    /// The reported problem: the correction's cancellation receipt still described
+    /// "the model's question and the typed answer" - a question this run never
+    /// answered - because the correction branch borrowed the answer branch's
+    /// wording. Both continuations now name their own pieces from the one list the
+    /// follow-up carries, so neither can report the other's pieces.
+    #[test]
+    fn a_continuation_stop_line_never_describes_pieces_it_never_carries() {
+        let saved_note = saved_note(std::path::Path::new("/tmp/task.json"), true);
+
+        // A correction of a proposal this run never asked a question about.
+        let correction = follow_up_stopped_note(
+            "Cancelled in the consent window",
+            &continuation_pieces("the typed correction", None),
+            &saved_note,
+        );
+        assert!(
+            correction.contains("the proposal verbatim and the typed correction"),
+            "{correction}"
+        );
+        // No question and no answer this run never gave is described as sent.
+        assert!(!correction.contains("the model's question"), "{correction}");
+        assert!(!correction.contains("the typed answer"), "{correction}");
+        // The requests that already happened are named, not denied, and the
+        // earlier save stands.
+        assert!(correction.contains("The first discovery request was already made"));
+        assert!(correction.contains(&saved_note));
+        assert!(!correction.contains("nothing was written"), "{correction}");
+
+        // The ask continuation names the ask text, and never a typed correction.
+        let ask = follow_up_stopped_note(
+            "Cancelled in the consent window",
+            &continuation_pieces("the ask text the click adds, nothing typed", None),
+            &saved_note,
+        );
+        assert!(
+            ask.contains("the proposal verbatim and the ask text"),
+            "{ask}"
+        );
+        assert!(!ask.contains("typed correction"), "{ask}");
+        assert!(!ask.contains("the model's question"), "{ask}");
+
+        // With the preserved exchange the earlier question and answer *are* in the
+        // follow-up, so the same line names them without overclaiming.
+        let kept = Clarification {
+            question: "Which window did you mean?".to_string(),
+            answer: "The search window.".to_string(),
+        };
+        let pieces = continuation_pieces("the typed correction", Some(&kept));
+        assert!(
+            pieces.contains("the earlier question and answer"),
+            "{pieces}"
+        );
+        let with_clarification =
+            follow_up_stopped_note("Cancelled in the consent window", &pieces, &saved_note);
+        assert!(with_clarification.contains(&pieces), "{with_clarification}");
+    }
+
+    /// The nearby case, checked the other way: the pieces a continuation names are
+    /// the pieces its own follow-up carries into the consent window, so the
+    /// correction never borrows the answer's wording and the ask never borrows the
+    /// correction's. Only the wording is built here - nothing is sent or read.
+    #[test]
+    fn each_continuation_names_the_pieces_its_own_follow_up_carries() {
+        let matches = vec![pi_max::SearchMatch {
+            relative_path: "src/lib.rs".to_string(),
+            line_number: 1,
+            line: "fn main() {}".to_string(),
+        }];
+        let before = pi_max::review::proposal_verbatim("why", Some("Task"), TaskLine::Accepted);
+        let correction = "Keep the search window's focus.";
+
+        let correction_pieces = continuation_pieces("the typed correction", None);
+        let (_headline, body) = pi_max::review::send_consent_texts_with_answer(
+            "https://example.invalid",
+            "demo-model",
+            "the direction",
+            &["src".to_string()],
+            &matches,
+            0,
+            FollowUp::correcting(&before, correction, None),
+        );
+        // The consent names the typed correction and the proposal, and not the ask
+        // text this continuation never sends.
+        assert!(body.contains(correction), "{body}");
+        assert!(body.contains(&before), "{body}");
+        assert!(!body.contains(PROPOSAL_ASK_REQUEST), "{body}");
+        assert!(
+            correction_pieces.contains("the typed correction"),
+            "{correction_pieces}"
+        );
+        assert!(
+            !correction_pieces.contains("question"),
+            "{correction_pieces}"
+        );
+
+        let ask_pieces = continuation_pieces("the ask text the click adds, nothing typed", None);
+        let (_headline, ask_body) = pi_max::review::send_consent_texts_with_answer(
+            "https://example.invalid",
+            "demo-model",
+            "the direction",
+            &["src".to_string()],
+            &matches,
+            0,
+            FollowUp {
+                earlier: &before,
+                typed: PROPOSAL_ASK_REQUEST,
+                clarification: None,
+            },
+        );
+        // The ask's consent names the fixed ask text verbatim, and the pieces name
+        // that same text as the message this continuation adds.
+        assert!(ask_body.contains(PROPOSAL_ASK_REQUEST), "{ask_body}");
+        assert!(ask_pieces.contains("the ask text"), "{ask_pieces}");
+        assert!(!ask_pieces.contains("typed correction"), "{ask_pieces}");
     }
 
     /// The local-only case: with no chat configuration the missing setting is named as the

@@ -742,12 +742,14 @@ pub fn send_consent_texts(
 
 /// The same wording as [`send_consent_texts`], plus the follow-up conversation:
 /// when the request continues the model's question or the proposal the reviewer is
-/// correcting, the model's earlier text and the reviewer's typed answer or
-/// correction are named verbatim alongside the direction, the entry names and the
-/// hit lines - the request carries both, so the reviewer sees every piece of
-/// conversation text that would leave the machine before the send. A follow-up
-/// carrying a preserved `clarification` names that earlier question and the answer
-/// already given to it as well, verbatim, because the request carries them too.
+/// correcting, the model's earlier text and the reviewer's typed answer, typed
+/// correction or ask text - the text the "Ask for the exact change" click adds,
+/// [`PROPOSAL_ASK_REQUEST`] - are named verbatim alongside the direction, the
+/// entry names and the hit lines - the request carries both, so the reviewer
+/// sees every piece of conversation text that would leave the machine before
+/// the send. A follow-up carrying a preserved `clarification` names that earlier
+/// question and the answer already given to it as well, verbatim, because the
+/// request carries them too.
 pub fn send_consent_texts_with_answer(
     url: &str,
     model: &str,
@@ -839,7 +841,9 @@ fn send_consent_body(
             "The model's earlier text from the turn you are answering or correcting - its \n\
              question or proposal - sent verbatim again in this request:\n\
              {earlier}\n\n\
-             Your answer or correction, sent verbatim, every character you typed:\n\
+             Your answer, correction or ask text - typed by you, or the text the \
+             \"Ask for the exact change\" click adds - sent verbatim, exactly as it \
+             will be sent:\n\
              {typed}\n\n",
             earlier = follow_up.earlier,
             typed = follow_up.typed
@@ -946,8 +950,8 @@ pub fn send_consent_window_with_answer(
     }
     if follow_up.is_some() {
         informative.push_str(
-            " The model's earlier text and your typed answer or correction are listed verbatim \
-             in the panel below as well.",
+            " The model's earlier text and your typed answer, correction or ask text are \
+             listed verbatim in the panel below as well.",
         );
     }
     // The preserved clarification is named in the body too, so the reviewer knows
@@ -990,7 +994,7 @@ pub fn review_send_consent(
 
 /// The same send-consent window for a follow-up turn: `follow_up` carries the
 /// model's earlier text (its question, or the proposal the reviewer is correcting),
-/// the reviewer's typed answer or correction, and the preserved earlier question and
+/// the reviewer's typed answer, typed correction or ask text, and the preserved earlier question and
 /// answer when the run already answered one, and every piece is named verbatim in
 /// the listing, so nothing leaves the machine before the reviewer has seen the
 /// URL, the model, the direction, the hit lines, the earlier text, the typed text
@@ -1155,9 +1159,10 @@ pub fn suggested_check_texts() -> String {
 
 /// What the proposal window resolved to.
 ///
-/// [`ProposalReview::Acknowledged`] and the `None` answer of [`review_proposal`]
-/// carry nothing; the typed correction and the proposal it corrects are only on
-/// [`ProposalReview::Correction`].
+/// [`ProposalReview::Acknowledged`], [`ProposalReview::Ask`] and the `None`
+/// answer of [`review_proposal`] carry no typed text; [`ProposalReview::Correction`]
+/// and [`ProposalReview::Ask`] each carry the proposal verbatim the window
+/// showed, so the caller resends and names that same text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProposalReview {
     /// Done was clicked: the reviewer acknowledged the reply. Nothing was acted on.
@@ -1175,6 +1180,19 @@ pub enum ProposalReview {
         /// The proposal being corrected, verbatim, exactly as the box showed it.
         proposal: String,
     },
+    /// "Ask for the exact change" was clicked: the continuation needs no typed
+    /// text, so no correction box is opened and nothing is typed.
+    ///
+    /// `proposal` is the same proposal verbatim the window showed - assembled
+    /// once, by [`review_proposal`], and handed back so the caller resends and
+    /// names that same text instead of assembling a second copy of it. The
+    /// caller still owes the reviewer a fresh send-consent window, which names
+    /// the new [`PROPOSAL_ASK_REQUEST`] text the click adds, before any request
+    /// carries the continuation.
+    Ask {
+        /// The proposal being continued, verbatim, exactly as the window showed it.
+        proposal: String,
+    },
 }
 
 /// The button the proposal window uses to ask for a correction. The wording names
@@ -1182,6 +1200,25 @@ pub enum ProposalReview {
 /// constant. The title carries no "send": the click only opens the correction
 /// box, so it cannot read as the send itself.
 const PROPOSAL_CORRECTION_BUTTON: &str = "Correct the proposal";
+
+/// The button the proposal window uses to ask for the exact change with no
+/// typing. The title carries no "send": the click opens no box and types
+/// nothing, so it cannot read as the send itself.
+const PROPOSAL_ASK_BUTTON: &str = "Ask for the exact change";
+
+/// The one new text the "Ask for the exact change" click adds to the request.
+///
+/// Nothing was typed - the click only returns [`ProposalReview::Ask`] with the
+/// proposal verbatim - so this is the reviewer's message to the model, asking it
+/// to continue the same turn and state the exact change for the proposal it
+/// already gave. The caller still owes the reviewer a fresh send-consent window,
+/// which names this text verbatim alongside the proposal before any explicit
+/// Send, so the new text is disclosed before it leaves the machine. Pure text:
+/// nothing is read, written or sent from it.
+pub const PROPOSAL_ASK_REQUEST: &str = "The reviewer asked for the exact change without \
+     typing a correction. Continue the same turn and state the exact change for the \
+     proposal: quote the source line it would change exactly as it reads now, and give \
+     the replacement text for that line.";
 
 /// The button the correction box acts on. Same account as the clarification
 /// box's button: the click sends nothing and only opens the send-consent window.
@@ -1314,12 +1351,17 @@ fn review_correction_box(mtm: &MainThreadMarker, proposal: &str) -> Option<Strin
 /// Done click returns
 /// [`ProposalReview::Acknowledged`]; "Correct the proposal" opens the correction
 /// box with this proposal verbatim above the editable box, and a non-blank typed
-/// correction returns [`ProposalReview::Correction`] - nothing is sent from
-/// either window, and the caller still owes the reviewer a fresh send-consent
-/// window before any request carries the correction. Cancel, Escape, closing
+/// correction returns [`ProposalReview::Correction`]; "Ask for the exact change"
+/// types nothing and opens no box, and returns [`ProposalReview::Ask`] with this
+/// same proposal verbatim - nothing is sent from
+/// any of these windows, and the caller still owes the reviewer a fresh
+/// send-consent window before any request carries the correction or the ask. The
+/// send-consent window names the new [`PROPOSAL_ASK_REQUEST`] text the ask adds,
+/// verbatim, before its explicit Send. Cancel, Escape, closing
 /// either window and running off the main thread all return `None`, so the run
-/// ends. Nothing is read, written or executed here, and the window's own wording
-/// states that the proposal itself changed nothing and nothing was executed.
+/// ends and a cancel is final. Nothing is read, written or executed here, and
+/// the window's own wording states that the proposal itself changed nothing and
+/// nothing was executed.
 pub fn review_proposal(
     explanation: &str,
     task: Option<&str>,
@@ -1344,18 +1386,23 @@ pub fn review_proposal(
     alert.setAccessoryView(Some(&scroll_view));
 
     // Cancel is the cancel button and the Escape target; Done acknowledges the
-    // reply; "Correct the proposal" opens the correction box. No key equivalent
+    // reply; "Correct the proposal" opens the correction box; "Ask for the exact
+    // change" types nothing and opens nothing. No key equivalent
     // is rebound, so Return activates nothing and the window stays open.
     let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
     let _done: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Done"));
     let _correct: Retained<NSButton> =
         alert.addButtonWithTitle(&NSString::from_str(PROPOSAL_CORRECTION_BUTTON));
+    let _ask: Retained<NSButton> =
+        alert.addButtonWithTitle(&NSString::from_str(PROPOSAL_ASK_BUTTON));
 
     alert.layout();
     raise(&alert.window());
 
     // Only the explicit Done click acknowledges and only the explicit correction
-    // click with a typed correction corrects; everything else ends the run.
+    // click with a typed correction corrects; the ask click returns the
+    // no-typed continuation with the proposal verbatim; everything else ends the
+    // run and a cancel is final.
     let response = alert.runModal();
     if response == NSAlertSecondButtonReturn {
         Some(ProposalReview::Acknowledged)
@@ -1365,6 +1412,13 @@ pub fn review_proposal(
         review_correction_box(&mtm, &shown).map(|typed| ProposalReview::Correction {
             typed,
             proposal: shown,
+        })
+    } else if response == NSAlertThirdButtonReturn + 1 {
+        // AppKit identifies buttons past the third as
+        // NSAlertThirdButtonReturn + n. No typing and no box: the answer carries
+        // the same verbatim proposal the window showed.
+        Some(ProposalReview::Ask {
+            proposal: proposal_verbatim(explanation, task, task_line),
         })
     } else {
         None
@@ -4531,5 +4585,67 @@ mod tests {
         // is not approving a write.
         assert_ne!(file_change_texts(&target), draft_file_texts(&target));
         assert!(!informative.contains("writes this change"), "{informative}");
+    }
+
+    /// The ask button's title and the text it adds: the click types nothing, so
+    /// the added text is the app's own, it asks for the exact change, and the
+    /// consent wording can name it verbatim before the send.
+    #[test]
+    fn the_ask_button_carries_no_typed_text_and_asks_for_the_exact_change() {
+        assert_eq!(PROPOSAL_ASK_BUTTON, "Ask for the exact change");
+        // The title carries no "send": it cannot read as the send itself.
+        assert!(
+            !PROPOSAL_ASK_BUTTON.contains("Send"),
+            "{PROPOSAL_ASK_BUTTON}"
+        );
+        // The added text asks for the exact change and quotes the source line
+        // with its replacement, so the model is asked for the change itself.
+        assert!(
+            PROPOSAL_ASK_REQUEST.contains("exact change"),
+            "{PROPOSAL_ASK_REQUEST}"
+        );
+        assert!(
+            PROPOSAL_ASK_REQUEST.contains("replacement text"),
+            "{PROPOSAL_ASK_REQUEST}"
+        );
+        // The text says nothing was typed, so the request never claims a typed
+        // correction the reviewer never gave.
+        assert!(
+            PROPOSAL_ASK_REQUEST.contains("without typing a correction"),
+            "{PROPOSAL_ASK_REQUEST}"
+        );
+    }
+
+    /// The consent window names every piece of the ask request before the send:
+    /// the proposal verbatim, the added ask text verbatim, and the preserved
+    /// clarification when the run already answered a question. Nothing is sent
+    /// or read here; the check is only the wording the window would show.
+    #[test]
+    fn the_consent_window_names_the_whole_ask_request_before_the_send() {
+        let (headline, body) = send_consent_texts_with_answer(
+            "https://example.invalid",
+            "demo-model",
+            "the saved direction",
+            &["src".to_string()],
+            &[],
+            0,
+            TurnFollowUp {
+                earlier: "the proposal verbatim",
+                typed: PROPOSAL_ASK_REQUEST,
+                clarification: Some(("the earlier question", "the earlier answer")),
+            },
+        );
+        // The destination is named, and the button is the explicit Send.
+        assert!(headline.contains("Send"), "{headline}");
+        assert!(body.contains("https://example.invalid"), "{body}");
+        // The actual proposal and the new ask text are both verbatim, so the
+        // full request is disclosed before the explicit Send.
+        assert!(body.contains("the proposal verbatim"), "{body}");
+        assert!(body.contains(PROPOSAL_ASK_REQUEST), "{body}");
+        // The preserved clarification rides along and is named too.
+        assert!(body.contains("the earlier question"), "{body}");
+        assert!(body.contains("the earlier answer"), "{body}");
+        // Cancel is final: it sends nothing and nothing is written.
+        assert!(body.contains("Cancel or Escape sends nothing"), "{body}");
     }
 }
