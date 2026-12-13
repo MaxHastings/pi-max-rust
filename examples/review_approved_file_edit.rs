@@ -60,9 +60,16 @@
 //! Outcomes are carried in the exit code and reported in one native window after
 //! the decision: a saved change reads back equal to the proposal and exits with
 //! success, and its window headlines the scope - only the file write is saved
-//! and verified, not the task - and shows the exact approved task text,
-//! including the reviewer's edits, in a read-only view to read and copy, kept
-//! separate from the status text and never executed; a refused write or a
+//! and verified, not the task - and shows the reviewer's own wording verbatim and
+//! unclipped in a scrollable read-only view to read and copy, kept separate from
+//! the status text and never executed. A run approved as proposed, with no request
+//! for a fix, shows the exact approved task alone - no diff, no headings and no
+//! mention of fixes - exactly as in the last commit. Once a fix has been requested,
+//! the same view shows the final change approved in that round first, the approved
+//! task second and the requested fixes last, the request list labelled as the
+//! reviewer's own and in the order given. The status itself carries none of the
+//! reviewer's wording and points only to what the view actually holds, so no long
+//! note can crowd it or be mistaken for a check the app ran; a refused write or a
 //! mismatched readback exits with failure; a cancel ends with `file bytes
 //! unchanged` and exits with success, proving the reviewed change was never
 //! applied. A run blocked before proposing says no edit request was
@@ -284,6 +291,10 @@ fn run() -> Result<(), String> {
     // What a later round is correcting: the proposal that was on screen and the
     // note the reviewer typed for it. `None` until a Request fix is answered.
     let mut correction: Option<(String, String)> = None;
+    // Every requested fix note, in the order it was given and unchanged, so the
+    // verified outcome can show the reviewer's own requests in full on the way to
+    // this round without implying any of them was refused.
+    let mut declined_fix_notes: Vec<String> = Vec::new();
 
     // One window per round, under the same approved-task request and the same
     // pinned original bytes throughout.
@@ -411,13 +422,25 @@ fn run() -> Result<(), String> {
                             Readback::Verified => {
                                 println!("The change was applied.");
                                 // The window headlines the scope - only the file write is
-                                // verified, not the task - and shows the exact approved
-                                // task text, including the reviewer's edits, verbatim in
-                                // a read-only view to read and copy. The status stays
-                                // separate from that task text, nothing here is executed,
-                                // and no step is suggested as safe, so the window never
-                                // overstates the run.
-                                review_verified_outcome(&target, &request);
+                                // verified, not the task - and shows the reviewer's own
+                                // wording verbatim and unclipped in a read-only scrollable
+                                // view to read and copy: the exact approved task alone when
+                                // nothing was asked to change, or the final change, the task
+                                // and the requested fixes each under its own line once a
+                                // fix was requested. The status carries none of the
+                                // reviewer's wording and promises only what the view holds,
+                                // so the request list is labelled as their own and never
+                                // presented as a refusal or an app check, and a long note
+                                // scrolls in the view instead of taking over the window.
+                                // Nothing here is executed and no step is suggested as
+                                // safe, so the window never overstates the run.
+                                review_verified_outcome(
+                                    &target,
+                                    &diff,
+                                    &request,
+                                    round,
+                                    &declined_fix_notes,
+                                );
                             }
                             Readback::Mismatched => {
                                 review_outcome(
@@ -495,6 +518,11 @@ fn run() -> Result<(), String> {
                     note.chars().count()
                 );
                 print!("{}", display_safe(&note));
+                // Kept for the outcome window, in the order given and whole, so
+                // the request's ending is shown as typed: this note is the
+                // correction the reviewer asked for after declining the previous
+                // proposal, and it is theirs, not a check this app ran.
+                declined_fix_notes.push(note.clone());
                 correction = Some((proposed, note));
                 round += 1;
             }

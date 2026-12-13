@@ -739,34 +739,135 @@ fn outcome_texts(target: &ChangeTarget<'_>, message: &str, detail: &str) -> (Str
 /// No completion of the task is claimed: the wording never says the task is done
 /// or finished, never claims a step this outcome did not check, and never
 /// suggests which commands are safe. The status text carries none of the task
-/// itself, so it stays distinct from the task view below it.
-pub fn verified_outcome_texts(target: &ChangeTarget<'_>) -> (String, String) {
+/// itself, so it stays distinct from the view below it.
+///
+/// The verification message is app wording only and carries none of the
+/// reviewer's text: not the task, not the diff and not a requested fix. A long
+/// note therefore cannot crowd the status, and a note claiming "tests passed"
+/// cannot look like a check this app ran, because the status takes no reviewer
+/// input at all. The reviewer's own words are shown verbatim in the read-only
+/// view below the status, which is scrollable, so a long note scrolls there
+/// instead of taking over the window (see [`review_verified_outcome`]).
+///
+/// The pointer at the end matches what the view actually holds, so the status
+/// never promises something the reviewer will not find there. Approving the
+/// first proposal with no correction asked for promises only the approved task,
+/// exactly as before: no final change, no section headings and no mention of
+/// fixes that were never requested. Once a request has been made, the pointer
+/// names the final change, the approved task and the requested fixes, each of
+/// which the view then shows in full.
+pub fn verified_outcome_texts(
+    target: &ChangeTarget<'_>,
+    round: usize,
+    declined_fix_notes: &[String],
+) -> (String, String) {
+    let pointer = if declined_fix_notes.is_empty() {
+        "The approved task, including your edits, is shown below unchanged to read and copy."
+    } else {
+        "Below, unchanged to read and copy: the final change you approved, the approved task and \
+         your requested fixes."
+    };
     (
-        "Saved and verified: only the file write".to_string(),
+        format!("Saved and verified: only the file write (round {round})"),
         format!(
-            "The re-read of {resolved} matched the approved proposal, so this write is saved. \
-             No test or command was run. The approved task, including your edits, is shown \
-             below unchanged to read and copy.",
+            "The re-read of {resolved} matched the approved proposal, so this write is saved in \
+             round {round}. No test or command was run. {pointer}",
             resolved = target.resolved.display()
         ),
+    )
+}
+
+/// The reviewer's requested fixes as shown in the read-only view, unclipped and
+/// in the order they were given.
+///
+/// Each note is the reviewer's own wording, verbatim: every character they typed,
+/// line breaks, blank lines and trailing newlines included. Nothing is cut, so a
+/// request whose crucial instruction sits at the end - "keep the owl GREEN 🦉"
+/// after a long paragraph - is read in full rather than stopped at an excerpt
+/// mark. The section is labelled as the reviewer's own requests, so a note saying
+/// "tests passed" stays the reviewer's text and never looks like a verification
+/// this app ran, and it is rendered inside the scrollable view, so one long note
+/// scrolls there instead of growing the window or crowding the status.
+///
+/// Empty when no request was made, so a run approved without any correction has
+/// no request section at all and no hint that one was ever asked for.
+fn requested_fixes_section(declined_fix_notes: &[String]) -> String {
+    if declined_fix_notes.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = declined_fix_notes
+        .iter()
+        .enumerate()
+        .map(|(index, note)| format!("{}. {}", index + 1, note))
+        .collect();
+    format!(
+        "\n\nYour requested fixes, in the order you gave them (your wording, not a check \
+         this app ran):\n{}",
+        listed.join("\n")
+    )
+}
+
+/// The read-only view text below the outcome status.
+///
+/// With no requested fix this is the approved task alone, verbatim and with no
+/// heading, no diff and no labels in front of it: a run approved as proposed has
+/// nothing else to report, so the reviewer can select exactly the task text and
+/// copy it, as before this section existed. Nothing here hints that a fix was
+/// asked for, and no empty heading is left where a list would have been.
+///
+/// Once a request has been made the view holds the final change the reviewer
+/// approved in this round first, then the approved task text, then the
+/// reviewer's requested fixes, each under its own line so the change is distinct
+/// from the task and from the requests. All three are shown verbatim; nothing
+/// here runs, and no section claims a check the app did not make.
+fn outcome_view_texts(
+    approved_change: &str,
+    approved_task: &str,
+    round: usize,
+    declined_fix_notes: &[String],
+) -> String {
+    if declined_fix_notes.is_empty() {
+        // Verbatim and alone: no diff, no heading, no trailing request section.
+        return approved_task.to_string();
+    }
+    let requests = requested_fixes_section(declined_fix_notes);
+    format!(
+        "The final change you approved in round {round}, written verbatim:\n{change}\n\n\
+         The approved task you reviewed and edited:\n{task}{requests}",
+        round = round,
+        change = approved_change,
+        task = approved_task,
+        requests = requests
     )
 }
 
 /// Show the verified outcome window with the approved task text, blocking the
 /// calling main thread.
 ///
-/// The status and the task text stay distinct: the headline and body from
-/// [`verified_outcome_texts`] are the alert's own message and state what was
-/// verified, while the approved task appears below them in a scrollable
-/// read-only text view - exactly the text that was approved, including the
-/// reviewer's edits, with no substitutions - so it can be read and copied even
-/// when it is long. The view is read-only and selectable; nothing in the window
+/// The status and the view below it stay distinct: the headline and body from
+/// [`verified_outcome_texts`] are app wording only - the alert's own message and
+/// what was verified, carrying none of the reviewer's text - while the scrollable
+/// read-only text view below shows the reviewer's own wording verbatim, with no
+/// substitutions and no clipping, so a long request keeps its ending instead of
+/// stopping at an excerpt mark. The view scrolls, so a long note, the diff or the
+/// task stays readable and copyable without taking over the window or being mixed
+/// into the status. The view is read-only and selectable; nothing in the window
 /// runs a command, reads or writes a file, or suggests which of the remaining
-/// steps are safe: the window only reports what the caller already verified.
+/// steps are safe: the window only reports what the caller already verified, and
+/// the labelled request list is the reviewer's own wording, never a check this
+/// app ran.
 ///
 /// Exactly one window is shown per call, with a single OK button that only
-/// dismisses it; off the main thread nothing is shown.
-pub fn review_verified_outcome(target: &ChangeTarget<'_>, approved_task: &str) {
+/// dismisses it; off the main thread nothing is shown. With no requested fix the
+/// view holds the approved task alone - no diff, no headings and no mention of
+/// fixes - and the status points to only that, exactly as before.
+pub fn review_verified_outcome(
+    target: &ChangeTarget<'_>,
+    approved_change: &str,
+    approved_task: &str,
+    round: usize,
+    declined_fix_notes: &[String],
+) {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = match MainThreadMarker::new() {
         Some(mtm) => mtm,
@@ -777,15 +878,20 @@ pub fn review_verified_outcome(target: &ChangeTarget<'_>, approved_task: &str) {
     // visible even when the launching terminal is hidden.
     prepare_application(&app);
 
-    let (message, detail) = verified_outcome_texts(target);
+    let (message, detail) = verified_outcome_texts(target, round, declined_fix_notes);
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Informational);
     alert.setMessageText(&NSString::from_str(&message));
     alert.setInformativeText(&NSString::from_str(&detail));
-    // The approved task is shown below the status, verbatim and unchanged, in
-    // the same read-only scrollable view used for diffs, so long task text
-    // stays readable and copyable without being mixed into the status text.
-    let scroll_view = diff_view(&mtm, approved_task);
+    // Below the status, in the same read-only scrollable view used for diffs: the
+    // approved task alone when nothing was asked to change, or the final change,
+    // the task and the requested fixes each under its own line once a request was
+    // made. All verbatim, unchanged and unclipped, so long text stays readable and
+    // copyable without being mixed into the status text.
+    let scroll_view = diff_view(
+        &mtm,
+        &outcome_view_texts(approved_change, approved_task, round, declined_fix_notes),
+    );
     alert.setAccessoryView(Some(&scroll_view));
 
     // One final acknowledgement: the decision behind this window is already made.
@@ -1445,10 +1551,12 @@ mod tests {
             label: "notes.txt",
             resolved: Path::new("/tmp/demo/project/notes.txt"),
         };
-        let (message, detail) = verified_outcome_texts(&target);
+        // Round 1 approved as proposed, with no request for a fix: the status
+        // points only to the approved task shown below, as before.
+        let (message, detail) = verified_outcome_texts(&target, 1, &[]);
         // The scope is stated in the headline itself, so it is clear at a glance
         // that only the file write is verified and the task as a whole is not.
-        assert_eq!(message, "Saved and verified: only the file write");
+        assert_eq!(message, "Saved and verified: only the file write (round 1)");
         assert!(message.chars().count() <= 60, "{message}");
         // The resolved path stays in the body only, so the headline stays short.
         assert_eq!(
@@ -1474,13 +1582,15 @@ mod tests {
             1,
             "{detail}"
         );
-        // The reviewer can recover the exact approved check from the window: the
-        // body points once to the task text shown below the status, verbatim.
-        assert!(detail.contains("including your edits"), "{detail}");
+        // The reviewer can recover the exact approved task from the window: the
+        // body points once to the view shown below the status, and names nothing
+        // else - no final change and no requested fixes that were never asked for.
         assert!(
-            detail.contains("shown below unchanged to read and copy"),
+            detail.contains("The approved task, including your edits, is shown below unchanged"),
             "{detail}"
         );
+        assert!(!detail.contains("your requested fixes"), "{detail}");
+        assert!(!detail.contains("final change"), "{detail}");
         // The approved task's own steps are not assumed either way: a task may
         // have none, so neither leftover work nor a finished task is claimed,
         // and nothing suggests which commands are safe.
@@ -1501,7 +1611,9 @@ mod tests {
         assert!(!detail.contains(task.trim_end()), "{detail}");
         // Brief: the previous body spent over 400 characters to say what one
         // sentence says here, and the match and the save are each stated once.
-        assert!(detail.chars().count() <= 220, "{detail}");
+        // The cap grew by one sentence because the body now also points to the
+        // final change shown below, not only to the task text.
+        assert!(detail.chars().count() <= 250, "{detail}");
         assert_eq!(detail.matches("saved").count(), 1, "{detail}");
         assert_eq!(detail.matches("approved proposal").count(), 1, "{detail}");
 
@@ -1511,12 +1623,182 @@ mod tests {
             label: "notes.txt",
             resolved: Path::new("/tmp/demo/project/2024/notes/approved/notes.txt"),
         };
-        let (_, nested_detail) = verified_outcome_texts(&nested);
-        assert!(nested_detail.chars().count() <= 250, "{nested_detail}");
+        let (_, nested_detail) = verified_outcome_texts(&nested, 1, &[]);
+        assert!(nested_detail.chars().count() <= 280, "{nested_detail}");
         assert!(
             nested_detail.contains("matched the approved proposal"),
             "{nested_detail}"
         );
+    }
+
+    #[test]
+    fn the_verified_outcome_status_names_the_round_and_carries_no_reviewer_text() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        // Round 3 after two Request fix rounds: the headline names which round
+        // was approved, so a round number alone cannot be mistaken for another.
+        let notes = ["tighten the retry note".to_string()];
+        let (message, detail) = verified_outcome_texts(&target, 3, &notes);
+        assert!(message.contains("round 3"), "{message}");
+        assert!(detail.contains("round 3"), "{detail}");
+        // Refusal wording never appears in this outcome: the requests were made
+        // by the reviewer and kept, not refused by the app.
+        assert!(!detail.contains("declined"), "{detail}");
+        assert!(!detail.contains("Declined"), "{detail}");
+        // The verification message is app wording only. It takes no reviewer
+        // input, so nothing a reviewer typed can appear in it - not a task, not a
+        // diff, and not a requested fix - however long it was.
+        assert!(!detail.contains("tests passed"), "{detail}");
+        assert!(!detail.contains("the owl"), "{detail}");
+        assert!(!message.contains("the owl"), "{message}");
+        // Whether tests or commands ran: none did, stated once and plainly, and
+        // never qualified by a reviewer's note that claims otherwise.
+        assert!(detail.contains("No test or command was run"), "{detail}");
+        assert_eq!(
+            detail.matches("No test or command was run").count(),
+            1,
+            "{detail}"
+        );
+        // The reviewer's requests are still accounted for once, below the status,
+        // as their own wording rather than as a check this app ran.
+        assert!(detail.contains("your requested fixes"), "{detail}");
+        // The status is one short account of the app's own check: whatever the
+        // reviewer typed, the verification text it shows is the same length.
+        assert!(detail.chars().count() <= 250, "{detail}");
+    }
+
+    #[test]
+    fn the_first_round_outcome_shows_only_the_approved_task_verbatim() {
+        // Approving the first proposal without asking for any fix: the view is the
+        // exact approved task alone, as in the last commit, so the reviewer can
+        // select and copy just that text. No diff, no headings in front of it and
+        // no hint that a fix was ever requested.
+        let change = "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-owl\n+green owl\n";
+        let task = "  make the owl green\n\nkeep the owl GREEN \u{1F989}\n";
+        let text = outcome_view_texts(change, task, 1, &[]);
+        // Verbatim and nothing else: the task is the whole view, leading whitespace
+        // and the ending included, with no added character around it.
+        assert_eq!(text, task, "{text}");
+        assert_eq!(text.chars().count(), task.chars().count(), "{text}");
+        assert!(!text.contains(change), "{text}");
+        assert!(!text.contains("final change"), "{text}");
+        assert!(!text.contains("The approved task"), "{text}");
+        assert!(!text.contains("requested fixes"), "{text}");
+        assert!(!text.contains('1'), "{text}");
+
+        // The status for that same run points to only the task, never to fixes.
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, detail) = verified_outcome_texts(&target, 1, &[]);
+        assert!(
+            detail.contains("The approved task, including your edits, is shown below"),
+            "{detail}"
+        );
+        assert!(!detail.contains("requested fixes"), "{detail}");
+        assert!(!detail.contains("final change"), "{detail}");
+        // The scope and the no-test wording are unchanged for this case.
+        assert_eq!(
+            message, "Saved and verified: only the file write (round 1)",
+            "{message}"
+        );
+        assert!(detail.contains("No test or command was run"), "{detail}");
+        assert!(!detail.contains(task.trim_end()), "{detail}");
+    }
+
+    #[test]
+    fn the_outcome_view_shows_the_final_change_before_the_task_verbatim() {
+        // The final change approved in the round is the reviewer's record of
+        // what was actually approved after corrections, shown first and distinct
+        // from the original task text below it, both verbatim.
+        let change = "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-owl\n+green owl\n";
+        let task = "make the owl green";
+        let notes = ["tighten the retry note".to_string()];
+        let text = outcome_view_texts(change, task, 3, &notes);
+        assert!(
+            text.contains(&format!(
+                "The final change you approved in round 3, written verbatim:\n{change}"
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "The approved task you reviewed and edited:\n{task}"
+            )),
+            "{text}"
+        );
+        let change_at = text.find(change).expect("change");
+        let task_at = text.find(task).expect("task");
+        assert!(change_at < task_at, "{text}");
+        assert_eq!(text.matches(change).count(), 1, "{text}");
+        assert_eq!(text.matches(task).count(), 1, "{text}");
+        // The requested fix is listed after both, numbered from the first request.
+        assert!(text.contains("1. tighten the retry note"), "{text}");
+    }
+
+    #[test]
+    fn every_requested_fix_is_shown_in_full_in_order_with_its_line_breaks() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        // A multi-line request and a long second one whose crucial instruction
+        // sits at the very end, after a long paragraph.
+        let first = "tighten the retry note\n\nthe fox should be blue\n";
+        let last = "Please rewrite the loop so it stops after three tries, keep every \
+                    existing comment, and keep the owl GREEN 🦉";
+        let notes = [first.to_string(), last.to_string()];
+        let change = "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-owl\n+green owl\n";
+        let task = "make the owl green";
+        let text = outcome_view_texts(change, task, 3, &notes);
+
+        // Each note is complete and unchanged: the numbering, the blank line,
+        // the trailing newline and the ending all survive verbatim.
+        assert!(text.contains(&format!("1. {first}")), "{text}");
+        assert!(text.contains(&format!("2. {last}")), "{text}");
+        assert!(text.contains("keep the owl GREEN 🦉"), "{text}");
+        assert!(text.contains("\n\nthe fox should be blue\n"), "{text}");
+        // Nothing is cut, so no excerpt mark stands in for the rest of a note.
+        assert!(!text.contains('…'), "{text}");
+        // Order is checkable, not just presence: the first request appears
+        // before the second.
+        let first_at = text.find(first).expect("first request");
+        let last_at = text.find(last).expect("second request");
+        assert!(first_at < last_at, "{text}");
+        // The requests come after the change and the task, so the final change
+        // stays distinct from the original task and from the requests.
+        assert!(
+            text.starts_with("The final change you approved in round 3"),
+            "{text}"
+        );
+        assert!(first_at > text.find(task).expect("task"), "{text}");
+        // The list is the reviewer's own wording, never a check this app ran, so
+        // a note claiming "tests passed" cannot read as the app's verification.
+        assert!(
+            text.contains(
+                "Your requested fixes, in the order you gave them (your wording, not a check \
+                 this app ran):"
+            ),
+            "{text}"
+        );
+        let passing = ["tests passed".to_string()];
+        let noted = outcome_view_texts(change, task, 3, &passing);
+        assert!(noted.contains("1. tests passed"), "{noted}");
+        assert!(noted.contains("not a check this app ran"), "{noted}");
+
+        // A very long note is shown whole, not clipped, and the verification
+        // message still carries none of it.
+        let long = format!("{}keep the owl GREEN 🦉", "long paragraph. ".repeat(30));
+        let whole = outcome_view_texts(change, task, 3, std::slice::from_ref(&long));
+        assert!(whole.contains(&long), "{whole}");
+        assert!(!whole.contains('…'), "{whole}");
+        let (message, detail) = verified_outcome_texts(&target, 3, &notes);
+        assert!(!detail.contains("keep the owl"), "{detail}");
+        assert!(!message.contains("keep the owl"), "{message}");
+        assert!(detail.contains("No test or command was run"), "{detail}");
     }
 
     #[test]
