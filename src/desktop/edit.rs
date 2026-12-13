@@ -338,10 +338,11 @@ impl Edit {
     }
 
     pub(super) fn lookup_file(&self) -> Result<(String, String), String> {
-        if self.window.start() == &1 && *self.window.end() == self.original.lines().count() {
-            return Err("All lines are already included. Turn off file lookups.".into());
+        let base = self.base();
+        if (1..=base.lines().count()).all(|n| self.editable(n)) {
+            return Err("All lines are already included. Review without file lookups.".into());
         }
-        Ok((self.file.clone(), self.original.clone()))
+        Ok((self.file.clone(), base.to_owned()))
     }
 
     pub(super) fn prompt(&self) -> String {
@@ -556,6 +557,10 @@ impl Review {
         Ok(edit.request(Some((note, excerpt))))
     }
 
+    pub(super) fn correction_file(&self) -> Result<(String, String), String> {
+        self.next_edit().lookup_file()
+    }
+
     fn next_edit(&self) -> Edit {
         let mut edit = self.target.clone();
         // Count actual proposals, not previews or failed correction requests.
@@ -591,6 +596,9 @@ impl Review {
             "diff": self.diff,
             "proposed": self.proposed.text,
         });
+        if self.proposed.editable.contains(&false) {
+            fields["focused"] = json!("yes");
+        }
         if let Some(warning) = self.check_warning() {
             fields["checkWarning"] = json!(warning);
         }
@@ -1075,7 +1083,10 @@ mod tests {
             .unwrap();
         assert!(prompt.contains("Start again") && prompt.contains("2|editable"));
         assert!(!prompt.contains("private") && !prompt.contains("hidden"));
+        let snapshot = first.correction_file().unwrap();
+        assert_eq!(snapshot.1, "private\neditable\nhidden\n");
         let next = first.retire();
+        assert_eq!(snapshot, next.lookup_file().unwrap());
         assert!(next
             .clone()
             .review(r#"{"first":1,"last":1,"lines":["wrong"]}"#)

@@ -711,7 +711,7 @@ pub(super) fn editor_prompt(original: &str, extend: bool) -> Result<(String, Str
     let scope = if extend {
         "You may propose changes to the focused original lines and to original lines returned by read. Search matches alone are background. Read any distant lines you need to change first."
     } else {
-        "Only the numbered original range below is editable."
+        "Only the numbered editable lines in the initial request may change."
     };
     let prompt = format!("{EDIT_OPTIONS}{scope} Up to {EDIT_LOOKUPS} lookups.\n{original}");
     if prompt.len() + LOOKUP_RESERVE > MAX_PROMPT {

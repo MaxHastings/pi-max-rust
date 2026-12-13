@@ -71,7 +71,7 @@ private struct ChangeReview: Identifiable {
 private struct ReviewEditor: View {
     let fields: Fields
     let decide: (Bool, String?) -> Void
-    let revise: (String, String, String, Bool) -> Void
+    let revise: (Fields, String, String, Bool) -> Void
     let recordCheck: (String, String?) -> Void
     private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
@@ -94,13 +94,27 @@ private struct ReviewEditor: View {
 
     var body: some View {
         if let outbound, let prompt = outbound["prompt"] {
-            RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: {
+            let back = {
                 _ = call(["op": "back"])
                 self.outbound = nil
-            }) { revise(prompt, note, checkExcerpt, diffOnly) }.interactiveDismissDisabled()
+            }
+            let send = { revise(outbound, note, checkExcerpt, diffOnly) }
+            if let source = outbound["source"] {
+                FileLookupReview(request: outbound, prompt: prompt, source: source, cancel: back, send: send)
+            } else {
+                RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: back, send: send)
+                    .interactiveDismissDisabled()
+            }
         } else {
             editor
         }
+    }
+
+    private func previewCorrection(lookups: Bool) {
+        let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no",
+                           "review": fields["review"] ?? "", "note": note,
+                           "checkExcerpt": checkExcerpt, "lookups": lookups ? "yes" : "no"])
+        if let error = result["error"] { problem = error } else { outbound = result }
     }
 
     @ViewBuilder private var syntaxCheck: some View {
@@ -175,7 +189,7 @@ private struct ReviewEditor: View {
                 }
             }
             if !note.isEmpty {
-                Toggle("Limit correction to editable lines in the diff, including context", isOn: $diffOnly)
+                Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
                     .onChange(of: diffOnly) { problem = "" }
             }
             if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
@@ -205,10 +219,14 @@ private struct ReviewEditor: View {
                 if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
                     Button(applyTitle) { decide(true, checkWarning) }.buttonStyle(.borderedProminent)
                 } else {
-                    Button("Review correction") {
-                        let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no", "review": fields["review"] ?? "", "note": note, "checkExcerpt": checkExcerpt])
-                        if let error = result["error"] { problem = error } else { outbound = result }
-                    }.buttonStyle(.borderedProminent).disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Group {
+                        if fields["focused"] == "yes" || diffOnly {
+                            Button("Review with file lookups") { previewCorrection(lookups: true) }
+                                .help("Review optional read-only access to the rest of this file before sending.")
+                        }
+                        Button("Review correction") { previewCorrection(lookups: false) }
+                            .buttonStyle(.borderedProminent)
+                    }.disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }.padding(22).frame(width: 760, height: 604).interactiveDismissDisabled()
@@ -945,8 +963,8 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { prompt, note, excerpt, limited in
-                guard change?.id == review.id else { return }
+            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { request, note, excerpt, limited in
+                guard change?.id == review.id, let prompt = request["prompt"] else { return }
                 change = nil
                 revising = review
                 revising?.diffOnly = limited
@@ -957,7 +975,7 @@ private struct Workspace: View {
                     }
                 }
                 action = "Revise"
-                send(prompt, taskOutput: excerpt, correction: note)
+                send(prompt, scope: request["scope"] ?? "", taskOutput: excerpt, correction: note)
             }, recordCheck: { record, progress in
                 guard change?.id == review.id else { return }
                 if let progress { turns[review.index].proposalChecks.append(progress) }

@@ -26,7 +26,8 @@ struct Session {
     catalog: Option<investigation::catalog::Catalog>,
     last_task: Option<investigation::TaskRecord>,
     reconsider: Option<String>,
-    edit: Option<(edit::Edit, Option<String>)>,
+    edit: Option<edit::Edit>,
+    lookup_scope: Option<String>,
     review: Option<edit::Review>,
     fresh: bool,
     conversation: Option<String>,
@@ -97,6 +98,24 @@ impl Session {
         let result = json!({"prompt":prompt,"url":URL,"model":MODEL});
         self.preview = Some(prompt);
         Ok(result)
+    }
+
+    fn preview_lookup(
+        &mut self,
+        prompt: &str,
+        (name, source): (String, String),
+        extend: bool,
+    ) -> Result<Value, String> {
+        let (id, initial) = investigation::editor_prompt(prompt, extend)?;
+        let mut details = self.preview(initial)?;
+        details["scope"] = json!(id);
+        details["source"] = json!(source);
+        details["file"] = json!(name);
+        if extend {
+            details["readEdits"] = json!("yes");
+        }
+        self.lookup_scope = Some(id);
+        Ok(details)
     }
 
     fn finish(&mut self, mut prompt: String, reply: &str) {
@@ -362,6 +381,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     let snapshot = state.investigation.take();
     let preview = state.preview.take();
+    let lookup_scope = state.lookup_scope.take();
     // A correction preview keeps the current review until Send. Going back
     // discards the outbound prompt without granting any write authority.
     if op == "revise" {
@@ -375,15 +395,18 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
             return Err("Correction exceeds 16,000 UTF-16 units. Limit the correction to the diff, shorten the note or remove attachments in a new edit. The current proposal is still available.".into());
         }
+        if input["lookups"] == "yes" {
+            let file = review.correction_file()?;
+            let mut details = state.preview_lookup(&prompt, file, false)?;
+            details["revision"] = json!("yes");
+            return Ok(details);
+        }
         return state.preview(prompt);
     }
     if op == "back" {
         return Ok(json!({}));
     }
-    let (edit, lookup_scope) = match state.edit.take() {
-        Some((edit, scope)) => (Some(edit), scope),
-        None => (None, None),
-    };
+    let edit = state.edit.take();
     let review = state.review.take();
     if op == "apply" && preview.is_none() {
         let (result, applied) = review.ok_or("No pending file change.")?.apply(input)?;
@@ -413,6 +436,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if op == "send" {
         // Keep correction context through errors and Stop, never its write authority.
+        let correction = review.is_some();
         let mut edit = if let Some(mut prior) = review {
             let target = prior.retire();
             state.review = Some(prior);
@@ -489,7 +513,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 .and_then(|target| {
                     investigation::edit_with_context(
                         target.lookup_file()?,
-                        target.read_ranges.as_mut(),
+                        // A new disclosure grant never expands a correction's
+                        // editable ranges, even if the first draft allowed it.
+                        if correction {
+                            None
+                        } else {
+                            target.read_ranges.as_mut()
+                        },
                         &prompt,
                         &mut activity,
                         scoped_request,
@@ -577,23 +607,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
             return Err("Edit request exceeds 16,000 UTF-16 units. Choose a focus line, remove attachments or shorten the request.".into());
         }
-        let (result, scope) = if input["lookups"] == "yes" {
-            let (name, source) = target.lookup_file()?;
+        let result = if input["lookups"] == "yes" {
             let extend = input["readEdits"] == "yes";
             target.read_ranges = extend.then(Vec::new);
-            let (id, initial) = investigation::editor_prompt(&prompt, extend)?;
-            let mut details = state.preview(initial)?;
-            details["scope"] = json!(id);
-            details["source"] = json!(source);
-            if extend {
-                details["readEdits"] = json!("yes");
-            }
-            details["file"] = json!(name);
-            (details, Some(id))
+            state.preview_lookup(&prompt, target.lookup_file()?, extend)?
         } else {
-            (state.preview(prompt)?, None)
+            state.preview(prompt)?
         };
-        state.edit = Some((target, scope));
+        state.edit = Some(target);
         return Ok(result);
     }
     if op == "context" {
@@ -735,6 +756,9 @@ unsafe extern "C" fn pm_free(ptr: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static DISPATCH_TEST: Mutex<()> = Mutex::new(());
+
     #[test]
     fn same_file_support_supplies_evidence_without_widening_the_edit() {
         let t = tempfile::tempdir().unwrap();
@@ -825,6 +849,7 @@ mod tests {
     }
     #[test]
     fn only_a_rejected_start_reports_a_refused_launch() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
         // Missing fields stop dispatch before the filesystem or a command.
         let refusal = bridge_response(&json!({"op":"check_start"})).unwrap();
         assert_eq!(refusal["launch"], "refused");
@@ -835,6 +860,7 @@ mod tests {
 
     #[test]
     fn cancelled_or_different_request_cannot_send() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
         {
             let mut state = SESSION.lock().unwrap();
             state.preview = Some("pending".into());
@@ -853,6 +879,44 @@ mod tests {
         SESSION.lock().unwrap().preview = Some("old".into());
         dispatch(&json!({"op":"cancel"})).unwrap();
         assert!(dispatch(&json!({"op":"send","prompt":"old"})).is_err());
+    }
+
+    #[test]
+    fn correction_lookup_grant_is_bound_to_one_preview() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("code.txt");
+        let original = format!("original\n{}hidden\n", "context\n".repeat(60));
+        fs::write(&path, &original).unwrap();
+        let review = edit::Edit::open(root.path(), "code.txt", "goal", "", "1")
+            .unwrap()
+            .review(r#"{"first":1,"last":1,"lines":["candidate"]}"#)
+            .unwrap();
+        let mut revise = json!({"op":"revise","review":review.fields()["review"],"note":"fix","lookups":"yes","readEdits":"yes"});
+        SESSION.lock().unwrap().review = Some(review);
+        let preview = dispatch(&revise).unwrap();
+        assert_eq!(preview["revision"], "yes");
+        assert!(preview["readEdits"].is_null());
+        assert!(preview["source"].as_str().unwrap().starts_with("candidate"));
+        assert!(!preview["prompt"].as_str().unwrap().contains("hidden"));
+        dispatch(&json!({"op":"back"})).unwrap();
+        revise["lookups"] = json!("no");
+        let plain = dispatch(&revise).unwrap();
+        assert!(plain["scope"].is_null() && plain["source"].is_null());
+        assert!(SESSION.lock().unwrap().lookup_scope.is_none());
+        dispatch(&json!({"op":"back"})).unwrap();
+        revise["lookups"] = json!("yes");
+        let fresh = dispatch(&revise).unwrap();
+        assert_ne!(preview["scope"], fresh["scope"]);
+        let send = json!({"op":"send","scope":preview["scope"],"prompt":fresh["prompt"]});
+        assert!(dispatch(&send).unwrap_err().contains("snapshot"));
+        assert!(SESSION.lock().unwrap().lookup_scope.is_none());
+        let retry = dispatch(&revise).unwrap();
+        fs::write(&path, "concurrent work").unwrap();
+        let send = json!({"op":"send","scope":retry["scope"],"prompt":retry["prompt"]});
+        assert!(dispatch(&send).unwrap_err().contains("changed"));
+        dispatch(&json!({"op":"cancel"})).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "concurrent work");
     }
 
     #[test]

@@ -1008,3 +1008,62 @@ fn large_task_file_keeps_the_draft_inside_the_disclosed_focus() {
         .contains("outside the reviewed lines"));
     assert!(review.is_none());
 }
+
+#[test]
+fn correction_lookups_see_shifted_proposal_lines_without_expanding_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("code.txt");
+    let original = format!("original\n{}distant evidence\n", "filler\n".repeat(60));
+    fs::write(&path, &original).unwrap();
+    let mut edit =
+        super::super::edit::Edit::open(root.path(), "code.txt", "goal", "", "1").unwrap();
+    edit.read_ranges = Some(vec![47..=48, 52..=53]);
+    let mut review = edit
+        .review(r#"{"first":1,"last":1,"lines":["candidate","inserted"]}"#)
+        .unwrap();
+    let id = review.fields()["review"].as_str().unwrap().to_owned();
+    let full = review.revision(&id, "fix", "").unwrap();
+    assert!(full.contains("48|filler") && full.contains("54|filler"));
+    review.limit_to_diff(true);
+    let prompt = review.revision(&id, "fix", "diagnostic").unwrap();
+    assert!(!prompt.contains("distant evidence"));
+    assert!(prompt.contains("2|inserted") && !prompt.contains("48|filler"));
+    let (_, initial) = editor_prompt(&prompt, false).unwrap();
+    let snapshot = review.correction_file().unwrap();
+    assert_eq!(snapshot.1.lines().nth(62), Some("distant evidence"));
+    let next = review.retire();
+    assert_eq!(snapshot, next.lookup_file().unwrap());
+    let mut calls = 0;
+    let reply = edit_with_context(
+        snapshot,
+        None,
+        &initial,
+        &mut String::new(),
+        |sent, _, _| {
+            calls += 1;
+            if calls == 1 {
+                assert_eq!(sent, initial);
+                return Ok(json!({"lookup":["read",63]}).to_string());
+            }
+            assert!(sent.contains(r#"[63,"distant evidence"]"#));
+            assert!(sent.contains("does not extend"));
+            Ok(json!({"first":63,"last":63,"lines":["overreach"]}).to_string())
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert!(next.clone().review(&reply).is_err());
+    let next = next
+        .review(r#"{"first":2,"last":2,"lines":["fix"]}"#)
+        .unwrap();
+    assert_eq!(
+        next.fields()["proposed"],
+        original.replacen("original", "candidate\nfix", 1)
+    );
+    let retry = next
+        .revision(next.fields()["review"].as_str().unwrap(), "retry", "")
+        .unwrap();
+    assert!(retry.contains("2|fix"));
+    assert!(!retry.contains("distant evidence") && !retry.contains("diagnostic"));
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}

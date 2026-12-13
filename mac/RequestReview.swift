@@ -51,14 +51,17 @@ struct FileLookupReview: View {
     let cancel: () -> Void
     let send: () -> Void
     @State private var showFile = false
+    private var correction: Bool { request["revision"] == "yes" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Review edit with file lookups").font(.title2.bold())
+            Text(correction ? "Review correction with file lookups" : "Review edit with file lookups").font(.title2.bold())
             Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
             Text(verbatim: request["file"] ?? "").font(.headline).textSelection(.enabled)
             Text("Qwen may request any lines from this entire file, including private data. Check the snapshot before sharing.").bold()
-            if request["readEdits"] == "yes" {
+            if correction {
+                Text("Lookups are read-only. Only numbered lines in the first request can change. Sending retires the previous proposal. A new diff needs fresh approval.").bold()
+            } else if request["readEdits"] == "yes" {
                 Text("Proposals may also change lines returned by reads. Search hits alone do not expand the focus. Corrections can include these read lines. Review the entire diff before approving a write.").bold()
             } else {
                 Text("Only the original focused range can be changed, with separate approval.").bold()
@@ -74,7 +77,7 @@ struct FileLookupReview: View {
             }.background(.background).id(showFile)
             HStack {
                 Spacer()
-                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button(correction ? "Back to change" : "Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 Button("Allow file lookups and send", action: send).buttonStyle(.borderedProminent)
             }
         }.padding(22).frame(width: 740, height: 570).interactiveDismissDisabled()

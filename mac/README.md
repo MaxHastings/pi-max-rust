@@ -401,10 +401,18 @@ do not extend the scope. Review the combined diff before authorizing a write.
 
 The timeline shows lookup activity. Expand the latest request to inspect
 the prepared evidence. Canceling before sending shares nothing. Stopping
-cannot recall a request already sent. A correction is a single separately
-reviewed request with no permission for more reads. With the expanded
-scope it includes the additional editable lines. Otherwise it excludes
-lookup results.
+cannot recall a request already sent. **Review correction** sends a single
+reviewed request without further lookups. It includes any additional
+editable lines unless you limit the correction to the diff.
+
+For a focused or diff-limited correction, **Review with file lookups**
+offers a fresh grant under the same request and time limits. Check
+**Entire file** before sending. It shows the current proposed file, or
+the original if the proposal removed every editable line. Qwen can look
+up other lines in this snapshot to investigate a failure. Only the
+numbered editable lines in **First request** may change, even if the
+first draft allowed edits on lines returned by reads. Back to change
+drops the lookup request. A retry needs a new review and grant.
 Applying a change still requires review of the exact replacement.
 
 When available, Qwen’s explanation appears alongside the proposed diff.
