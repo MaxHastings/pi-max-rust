@@ -3,7 +3,7 @@
 use crate::{is_hidden_search_entry, read_under_search_cap, MAX_EXCERPT_LENGTH};
 use std::{fs, path::Path};
 
-fn check_path(name: &str) -> Result<(), String> {
+pub(super) fn check_path(name: &str) -> Result<(), String> {
     if name.chars().any(char::is_control)
         || name
             .split('/')

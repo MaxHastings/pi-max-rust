@@ -309,6 +309,22 @@ at apply time. It does not check whether the file has since changed. Include
 original edit request is optional. Remove sensitive material and add what
 remains to check before saving. The app does not save this draft automatically.
 
+To check an applied file again after quitting, select **Remember this edit
+for comparison** before saving the plan. This starts off. One optional
+comparison per project stores the relative path, project directory device
+and inode, and the SHA-256 fingerprint of the approved file, without its
+contents. A fingerprint can reveal whether a known file matches. The
+comparison fields stay local. The editable note itself may still name files
+or contain private text, so review it before saving or sharing.
+
+After returning, choose **Compare saved file**, check the project and path
+and choose **Compare locally**. Opening the plan does not read the file.
+The comparison checks only that file at the time of reading. It cannot
+prove who saved the fingerprint, that tests passed or that the project is
+unchanged. An unavailable file, link or changed project identity prevents
+comparison. Cargo tests after reopening still run separately. To drop a
+comparison, select **Remove saved comparison** and replace the plan.
+
 After Cargo exits, Add to plan on the local check includes the time, command
 and exit status, plus any reported test counts. Test project also includes
 the earlier write summary and the file comparison. The draft omits the
@@ -318,7 +334,7 @@ Check the draft before saving. A successful exit does not prove the tests
 covered a change or that the files are still the same.
 
 Write a plan or choose Use as plan on a completed reply. Edit the text and
-check the displayed local destination. Save plan keeps just that note for the
+check the displayed local destination. Save plan keeps the note and any selected local comparison for the
 project. Replace plan replaces it after a revision check. Cancel discards the
 draft. If another save intervenes, choose Compare with saved plan. Your
 draft stays editable beneath a read-only copy of the saved version. Combine

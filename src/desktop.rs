@@ -506,9 +506,20 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "outline" {
         return Ok(json!({"text":outline::preview(&root,field("file")?)?}));
     }
-    if matches!(op, "read_plan" | "save_plan") {
-        let plan = plan::Plan::open(&profile, &root)?;
+    if matches!(op, "read_plan" | "save_plan" | "compare_plan") {
+        let mut plan = plan::Plan::open(&profile, &root)?;
+        if op == "compare_plan" {
+            return plan.compare(&root, field("revision")?, field("file")?);
+        }
         if op == "save_plan" {
+            match field("comparison")? {
+                "keep" => (),
+                "none" => plan.select(&root, None)?,
+                id => plan.select(
+                    &root,
+                    Some(state.applied.get(id).ok_or("Applied change unavailable.")?),
+                )?,
+            }
             return plan.save(field("text")?, field("revision")?);
         }
         return Ok(plan.fields());

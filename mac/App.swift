@@ -299,10 +299,17 @@ private struct Workspace: View {
         }
     }
 
+    @State private var comparingFile = false
+
     private var planActions: some View {
-        HStack {
-            Button("View plan…") { editingPlan = PlanDraft(text: planText) }
-            Button("Build from plan") { prepare("Resume") }.disabled(dirty || saved.isEmpty)
+        VStack(alignment: .leading) {
+            HStack {
+                Button("View plan…") { editingPlan = PlanDraft(text: planText) }
+                Button("Build from plan") { prepare("Resume") }.disabled(dirty || saved.isEmpty)
+            }
+            if plan["comparison"] != nil {
+                Button("Compare saved file…") { comparingFile = true }
+            }
         }.disabled(busy || editingFile || !answer.isEmpty)
     }
 
@@ -344,10 +351,10 @@ private struct Workspace: View {
         }
     }
 
-    private func addToPlan(_ progress: String, request: String? = nil) -> some View {
+    private func addToPlan(_ progress: String, turn: Turn) -> some View {
         Button("Add to plan…") {
             let previous = planText.isEmpty ? "" : "\n\n" + planText
-            editingPlan = PlanDraft(text: progress + previous, originalRequest: request)
+            editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest, changeId: turn.changeId, file: turn.appliedFile)
         }.disabled(busy)
     }
 
@@ -499,7 +506,7 @@ private struct Workspace: View {
                                 Label("Local check", systemImage: "testtube.2").font(.headline)
                                 if let progress = turn.progress, plan["path"] != nil {
                                     Spacer()
-                                    addToPlan(progress, request: turn.originalRequest)
+                                    addToPlan(progress, turn: turn)
                                 }
                             }
                             Text(verbatim: turn.message).textSelection(.enabled)
@@ -539,7 +546,7 @@ private struct Workspace: View {
                                         Button("Review search…") { evidence = suggestion }.disabled(busy || editingFile)
                                     } else if let progress = turn.progress, plan["path"] != nil {
                                         Spacer()
-                                        addToPlan(progress, request: turn.originalRequest)
+                                        addToPlan(progress, turn: turn)
                                     } else if !active && !["Edit", "Revise"].contains(turn.label) && !turn.response.isEmpty && plan["path"] != nil {
                                         Spacer()
                                         Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
@@ -814,7 +821,7 @@ private struct Workspace: View {
                 check = nil
                 turns.append(Turn(label: "Local check", message: message,
                                   taskOutput: keep ? (output ?? "") : "",
-                                  appliedFile: request.file, progress: progress,
+                                  appliedFile: request.file, changeId: request.details["changeId"], progress: progress,
                                   originalRequest: request.originalRequest))
                 if let output { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
             }
@@ -833,8 +840,13 @@ private struct Workspace: View {
                 recentFiles = Array(recentFiles.prefix(5))
             }
         }
+        .sheet(isPresented: $comparingFile) {
+            if let file = plan["comparison"], let revision = plan["revision"] {
+                PlanComparison(root: root, file: file, revision: revision)
+            }
+        }
         .sheet(item: $editingPlan) { draft in
-            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest)
+            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, changeId: draft.changeId, file: draft.file)
         }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {

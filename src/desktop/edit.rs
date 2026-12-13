@@ -2,7 +2,8 @@
 //! A model response supplies text, never a destination or authority to write.
 use crate::{pin_workspace_file, unified_diff, verify_workspace_pin, WorkspacePin};
 use serde_json::{json, Value};
-use std::os::unix::fs::MetadataExt;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,22 +24,46 @@ pub(super) struct Edit {
 #[derive(Clone)]
 pub(super) struct Applied {
     pub(super) id: String,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     pub(super) file: String,
-    digest: String,
+    pub(super) digest: String,
+    pub(super) project: (u64, u64),
+}
+
+pub(super) fn matches_file(
+    root: &Path,
     project: (u64, u64),
+    file: &str,
+    digest: &str,
+) -> Result<bool, String> {
+    super::evidence::check_path(file)?;
+    let failed = "Could not verify this file. Check the project and path.";
+    let meta = root.metadata().map_err(|_| failed)?;
+    if root.canonicalize().as_deref().ok() != Some(root) || project != (meta.dev(), meta.ino()) {
+        return Err("Project identity changed. Comparison unavailable.".into());
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+        .open(root.join(file))
+        .map_err(|_| failed)?;
+    let meta = file.metadata().map_err(|_| failed)?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(failed.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(crate::MAX_SEARCH_FILE_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| failed)?;
+    if bytes.len() >= crate::MAX_SEARCH_FILE_BYTES {
+        return Err(failed.into());
+    }
+    Ok(crate::sha256_hex(&bytes) == digest)
 }
 
 impl Applied {
     pub(super) fn verify(&self, root: &Path) -> Result<(), String> {
-        if root != self.root
-            || !root.canonicalize().is_ok_and(|path| path == root)
-            || !root
-                .metadata()
-                .is_ok_and(|m| (m.dev(), m.ino()) == self.project)
-            || !super::evidence::source_text(root, &self.file)
-                .is_ok_and(|text| crate::sha256_hex(text.as_bytes()) == self.digest)
-        {
+        if root != self.root || !matches_file(root, self.project, &self.file, &self.digest)? {
             return Err(format!("{} changed or could not be verified. Use Cargo tests to check the current project separately.", self.file));
         }
         Ok(())

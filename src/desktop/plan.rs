@@ -1,7 +1,11 @@
 //! One user-chosen note per project. This record is neither a Direction nor
 //! an approved task. No model turn creates it or grants permission to act.
+use super::{
+    edit::{displayable, Applied},
+    evidence,
+};
 use crate::{
-    project_file, proposal::escape_prompt_text, read_goal, save_record, GoalError, ProjectGoal,
+    project_file, proposal::escape_prompt_text, read_record, save_record, GoalError, ProjectGoal,
     MAX_EXCERPT_LENGTH,
 };
 use serde_json::{json, Value};
@@ -11,6 +15,29 @@ pub(super) struct Plan<'a> {
     profile: &'a Path,
     path: PathBuf,
     note: ProjectGoal,
+    comparison: Option<Comparison>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Comparison {
+    file: String,
+    project: (u64, u64),
+    digest: String,
+}
+
+impl Comparison {
+    fn validate(&self) -> Result<(), String> {
+        evidence::check_path(&self.file)?;
+        if !displayable(&self.file)
+            || self.file.len() > 1024
+            || self.digest.len() != 64
+            || !self.digest.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err("Invalid local file comparison.".into());
+        }
+        Ok(())
+    }
 }
 
 fn failure(e: GoalError) -> String {
@@ -42,19 +69,61 @@ impl<'a> Plan<'a> {
             );
         }
         if let Ok(meta) = path.symlink_metadata() {
-            if !meta.is_file() || meta.len() > (MAX_EXCERPT_LENGTH * 6 + 32) as u64 {
+            if !meta.is_file() || meta.len() > (MAX_EXCERPT_LENGTH * 6 + 4096) as u64 {
                 return Err("Invalid plan file. It was left unchanged.".into());
             }
         }
-        let note = read_goal(&path).map_err(failure)?;
+        let (note, local) = read_record(&path).map_err(failure)?;
+        let comparison: Option<Comparison> = local
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "Invalid local file comparison.")?;
+        if let Some(c) = &comparison {
+            c.validate()?;
+        }
         Ok(Self {
             profile,
             path,
             note,
+            comparison,
         })
     }
     pub(super) fn fields(&self) -> Value {
-        json!({"path":self.path,"text":self.note.text,"revision":self.note.revision})
+        let mut result =
+            json!({"path":self.path,"text":self.note.text,"revision":self.note.revision});
+        if let Some(c) = &self.comparison {
+            result["comparison"] = json!(c.file);
+        }
+        result
+    }
+    pub(super) fn select(&mut self, root: &Path, applied: Option<&Applied>) -> Result<(), String> {
+        self.comparison = match applied {
+            Some(a) if a.root == root => {
+                let c = Comparison {
+                    file: a.file.clone(),
+                    digest: a.digest.clone(),
+                    project: a.project,
+                };
+                c.validate()?;
+                Some(c)
+            }
+            Some(_) => return Err("The change belongs to another project.".into()),
+            None => None,
+        };
+        Ok(())
+    }
+    pub(super) fn compare(&self, root: &Path, revision: &str, file: &str) -> Result<Value, String> {
+        let c = self
+            .comparison
+            .as_ref()
+            .filter(|c| self.note.revision == revision && c.file == file)
+            .ok_or("Review the latest saved plan first.")?;
+        let result = if super::edit::matches_file(root, c.project, &c.file, &c.digest)? {
+            "File matches the saved fingerprint."
+        } else {
+            "File differs from the saved fingerprint."
+        };
+        Ok(json!({"status":result}))
     }
     pub(super) fn save(mut self, text: &str, revision: &str) -> Result<Value, String> {
         if text.trim().is_empty() {
@@ -63,7 +132,13 @@ impl<'a> Plan<'a> {
         if text.encode_utf16().count() > MAX_EXCERPT_LENGTH {
             return Err("Plan exceeds 16,000 UTF-16 units.".into());
         }
-        self.note = match save_record(self.path.clone(), self.profile, text, revision) {
+        self.note = match save_record(
+            self.path.clone(),
+            self.profile,
+            text,
+            revision,
+            self.comparison.as_ref().map(|c| json!(c)),
+        ) {
             Ok(note) => note,
             Err(GoalError::Conflict(crate::STALE_REVISION)) => {
                 return Ok(
@@ -85,6 +160,67 @@ impl<'a> Plan<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn comparison_is_separate_from_the_note_and_requires_a_current_selection() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let open = || Plan::open(profile.path(), &root).unwrap();
+        let meta = root.metadata().unwrap();
+        let file = "private.rs";
+        let applied = Applied {
+            id: "1".into(),
+            file: file.into(),
+            root: root.clone(),
+            project: (meta.dev(), meta.ino()),
+            digest: crate::sha256_hex(b"approved source"),
+        };
+        let old = open().save("resume", &open().note.revision).unwrap();
+        let old = old["revision"].as_str().unwrap();
+        let mut plan = open();
+        assert!(plan.select(profile.path(), Some(&applied)).is_err());
+        plan.select(&root, Some(&applied)).unwrap();
+        let saved = plan.save("resume", old).unwrap();
+        let revision = saved["revision"].as_str().unwrap();
+        assert_ne!(old, revision);
+        assert!(!std::fs::read_to_string(&open().path)
+            .unwrap()
+            .contains("approved source"));
+        assert_eq!(saved["comparison"], file);
+        assert!(!saved.to_string().contains(&applied.digest));
+        let mut prompt = String::new();
+        open().include(&mut prompt, revision).unwrap();
+        assert!(
+            prompt.contains("resume")
+                && !prompt.contains(file)
+                && !prompt.contains(&applied.digest)
+        );
+        let compare = || open().compare(&root, revision, file);
+        assert!(compare().is_err());
+        let path = root.join(file);
+        std::fs::write(&path, "approved source").unwrap();
+        assert!(open().compare(&root, old, file).is_err());
+        assert!(open().compare(&root, revision, "other.rs").is_err());
+        assert!(compare().unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .contains("matches"));
+        std::fs::write(&path, "other").unwrap();
+        assert!(compare().unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .contains("differs"));
+        std::fs::rename(&path, root.join("other.rs")).unwrap();
+        symlink("other.rs", &path).unwrap();
+        assert!(compare().is_err());
+        let mut plan = open();
+        plan.select(&root, None).unwrap();
+        plan.save("resume", revision).unwrap();
+        assert!(open().comparison.is_none());
+        assert!(compare().is_err());
+    }
+
     #[test]
     fn opt_in_is_local_exact_and_revision_checked() {
         let p = tempfile::tempdir().unwrap();

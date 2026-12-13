@@ -4,6 +4,8 @@ struct PlanDraft: Identifiable {
     let id = UUID()
     let text: String
     var originalRequest: String?
+    var changeId: String?
+    var file: String?
 }
 
 struct PlanEditor: View {
@@ -11,6 +13,10 @@ struct PlanEditor: View {
     @Binding var plan: Fields
     @State var planDraft: String
     var originalRequest: String?
+    var changeId: String?
+    var file: String?
+    @State private var remember = false
+    @State private var forget = false
     @State private var planError = ""
     private enum Mode { case editing, stale, comparing }
     @State private var mode = Mode.editing
@@ -20,13 +26,16 @@ struct PlanEditor: View {
     private func comparePlan() {
         let latest = call(["op": "read_plan", "root": root])
         if let message = latest["error"] { planError = message; return }
+        remember = false
+        forget = false
         plan = latest
         planError = ""
         mode = .comparing
     }
 
     private func savePlan() {
-        let result = call(["op": "save_plan", "root": root, "text": planDraft,
+        let comparison = remember ? (changeId ?? "keep") : (forget ? "none" : "keep")
+        let result = call(["op": "save_plan", "comparison": comparison, "root": root, "text": planDraft,
                            "revision": plan["revision"] ?? ""])
         if let message = result["error"] {
             planError = message
@@ -40,7 +49,7 @@ struct PlanEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Project plan").font(.title2.bold())
-            Text("Saving keeps only your draft on this Mac. Remove anything private. Nothing is sent or approved.")
+            Text("Save locally on this Mac. Remove anything private. Nothing is sent or approved.")
             if mode == .comparing {
                 Text("Saved version").font(.headline)
                 ScrollView {
@@ -48,6 +57,17 @@ struct PlanEditor: View {
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(8).frame(height: 110).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 Text("Your draft").font(.headline)
+            }
+            if let file, let changeId, !changeId.isEmpty {
+                Toggle("Remember this edit for comparison", isOn: $remember)
+                Text(verbatim: file + " · Saves the path, project identity and SHA-256 fingerprint locally. No file contents attached.").font(.callout).textSelection(.enabled)
+            }
+            if let previous = plan["comparison"] {
+                if remember {
+                    Text(verbatim: "Replaces the saved comparison for " + previous)
+                } else {
+                    Toggle(isOn: $forget) { Text(verbatim: "Remove saved comparison for " + previous) }
+                }
             }
             if let originalRequest {
                 Button("Include original edit request") {
@@ -69,10 +89,10 @@ struct PlanEditor: View {
                 } else {
                     Button(planText.isEmpty ? "Save plan" : "Replace plan", action: savePlan)
                         .buttonStyle(.borderedProminent)
-                        .disabled(planDraft == planText || planDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled((planDraft == planText && !remember && !forget) || planDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.padding(24).frame(width: 625, height: mode == .comparing ? 560 : 475)
+        }.padding(24).frame(width: 625, height: mode == .comparing ? 645 : 520)
     }
 
 }
@@ -94,5 +114,34 @@ struct PlanOverview<Actions: View>: View {
             Text("Build from plan includes this note for review. Build and Maintain leave it out.")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(16).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct PlanComparison: View {
+    let root: String
+    let file: String
+    let revision: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var result = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Compare saved file").font(.title2.bold())
+            Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(verbatim: file).font(.body.monospaced()).textSelection(.enabled)
+            Text("Read this file locally and compare its contents with the fingerprint in your plan. Nothing is sent, written or run.")
+            if !result.isEmpty {
+                Text(verbatim: result).bold().textSelection(.enabled)
+                Text("This comparison covers one file at the time of reading. It does not verify the plan or test the project.").foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Compare locally") {
+                    let reply = call(["op":"compare_plan", "root":root, "file":file, "revision":revision])
+                    result = reply["status"] ?? reply["error"] ?? "Comparison unavailable."
+                }.buttonStyle(.borderedProminent)
+            }
+        }.padding(24).frame(width: 565)
     }
 }

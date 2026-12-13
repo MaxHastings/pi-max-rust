@@ -170,23 +170,37 @@ pub fn approved_task_file(data_dir: &Path, workspace_path: &Path) -> Result<Path
 }
 
 fn read_goal(file_path: &Path) -> Result<ProjectGoal, GoalError> {
+    Ok(read_record(file_path)?.0)
+}
+
+// Only plan storage consumes the optional local comparison. Direction and
+// request building continue to use just the note and its revision.
+fn read_record(file_path: &Path) -> Result<(ProjectGoal, Option<Value>), GoalError> {
     let content = match fs::read(file_path) {
         Ok(content) => content,
         Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(err) => return Err(GoalError::Io(err)),
     };
-    let mut text = String::new();
-    if !content.is_empty() {
-        let parsed: Value = serde_json::from_slice(&content).map_err(|_| GoalError::Invalid)?;
-        match parsed.get("text") {
-            Some(Value::String(value)) => text = value.clone(),
-            _ => return Err(GoalError::Invalid),
-        }
-    }
-    Ok(ProjectGoal {
-        text,
-        revision: sha256_hex(&content),
-    })
+    let (text, comparison) = if content.is_empty() {
+        (String::new(), None)
+    } else {
+        let mut parsed: Value = serde_json::from_slice(&content).map_err(|_| GoalError::Invalid)?;
+        let text = parsed["text"]
+            .as_str()
+            .ok_or(GoalError::Invalid)?
+            .to_owned();
+        let comparison = parsed
+            .as_object_mut()
+            .and_then(|map| map.remove("comparison"));
+        (text, comparison)
+    };
+    Ok((
+        ProjectGoal {
+            text,
+            revision: sha256_hex(&content),
+        },
+        comparison,
+    ))
 }
 
 /// Read the saved project direction for a workspace. Returns an empty goal
@@ -211,6 +225,7 @@ pub fn save_project_goal(
         data_dir,
         &goal,
         revision,
+        None,
     )
 }
 
@@ -221,6 +236,7 @@ fn save_record(
     data_dir: &Path,
     text: &str,
     revision: &str,
+    comparison: Option<Value>,
 ) -> Result<ProjectGoal, GoalError> {
     // The guard is only held while inserting into (and later removing from) the
     // pending set, so the per-file busy check is reachable while I/O runs.
@@ -230,7 +246,7 @@ fn save_record(
             return Err(GoalError::Conflict(SAVE_IN_PROGRESS));
         }
     }
-    let result = save_inner(&file_path, data_dir, text, revision);
+    let result = save_inner(&file_path, data_dir, text, revision, comparison);
     SAVE_GUARD
         .lock()
         .unwrap_or_else(|err| err.into_inner())
@@ -245,17 +261,22 @@ fn save_inner(
     data_dir: &Path,
     goal: &str,
     revision: &str,
+    comparison: Option<Value>,
 ) -> Result<ProjectGoal, GoalError> {
-    let current = read_goal(file_path)?;
+    let (current, previous) = read_record(file_path)?;
     if revision != current.revision {
         return Err(GoalError::Conflict(STALE_REVISION));
     }
-    if goal == current.text {
+    if goal == current.text && comparison == previous {
         return Ok(current);
     }
     let dir = directions_dir(data_dir);
     fs::create_dir_all(&dir)?;
-    let payload = json!({ "text": goal }).to_string();
+    let mut record = json!({ "text": goal });
+    if let Some(value) = comparison {
+        record["comparison"] = value;
+    }
+    let payload = record.to_string();
     // Unique temp file in the same directory; sync_all before the rename so
     // concurrent processes never share a temp path.
     let mut temp_file = NamedTempFile::new_in(&dir)?;
