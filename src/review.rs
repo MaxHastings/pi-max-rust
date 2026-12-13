@@ -15,16 +15,22 @@
 //! Cancel is the first button, so it is the default button and what Escape
 //! resolves to; approval needs an explicit click on Start task. Invalid task
 //! text keeps the window open with the edits intact plus an alert explaining why,
-//! so the user can correct it. Nothing here reads or writes files, opens a
-//! network connection, spawns a process, installs a shortcut or has any effect
-//! beyond the single window and [`Draft::start_task`]. The only thread check is
-//! the safe `MainThreadMarker::new`, so this module contains no `unsafe` code.
+//! so the user can correct it. Before the window is shown the shared application
+//! is made an ordinary foreground app and asked to bring its own windows forward,
+//! and the alert window is ordered front regardless, so launching from a terminal
+//! lands straight in the editor instead of leaving the dialog behind other windows
+//! and the process inactive. Only this process's own windows are raised; no other
+//! application is touched and no global setting is changed. Nothing here reads or writes files, opens a network
+//! connection, spawns a process, installs a shortcut or has any effect beyond the
+//! single window and [`Draft::start_task`]. The only thread check is the safe
+//! `MainThreadMarker::new`, so this module contains no `unsafe` code.
 
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication, NSAutoresizingMaskOptions,
-    NSBorderType, NSButton, NSScrollView, NSTextView,
+    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
+    NSApplicationActivationOptions, NSApplicationActivationPolicy, NSAutoresizingMaskOptions,
+    NSBorderType, NSButton, NSRunningApplication, NSScrollView, NSTextView, NSWindow,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSUTF8StringEncoding};
 
@@ -43,7 +49,8 @@ const EDITOR_MAX: NSSize = NSSize::new(460.0, 320.0);
 /// `None` when the user cancels with the Cancel button or Escape. `None` is also
 /// returned off the main thread, where no window can be shown. Approval goes
 /// through the existing [`Draft::start_task`], the only validation this path can
-/// perform; nothing is executed.
+/// perform, and exactly one Start task click can produce at most one approved
+/// task. Nothing is executed.
 ///
 /// Invalid task text keeps the review open with the edits intact and the reason
 /// reported, so the user can correct it.
@@ -51,7 +58,10 @@ pub fn review_draft(mut draft: Draft) -> Option<ApprovedTask> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
     // The shared application owns the modal loop the alert runs in.
-    let _app = NSApplication::sharedApplication(mtm);
+    let app = NSApplication::sharedApplication(mtm);
+    // Without this the process stays a background agent: the alert appears but is
+    // neither the key window nor visible to accessibility tools.
+    prepare_application(&app);
 
     // `draft` holds the latest text the user typed, so each iteration starts
     // from the edits rather than the original proposal.
@@ -71,6 +81,11 @@ pub fn review_draft(mut draft: Draft) -> Option<ApprovedTask> {
         let _start: Retained<NSButton> =
             alert.addButtonWithTitle(&NSString::from_str("Start task"));
 
+        // Size the alert first, then make its window the key window with the
+        // editor holding keyboard focus before the modal loop starts.
+        alert.layout();
+        focus_editor(&alert.window(), &text_view);
+
         if alert.runModal() != NSAlertSecondButtonReturn {
             return None;
         }
@@ -84,6 +99,39 @@ pub fn review_draft(mut draft: Draft) -> Option<ApprovedTask> {
             Err(err) => show_feedback(&mtm, &format!("{err}\n\nYour edits were kept.")),
         }
     }
+}
+
+/// Make the shared application an ordinary foreground app so its windows are
+/// shown, activated and reachable by keyboard and accessibility.
+fn prepare_application(app: &NSApplication) {
+    // A Regular policy is what makes this process a real app rather than a
+    // background agent whose windows stay unactivated.
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    // Finish the launch handshake so AppKit dispatches events normally.
+    app.finishLaunching();
+    // Ask this process to activate and bring its own windows forward. Only this
+    // application is affected; the deprecated ignoring-other-apps option is not
+    // used, so nothing about other apps changes.
+    let _ = NSRunningApplication::currentApplication()
+        .activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+    // Plain activation as well, in case the request above is refused.
+    app.activate();
+}
+
+/// Bring a window to the front as the key window, even if the activation request
+/// for the process is still pending, so it is not left behind other windows.
+fn raise(window: &NSWindow) {
+    window.makeKeyAndOrderFront(None);
+    // Orders the window front regardless of the app's active state, which is what
+    // makes a direct terminal launch surface the dialog immediately.
+    window.orderFrontRegardless();
+}
+
+/// Bring the alert's window to the front as the key window, and put keyboard
+/// focus in the editor so typing lands where the user expects.
+fn focus_editor(window: &NSWindow, text_view: &NSTextView) {
+    raise(window);
+    window.makeFirstResponder(Some(text_view));
 }
 
 /// A scrollable plain, editable multiline text view holding `task`, plus the
@@ -131,5 +179,7 @@ fn show_feedback(mtm: &MainThreadMarker, message: &str) {
     alert.setMessageText(&NSString::from_str("Task not approved"));
     alert.setInformativeText(&NSString::from_str(message));
     alert.addButtonWithTitle(&NSString::from_str("Keep editing"));
+    alert.layout();
+    raise(&alert.window());
     alert.runModal();
 }

@@ -25,9 +25,15 @@ ureq = {
 }
 
 # Only used by the macos-review window, which exists on macOS alone.
+# The review-turn example needs both the chat transport and the native window.
+[[example]]
+name = "review_turn"
+required-features = ["chat", "macos-review"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Minimal features: just what an NSAlert with a scrollable plain NSTextView
-# needs.
+# needs, plus the activation policy and window access that make the alert take
+# keyboard focus.
 objc2 = { version = "0.6.5", optional = true, default-features = false, features = ["std"] }
 objc2-foundation = {
   version = "0.3.2",
@@ -46,9 +52,11 @@ objc2-app-kit = {
     "NSButton",
     "NSControl",
     "NSResponder",
+    "NSRunningApplication",
     "NSScrollView",
     "NSText",
     "NSTextView",
     "NSView",
+    "NSWindow",
   ],
 }
