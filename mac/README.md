@@ -251,13 +251,14 @@ build artifacts. Project code can consume resources and start processes.
 Stop Cargo targets the Cargo child only. Helpers may outlive Cargo or Native.
 Use a disposable copy without secrets.
 
-The sheet shows up to the last 32 KiB of combined output. Native totals
-matching test counts in completed standard Rust test reports in this
-output and identifies runs preceded by Cargo's tests/ heading. When
-the available reports contain only empty or ignored suites, the summary
-flags that they show no executed tests. Missing reports do not count as
-empty suites. Partial output can omit tests that ran earlier. These
-numbers may be incomplete or misleading. Project code can print arbitrary
+The sheet shows up to the last 32 KiB of combined Cargo output.
+Native counts matching standard Rust test reports as they arrive,
+including earlier suites that scroll out of the buffer. It identifies
+integration runs from Cargo’s tests/ heading. Each suite needs a matching
+test count and result. Native labels partial counts when reports disagree,
+when it skips a line over 4 KiB or invalid UTF-8, or when output is
+unfinished. An incomplete report with only empty or ignored suites
+leaves the execution count unknown. Project code can print arbitrary
 text. Only the process exit determines Cargo status. After failure,
 Prepare correction starts with the last 16 lines. **Add earlier lines**
 prepends up to 16 more at a time, keeping your edits. Edit out private details
