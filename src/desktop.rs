@@ -1,5 +1,6 @@
 //! Single-window Mac bridge. Only Send consumes the immutable preview.
 //! The endpoint and model are pinned at packaging time. No token in the bundle.
+mod evidence;
 mod outline;
 mod plan;
 use crate::{chat, inspect_project, proposal, read_project_goal, save_project_goal, Intent};
@@ -148,6 +149,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let root = PathBuf::from(field("root")?);
     if !root.is_absolute() || !root.is_dir() {
         return Err("Open an available project folder.".into());
+    }
+    if op == "folder" {
+        return Ok(json!({"text":evidence::folder(&root,field("file")?)?}));
+    }
+    if matches!(op, "find" | "lines") {
+        return Ok(
+            json!({"text":evidence::lines(&root,field("file")?,field("query")?,op=="lines")?}),
+        );
     }
     if op == "outline" {
         return Ok(json!({"text":outline::preview(&root,field("file")?)?}));

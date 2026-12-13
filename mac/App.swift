@@ -92,7 +92,7 @@ private struct Workspace: View {
     @State private var action = ""
     @State private var turns: [Turn] = []
     @State private var answer = ""
-    @State private var outlining = false
+    @State private var showingEvidence = false
     @State private var phase = ""
     @State private var canReply = false
     @State private var following = true
@@ -265,7 +265,7 @@ private struct Workspace: View {
                         .lineLimit(1...5).textFieldStyle(.plain).accessibilityLabel("Your reply")
                     HStack {
                         if canReply && !busy {
-                            Button("File outline…") { outlining = true }
+                            Button("Project files…") { showingEvidence = true }
                         }
                         Text(busy ? "Review your draft after Qwen finishes." : canReply ? "Uses the original request and your reply." : "No completed turn. Copy your draft before clearing it.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -334,7 +334,7 @@ private struct Workspace: View {
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
-        .sheet(isPresented: $outlining) { OutlineEditor(root: root, answer: $answer) }
+        .sheet(isPresented: $showingEvidence) { EvidenceEditor(root: root, answer: $answer) }
         .sheet(item: $editingPlan) { draft in
             PlanEditor(root: root, plan: $plan, planDraft: draft.text)
         }

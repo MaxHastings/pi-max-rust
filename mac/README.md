@@ -53,15 +53,18 @@ Follow-ups in a conversation begun from the plan include it again.
 
 ## Showing project evidence
 
-After a completed answer, choose File outline and enter a project-relative
-Markdown or Rust path. Read locally reads that one UTF-8 file under the
-existing search limit of 1 MiB. Markdown headings or supported Rust names
-and their original line numbers appear for local review. This is a snapshot.
-It cannot show function bodies, prove behavior or establish test results.
-The Rust parser skips macro-generated items and does not run project code.
+After a completed answer, open Project files. Folder names lists a single
+directory without reading file contents. It skips links, hidden entries and
+target. Choose Outline for Markdown headings or Rust declarations. The
+parser skips macro-generated items and never runs project code.
 
-Add to reply copies the displayed outline into the editable draft. Check for
+Find text and Line range show up to ten numbered lines from a named file.
+A literal search is case sensitive. Narrow the selection if there are more
+than ten hits. Each explicit local read opens one UTF-8 file under 1 MiB.
+Review the path and every line for private information before sharing.
+
+Add to reply copies the displayed snapshot into the editable draft. Check for
 sensitive names, remove anything unnecessary, then Review reply. Only Send
 shares the reviewed request. A change on disk does not update that snapshot.
-Reopen File outline to take a new one. The path and type checks share the
+Reopen Project files to take a new one. The path and type checks share the
 search reader's limitations under concurrent filesystem changes.
