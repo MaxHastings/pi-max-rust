@@ -1,5 +1,6 @@
 //! An explicit copy of bounded inputs for a local check. Collect
 //! bytes before launch so the bytes reviewed by digest are the ones staged.
+use super::Replacement;
 use crate::desktop::evidence;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -12,32 +13,37 @@ const TOO_LARGE: &str = "Proposal checks support up to 512 entries and 8 MiB of 
 
 pub(super) struct Proposal {
     pub id: String,
-    pub target: String,
+    pub targets: Vec<String>,
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
 impl Proposal {
-    pub fn capture(
-        root: &Path,
+    pub fn capture(root: &Path, id: &str, changes: &[Replacement<'_>]) -> Result<Self, String> {
+        let files = Self::collect(root, changes)?;
+        Self::new(id, changes, files)
+    }
+
+    fn new(
         id: &str,
-        target: &str,
-        original: &str,
-        proposed: &str,
+        changes: &[Replacement<'_>],
+        files: BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, String> {
-        let files = Self::collect(root, Some((target, original, proposed)))?;
-        if !files.contains_key(target) {
-            return Err("The proposed file is outside the supported Cargo inputs.".into());
+        if changes.is_empty() {
+            return Err("Review a proposed change first.".into());
         }
         Ok(Self {
             id: id.into(),
-            target: target.into(),
+            targets: changes
+                .iter()
+                .map(|change| change.path.to_owned())
+                .collect(),
             files,
         })
     }
 
     fn collect(
         root: &Path,
-        change: Option<(&str, &str, &str)>,
+        changes: &[Replacement<'_>],
     ) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let mut paths = vec!["Cargo.toml".to_owned(), "Cargo.lock".to_owned()];
         let mut queue = vec![
@@ -84,7 +90,7 @@ impl Proposal {
                 paths.push(name);
             }
         }
-        Self::read_inputs(root, paths, change)
+        Self::read_inputs(root, paths, changes)
     }
 
     // One flat module. No manifests, package plugins, recursive search or
@@ -92,7 +98,7 @@ impl Proposal {
     fn swift_inputs(
         root: &Path,
         target: &str,
-        change: Option<(&str, &str, &str)>,
+        changes: &[Replacement<'_>],
     ) -> Result<BTreeMap<String, Vec<u8>>, String> {
         evidence::check_path(target)?;
         if !target.ends_with(".swift") {
@@ -129,32 +135,38 @@ impl Proposal {
         if !paths.iter().any(|p| p == target) {
             return Err("Swift target missing from the folder.".into());
         }
-        Self::read_inputs(root, paths, change)
+        Self::read_inputs(root, paths, changes)
     }
 
-    pub fn swift(
-        root: &Path,
-        id: &str,
-        target: &str,
-        original: &str,
-        proposed: &str,
-    ) -> Result<Self, String> {
-        Ok(Self {
-            id: id.into(),
-            target: target.into(),
-            files: Self::swift_inputs(root, target, Some((target, original, proposed)))?,
-        })
+    pub fn swift(root: &Path, id: &str, changes: &[Replacement<'_>]) -> Result<Self, String> {
+        let target = changes
+            .first()
+            .ok_or("Review a Swift proposal first.")?
+            .path;
+        if !changes.iter().all(|change| change.path.ends_with(".swift")) {
+            return Err("Choose only Swift targets for this check.".into());
+        }
+        let files = Self::swift_inputs(root, target, changes)?;
+        Self::new(id, changes, files)
     }
 
     pub fn swift_digest(root: &Path, file: &str) -> Result<String, String> {
-        Ok(Self::fingerprint(&Self::swift_inputs(root, file, None)?))
+        Ok(Self::fingerprint(&Self::swift_inputs(root, file, &[])?))
     }
 
     fn read_inputs(
         root: &Path,
         paths: Vec<String>,
-        change: Option<(&str, &str, &str)>,
+        changes: &[Replacement<'_>],
     ) -> Result<BTreeMap<String, Vec<u8>>, String> {
+        // Only locally discovered paths can be opened. Every replacement
+        // must match one distinct input before a preview can be issued.
+        let mut pending = BTreeMap::new();
+        for change in changes {
+            if pending.insert(change.path, change).is_some() {
+                return Err("Duplicate proposal target.".into());
+            }
+        }
         let mut remaining = LIMIT;
         let mut files = BTreeMap::new();
         for name in paths {
@@ -175,20 +187,23 @@ impl Proposal {
             if bytes.len() > remaining {
                 return Err(TOO_LARGE.into());
             }
-            if let Some((_, original, proposed)) = change.filter(|(target, _, _)| name == *target) {
-                if bytes != original.as_bytes() {
+            if let Some(change) = pending.remove(name.as_str()) {
+                if bytes != change.original.as_bytes() {
                     return Err("Review the changed file again.".into());
                 }
-                bytes = proposed.as_bytes().to_vec();
+                bytes = change.proposed.as_bytes().to_vec();
             }
             remaining = remaining.checked_sub(bytes.len()).ok_or(TOO_LARGE)?;
             files.insert(name, bytes);
+        }
+        if !pending.is_empty() {
+            return Err("A proposed file is outside the inputs for this check.".into());
         }
         Ok(files)
     }
 
     pub fn current_digest(root: &Path) -> Result<String, String> {
-        Ok(Self::fingerprint(&Self::collect(root, None)?))
+        Ok(Self::fingerprint(&Self::collect(root, &[])?))
     }
 
     pub fn digest(&self) -> String {
@@ -224,6 +239,64 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
+    use super::super::replacement;
+
+    #[test]
+    fn every_edit_must_be_present_unique_and_current_in_the_same_copy() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::create_dir(root.join("tests")).unwrap();
+        for name in ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/score.rs"] {
+            fs::write(root.join(name), "original").unwrap();
+        }
+        let library = || replacement("src/lib.rs", "original", "new library");
+        let test = || replacement("tests/score.rs", "original", "new test");
+        let capture = |changes: &[Replacement<'_>]| Proposal::capture(&root, "1", changes);
+        let pair = capture(&[library(), test()]).unwrap();
+        assert_eq!(pair.targets, ["src/lib.rs", "tests/score.rs"]);
+        assert_ne!(pair.digest(), capture(&[library()]).unwrap().digest());
+        assert_ne!(pair.digest(), capture(&[test()]).unwrap().digest());
+        let copy = root.join("copy");
+        pair.stage(&copy).unwrap();
+        assert_eq!(fs::read(copy.join("src/lib.rs")).unwrap(), b"new library");
+        assert_eq!(fs::read(copy.join("tests/score.rs")).unwrap(), b"new test");
+        assert_eq!(pair.digest(), Proposal::current_digest(&copy).unwrap());
+        assert!(capture(&[]).is_err());
+        assert!(capture(&[library(), library()]).is_err());
+        assert!(capture(&[library(), replacement("../other.rs", "original", "new")]).is_err());
+        fs::write(root.join("tests/score.rs"), "user work").unwrap();
+        assert!(capture(&[library(), test()]).is_err());
+        assert_eq!(fs::read(root.join("src/lib.rs")).unwrap(), b"original");
+        assert_eq!(fs::read(root.join("tests/score.rs")).unwrap(), b"user work");
+    }
+
+    #[test]
+    fn swift_changes_must_be_in_one_module_and_cannot_replace_the_bridge() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        fs::create_dir(root.join("other")).unwrap();
+        for name in ["A.swift", "B.swift", "Bridge.h", "other/B.swift"] {
+            fs::write(root.join(name), "original").unwrap();
+        }
+        let change = |other: &'static str| {
+            Proposal::swift(
+                &root,
+                "1",
+                &[
+                    replacement("A.swift", "original", "a"),
+                    replacement(other, "original", "b"),
+                ],
+            )
+        };
+        let pair = change("B.swift").unwrap();
+        assert_eq!(pair.files["A.swift"], b"a");
+        assert_eq!(pair.files["B.swift"], b"b");
+        assert_eq!(pair.files["Bridge.h"], b"original");
+        assert!(change("other/B.swift").is_err());
+        assert!(change("Bridge.h").is_err());
+    }
+
     #[test]
     fn consent_covers_exact_staged_inputs_and_never_edits_the_original() {
         let project = tempfile::tempdir().unwrap();
@@ -239,7 +312,8 @@ mod tests {
         ] {
             fs::write(root.join(file), text).unwrap();
         }
-        let capture = || Proposal::capture(&root, "1", "src/lib.rs", "before", "after");
+        let capture =
+            || Proposal::capture(&root, "1", &[replacement("src/lib.rs", "before", "after")]);
         let snapshot = capture().unwrap();
         assert_eq!(snapshot.files.len(), 4);
         assert_eq!(snapshot.digest(), capture().unwrap().digest());
@@ -254,7 +328,12 @@ mod tests {
         assert!(!copy.join("src/.secret.rs").exists());
         assert!(!copy.join("src/other.txt").exists());
         assert!(snapshot.stage(&copy).is_err());
-        assert!(Proposal::capture(&root, "1", "src/other.txt", "excluded", "after").is_err());
+        assert!(Proposal::capture(
+            &root,
+            "1",
+            &[replacement("src/other.txt", "excluded", "after")]
+        )
+        .is_err());
         fs::write(root.join("src/lib.rs"), "new work").unwrap();
         assert!(capture().is_err());
     }
@@ -265,9 +344,13 @@ mod tests {
         let root = project.path().canonicalize().unwrap();
         fs::write(root.join("Cargo.toml"), "private contents").unwrap();
         // Simulate a lockfile disappearing between preflight and opening.
-        let error = Proposal::capture(&root, "1", "Cargo.toml", "private contents", "after")
-            .err()
-            .unwrap();
+        let error = Proposal::capture(
+            &root,
+            "1",
+            &[replacement("Cargo.toml", "private contents", "after")],
+        )
+        .err()
+        .unwrap();
         assert!(error.starts_with("Cargo.lock: "));
         assert!(!error.contains(root.to_str().unwrap()));
         assert!(!error.contains("private contents"));
@@ -279,7 +362,7 @@ mod tests {
         let root = project.path().canonicalize().unwrap();
         let nested = format!("tests/{}", ["nested"; 12].join("/"));
         fs::create_dir_all(root.join(&nested)).unwrap();
-        let error = Proposal::capture(&root, "1", "src/lib.rs", "before", "after")
+        let error = Proposal::capture(&root, "1", &[replacement("src/lib.rs", "before", "after")])
             .err()
             .unwrap();
         assert_eq!(
@@ -307,7 +390,10 @@ mod tests {
                     .set_len(LIMIT as u64 + 1)
                     .unwrap(),
             }
-            assert!(Proposal::capture(&root, "1", "src/lib.rs", "before", "after").is_err());
+            assert!(
+                Proposal::capture(&root, "1", &[replacement("src/lib.rs", "before", "after")])
+                    .is_err()
+            );
         }
     }
 }

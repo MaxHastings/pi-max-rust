@@ -42,6 +42,12 @@ impl Suite {
 
 const MAX_OUTPUT: usize = 32768;
 
+pub(super) struct Replacement<'a> {
+    pub path: &'a str,
+    pub original: &'a str,
+    pub proposed: &'a str,
+}
+
 // A saved fingerprint is an untrusted local comparison, never a write
 // receipt. Reopen it by the exact revision at each verification point.
 pub(super) enum Reference {
@@ -165,9 +171,7 @@ impl Check {
         root: PathBuf,
         home: &Path,
         id: &str,
-        file: &str,
-        original: &str,
-        proposed: &str,
+        changes: &[Replacement<'_>],
     ) -> Result<Self, String> {
         let root = directory(root)?;
         if home.starts_with(&root) || !root.starts_with(home) {
@@ -175,7 +179,7 @@ impl Check {
         }
         directory(DEVELOPER.into())?;
         let meta = root.metadata().map_err(|e| e.to_string())?;
-        let proposal = proposal::Proposal::swift(&root, id, file, original, proposed)?;
+        let proposal = proposal::Proposal::swift(&root, id, changes)?;
         Ok(Self {
             runner: Runner::Swift,
             root,
@@ -188,13 +192,9 @@ impl Check {
     pub(super) fn with_proposal(
         mut self,
         id: &str,
-        file: &str,
-        original: &str,
-        proposed: &str,
+        changes: &[Replacement<'_>],
     ) -> Result<Self, String> {
-        self.proposal = Some(proposal::Proposal::capture(
-            &self.root, id, file, original, proposed,
-        )?);
+        self.proposal = Some(proposal::Proposal::capture(&self.root, id, changes)?);
         Ok(self)
     }
 
@@ -222,7 +222,7 @@ impl Check {
         details["linkedFile"] = json!(file);
         if let Some(copy) = &self.proposal {
             details["proposalId"] = json!(copy.id);
-            details["candidateFile"] = json!(copy.target);
+            details["candidateFile"] = json!(copy.targets.join("\n"));
             details["inputDigest"] = json!(copy.digest());
             details["inputs"] = json!(copy.files.keys().cloned().collect::<Vec<_>>().join("\n"));
         }
@@ -375,7 +375,7 @@ impl Check {
             scratch: folder,
             candidate: self.proposal.map(|copy| Candidate {
                 digest: copy.digest(),
-                file: copy.target,
+                file: copy.targets.join("\n"),
                 review: copy.id,
                 library_only: matches!(
                     self.runner,
@@ -601,6 +601,15 @@ impl Run {
 }
 
 #[cfg(test)]
+fn replacement<'a>(path: &'a str, original: &'a str, proposed: &'a str) -> Replacement<'a> {
+    Replacement {
+        path,
+        original,
+        proposed,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -686,9 +695,10 @@ mod tests {
         fs::write(root.join(file), "before").unwrap();
         fs::write(root.join("Cargo.toml"), "manifest").unwrap();
         fs::write(root.join("Cargo.lock"), "locked").unwrap();
-        let digest = proposal::Proposal::capture(&root, "1", file, "before", "after")
-            .unwrap()
-            .digest();
+        let digest =
+            proposal::Proposal::capture(&root, "1", &[replacement(file, "before", "after")])
+                .unwrap()
+                .digest();
         let mut review = Edit::open(&root, file, "goal", "", "")
             .unwrap()
             .review(r#"{"first":1,"last":1,"lines":["after"]}"#)
@@ -849,7 +859,8 @@ mod tests {
         std::fs::write(folder.join(".secret.swift"), "hidden").unwrap();
         std::fs::write(root.join("Elsewhere.swift"), "excluded").unwrap();
         std::fs::write(&header, "header").unwrap();
-        let capture = || proposal::Proposal::swift(&root, "42", file, "before", "after");
+        let capture =
+            || proposal::Proposal::swift(&root, "42", &[replacement(file, "before", "after")]);
         let copy = capture().unwrap();
         assert_eq!(copy.files.len(), 3);
         assert_eq!(copy.files[file], b"after");
@@ -885,7 +896,8 @@ mod tests {
         let name = "Test.swift";
         let path = root.join(name);
         std::fs::write(&path, "before").unwrap();
-        let proposal = proposal::Proposal::swift(&root, "1", name, "before", "after").unwrap();
+        let proposal =
+            proposal::Proposal::swift(&root, "1", &[replacement(name, "before", "after")]).unwrap();
         let checked = CheckedInputs {
             swift: true,
             library_only: false,
@@ -899,9 +911,12 @@ mod tests {
         assert!(!checked.matches(&root, name).unwrap());
         symlink(&path, root.join("Link.swift")).unwrap();
         assert!(checked.matches(&root, name).is_err());
-        assert!(
-            proposal::Proposal::swift(&root, "1", "../Secret.swift", "before", "after").is_err()
-        );
+        assert!(proposal::Proposal::swift(
+            &root,
+            "1",
+            &[replacement("../Secret.swift", "before", "after")]
+        )
+        .is_err());
     }
 
     #[test]

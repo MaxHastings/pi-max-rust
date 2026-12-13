@@ -627,22 +627,16 @@ impl Review {
             return Err("Review the current proposal first.".into());
         }
         self.target.check()?;
+        let changes = [super::check::Replacement {
+            path: &self.target.file,
+            original: &self.target.original,
+            proposed: &self.proposed.text,
+        }];
         if suite == "swift" {
-            return super::check::Check::swift(
-                self.target.root.clone(),
-                home,
-                id,
-                &self.target.file,
-                &self.target.original,
-                &self.proposed.text,
-            );
+            return super::check::Check::swift(self.target.root.clone(), home, id, &changes);
         }
-        super::check::Check::prepare(self.target.root.clone(), home, suite, None)?.with_proposal(
-            id,
-            &self.target.file,
-            &self.target.original,
-            &self.proposed.text,
-        )
+        super::check::Check::prepare(self.target.root.clone(), home, suite, None)?
+            .with_proposal(id, &changes)
     }
 
     pub(super) fn revision_options(&mut self, diff_only: bool, include_feedback: bool) {
