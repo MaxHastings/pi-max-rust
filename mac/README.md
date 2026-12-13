@@ -429,6 +429,15 @@ correction notes. You can include the original request even after discarding
 a proposal. A check on a copy cannot establish that the working
 project passes. Discarded proposals cannot be restored from a plan.
 
+After applying an edit, **Review session** at the top of Conversation
+drafts one plan from this session’s verified writes and completed local
+checks. Each write includes its own proposal copy checks. Discarded and
+superseded proposals, requests, logs and source are omitted. You can add
+Qwen’s unverified explanations by file and remember the latest write for
+comparison. Edit the draft to explain your decision, remove overlap with
+the previous plan and note what remains uncertain. Nothing is saved until
+you choose Save plan or Replace plan. Leaving the project clears the session.
+
 After a successful write, Add to plan opens a draft with the relative file
 name, line counts and locations from the reviewed diff, the readback result
 and the previous plan. **Write verified** shows the Mac’s local time when

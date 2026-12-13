@@ -49,6 +49,8 @@ private struct Turn: Identifiable {
     var explanation: String?
     var proposalChecks: [String] = []
 
+    var isWrite: Bool { label != "Local check" && changeId != nil && progress != nil }
+
     mutating func finishProposal(_ outcome: String) {
         progress = ([outcome] + proposalChecks).joined(separator: "\n\n")
     }
@@ -361,13 +363,40 @@ private struct Workspace: View {
         }
     }
 
+    // Summarize only local receipts. A check is a distinct event even
+    // when its per-turn plan draft also includes the linked write.
+    private func reviewSession() {
+        let writes = turns.filter(\.isWrite)
+        guard let latest = writes.last else { return }
+        var entries = ["Session · verified writes and completed local checks in order. Each write lists its proposal copy checks, if any. Earlier drafts are omitted."]
+        var explanations: [String] = []
+        for turn in turns {
+            guard let progress = turn.progress else { continue }
+            if turn.isWrite {
+                entries.append(progress)
+                if let explanation = turn.explanation, let file = turn.appliedFile {
+                    explanations.append(file + "\n" + explanation)
+                }
+            } else if turn.label == "Local check" {
+                entries.append(progress)
+            }
+        }
+        if !planText.isEmpty { entries.append("Previous plan\n" + planText) }
+        editingPlan = PlanDraft(text: entries.joined(separator: "\n\n"),
+                                explanation: explanations.isEmpty ? nil : explanations.joined(separator: "\n\n"),
+                                changeId: latest.changeId, file: latest.appliedFile,
+                                checkedCopy: !latest.proposalChecks.isEmpty)
+    }
+
     private func addToPlan(_ progress: String, turn: Turn) -> some View {
         Button("Add to plan…") {
             let previous = planText.isEmpty ? "" : "\n\n" + planText
             let applied = turn.changeId.flatMap { id in
-                turns.first(where: { $0.changeId == id })
+                turns.first(where: { $0.isWrite && $0.changeId == id })
             }
-            editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest,
+            let linked = turn.label == "Local check" ? applied?.progress : nil
+            let summary = [linked, progress].compactMap { $0 }.joined(separator: "\n\n")
+            editingPlan = PlanDraft(text: summary + previous, originalRequest: turn.originalRequest,
                                     explanation: applied?.explanation, changeId: turn.changeId, file: turn.appliedFile,
                                     checkedCopy: applied?.proposalChecks.isEmpty == false)
         }.disabled(busy)
@@ -379,7 +408,7 @@ private struct Workspace: View {
                             "changeId": turn?.changeId ?? ""])
         if let problem = details["error"] { error = "No check ran. " + problem; return }
         error = ""
-        check = CheckRequest(details: details, file: turn?.appliedFile, appliedProgress: turn?.progress, originalRequest: turn?.originalRequest)
+        check = CheckRequest(details: details, file: turn?.appliedFile, originalRequest: turn?.originalRequest)
     }
 
     private func correct(_ file: String, output: String, originalRequest: String?) {
@@ -807,6 +836,11 @@ private struct Workspace: View {
                 HStack {
                     Text("Conversation").font(.title2.bold())
                     Spacer()
+                    if plan["path"] != nil && turns.contains(where: \.isWrite) {
+                        Button("Review session…", action: reviewSession)
+                            .help("Draft a local plan from verified writes and completed checks before leaving.")
+                            .disabled(busy)
+                    }
                     Group {
                         Button("Maintain") { prepare("Maintain") }
                         Button("Build") { prepare("Build") }.buttonStyle(.borderedProminent)
@@ -882,7 +916,7 @@ private struct Workspace: View {
                 }
             } else if let file = plan["comparison"], let revision = plan["revision"] {
                 PlanComparison(root: root, file: file, revision: revision, inputCheck: plan["inputCheck"]) { details in
-                    check = CheckRequest(details: details, file: file, appliedProgress: nil, originalRequest: nil)
+                    check = CheckRequest(details: details, file: file, originalRequest: nil)
                 }
             }
         }

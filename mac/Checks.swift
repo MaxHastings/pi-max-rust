@@ -3,7 +3,6 @@ import SwiftUI
 struct CheckRequest {
     let details: Fields
     let file: String?
-    let appliedProgress: String?
     let originalRequest: String?
 }
 
@@ -16,7 +15,7 @@ struct ProposalCheck: View {
 
     var body: some View {
         if let details {
-            CheckSheet(request: CheckRequest(details: details, file: nil, appliedProgress: nil, originalRequest: nil)) { record, excerpt, progress, _ in
+            CheckSheet(request: CheckRequest(details: details, file: nil, originalRequest: nil)) { record, excerpt, progress, _ in
                 finish(record, excerpt, progress)
             }
         } else {
@@ -81,9 +80,8 @@ struct CheckSheet: View {
         // project output. Setup and polling errors can contain private paths.
         let progress: String?
         if let completed, let command = details["command"] {
-            let applied = request.appliedProgress.map { $0 + "\n\n" } ?? ""
             let label = proposal ? "Proposal copy check" : "Local check"
-            progress = applied + label + " · \(completed.formatted())\n\(command)\n\(status)\nThis records the run only. Coverage and current files are unverified."
+            progress = label + " · \(completed.formatted())\n\(command)\n\(status)\nThis records the run only. Coverage and current files are unverified."
         } else {
             progress = nil
         }
