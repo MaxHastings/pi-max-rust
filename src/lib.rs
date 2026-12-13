@@ -25,8 +25,8 @@ pub mod review;
 pub use review::review_draft;
 
 pub use proposal::{
-    build, build_prompt, create_task, discover, save_and_build, ApprovedTask, Draft, Intent,
-    Proposal, ProposalError, SavedTask, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
+    build, build_prompt, create_task, discover, save_and_build, save_and_maintain, ApprovedTask,
+    Draft, Intent, Proposal, ProposalError, SavedTask, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
 };
 
 use std::collections::HashSet;
