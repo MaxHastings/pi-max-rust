@@ -68,9 +68,22 @@ impl Edit {
     }
 
     pub(super) fn review(self, reply: &str) -> Result<Review, String> {
-        let proposed = proposal::parse_edit_reply(reply)
-            .and_then(|text| proposal::preserve_formatting(&self.original, &text))
-            .map_err(|e| e.to_string())?;
+        // Native accepts LF originals only. The newline before the closing
+        // fence is framing when the original has no final newline.
+        let mut proposed = proposal::parse_edit_reply(reply)
+            .map_err(|e| e.to_string())?
+            .replace("\r\n", "\n");
+        if !self.original.ends_with('\n') {
+            if proposed.pop() != Some('\n') {
+                return Err("Missing newline before the closing fence.".into());
+            }
+            if proposed.ends_with('\n') {
+                return Err(
+                    "The proposal adds a trailing blank line to a file without a final newline."
+                        .into(),
+                );
+            }
+        }
         if !displayable(&proposed) || proposed == self.original {
             return Err(
                 "No reviewable change. The reply was unchanged or contained unsupported controls."
@@ -121,6 +134,7 @@ impl Review {
             "review": self.id.to_string(),
             "language": super::syntax::language(&self.target.file).unwrap_or_default(),
             "path": self.target.pin.resolved(),
+            "lines": format!("Lines · {} before · {} after", self.target.original.lines().count(), self.proposed.lines().count()),
             "diff": self.diff,
             "proposed": self.proposed,
         })
@@ -169,6 +183,29 @@ mod tests {
     use super::*;
     use std::fs;
     #[test]
+    fn insertions_and_deletions_preserve_the_final_newline_policy() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("file");
+        for (before, block, after) in [
+            ("a\nc\n", "a\nb\nc\n", "a\nb\nc\n"),
+            ("a\nc", "a\r\nb\r\nc\r\n", "a\nb\nc"),
+            ("a\nb\nc", "c\n", "c"),
+            ("a\nb\n", "b\n", "b\n"),
+        ] {
+            fs::write(&path, before).unwrap();
+            let review = Edit::open(t.path(), "file", "adjust lines")
+                .unwrap()
+                .review(&format!("```\n{block}```"))
+                .unwrap();
+            assert_eq!(review.proposed, after);
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            let approval = review.fields();
+            review.apply(&approval).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), after);
+        }
+    }
+
+    #[test]
     fn revision_keeps_the_original_and_only_the_latest_candidate() {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("file");
@@ -208,7 +245,7 @@ mod tests {
         assert!(!edit().prompt().contains("private"));
         for invalid in [
             "plain",
-            "```\nunchanged\n```",
+            "```\nextra\n\n```",
             "```\nbefore\nkeep\n```",
             "```\na\u{202e}b\nkeep\n```",
         ] {

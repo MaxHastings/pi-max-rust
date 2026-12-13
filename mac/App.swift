@@ -194,7 +194,11 @@ private struct ReviewEditor: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Review file change").font(.title2.bold())
+            HStack {
+                Text("Review file change").font(.title2.bold())
+                Spacer()
+                Text(verbatim: fields["lines"] ?? "").foregroundStyle(.secondary)
+            }
             Text(verbatim: fields["path"] ?? "").textSelection(.enabled)
             Picker("Show", selection: $full) {
                 Text("Changes").tag(false)
@@ -484,7 +488,7 @@ private struct Workspace: View {
                     Button("Choose…", action: chooseTarget)
                     Button("Back to chat") { editingFile = false }
                 }
-                Text("One small text file. Describe a change that keeps the same line count. Review the full request before sending.")
+                Text("One small text file. Review the complete request before sending and check the diff for unintended removals.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if canReply && !busy {
                 Picker("Message", selection: $newQuestion) {

@@ -1283,7 +1283,7 @@ fn is_bare_fence_line(line: &str) -> bool {
 /// [`MAX_EDIT_PROPOSAL_LENGTH`] as a check: its content is the proposal's and its
 /// breaks are the file's, so a reply that fit the limit in LF cannot come back as
 /// a larger CRLF proposal.
-pub(crate) fn preserve_formatting(current: &str, proposed: &str) -> Result<String, ProposalError> {
+fn preserve_formatting(current: &str, proposed: &str) -> Result<String, ProposalError> {
     let lines = line_endings(proposed);
     let current_lines = line_endings(current);
     if lines.len() != current_lines.len() {

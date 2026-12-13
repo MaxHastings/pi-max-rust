@@ -41,8 +41,10 @@ projects. Concurrent external writes or path swaps during the final check
 and replacement remain a race. Native writers on Unix take a short advisory
 lock on the parent folder. This cannot constrain other editors.
 
-This first flow accepts plain LF text without nested code fences. It keeps
-the original line count and final newline. The whole request must fit the
+Native accepts plain LF text without nested code fences. Lines may be
+inserted or removed. Check both line counts and the entire diff for unintended
+omissions. Native preserves whether the file ends in a newline and converts
+CRLF replies to LF. The whole request must fit the
 16,000 unit limit. Hidden paths, target folders and symlinks are excluded.
 
 The conversation shows actual response progress and provisional answer text.
