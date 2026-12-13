@@ -55,7 +55,9 @@ with a recognized final task line. Edit the description and select folders
 as for Investigate. Read locally prepares a preview. Allow and propose
 authorizes the bounded investigation above. Qwen can suggest one file
 and focus line by number only after receiving that nonblank line. The suggestion
-may still be wrong. Retry answer produces an explanation only.
+may still be wrong. After failure or stop, Retry task reopens the description. Select
+the scope again and review before sharing. Explain evidence sends a
+separately reviewed explanation request using the existing evidence only.
 
 Draft edit fills in the file and request for review. Check both before
 continuing. Review edit reads the current file again and prepares a

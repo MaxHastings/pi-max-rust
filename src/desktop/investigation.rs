@@ -344,7 +344,7 @@ impl Snapshot {
             if finish && !self.plan_edit {
                 return Ok(json!({"reply":reply,"activity":activity,"evidence":prompt}));
             }
-            let malformed = "Expected a lookup or finish decision. No further request sent.";
+            let malformed = "Native could not read Qwen’s reply. The investigation stopped without changing any files. Review your request and try again.";
             let object: Value = serde_json::from_str(&reply).map_err(|_| malformed)?;
             if self.plan_edit
                 && (finish || object.get("file").is_some() || object.get("blocked").is_some())

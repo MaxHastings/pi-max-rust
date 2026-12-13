@@ -426,7 +426,7 @@ private struct Workspace: View {
         let stopped = call(["op": "stop"])
         guard stopped["error"] == nil else { return }
         if let shared = stopped["evidence"], !shared.isEmpty { turns[index].shared = shared }
-        if ["Ask", "Ask with plan", "Reply", "Edit", "Task", "Investigate", "Explanation"].contains(turns[index].label) && answer.isEmpty {
+        if ["Ask", "Ask with plan", "Reply", "Edit", "Investigate", "Explanation"].contains(turns[index].label) && answer.isEmpty {
             answer = turns[index].message
         }
         turns[index].response = ""
@@ -466,7 +466,7 @@ private struct Workspace: View {
             guard activeTurn == id else { return }
             if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
             if let failure = result["error"] {
-                if (typed || question != nil) && answer.isEmpty { answer = message }
+                if action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
             } else if let diff = result["diff"] {
@@ -578,8 +578,14 @@ private struct Workspace: View {
                                 }
                                 if !turn.failure.isEmpty {
                                     Text(verbatim: turn.failure).foregroundStyle(.red)
+                                    if turn.label == "Task" {
+                                        Button("Retry task…") {
+                                            investigation = InvestigationDraft(text: turn.message, task: true)
+                                        }.disabled(busy || editingFile || !answer.isEmpty)
+                                        Text("Review the task and choose a fresh scope.").font(.caption).foregroundStyle(.secondary)
+                                    }
                                     if !turn.shared.isEmpty {
-                                        Button("Retry answer…") { explain(turn) }
+                                        Button(turn.label == "Task" ? "Explain evidence…" : "Retry answer…") { explain(turn) }
                                             .disabled(busy || editingFile || (!answer.isEmpty && answer != turn.message))
                                         Text("Review the existing evidence before sending. No new searches.").font(.caption).foregroundStyle(.secondary)
                                     }
