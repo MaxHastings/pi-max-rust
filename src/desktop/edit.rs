@@ -7,6 +7,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[derive(Clone)]
 pub(super) struct Edit {
     root: PathBuf,
     file: String,
@@ -72,6 +73,7 @@ impl Applied {
 }
 
 pub(super) struct Review {
+    retired: bool,
     id: u64,
     target: Edit,
     proposed: String,
@@ -317,6 +319,7 @@ impl Edit {
         });
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Review {
+            retired: false,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             target: self,
             proposed,
@@ -338,8 +341,9 @@ impl Review {
         Ok(edit.request(Some((note, &self.replacement))))
     }
 
-    pub(super) fn into_target(self) -> Edit {
-        self.target
+    pub(super) fn retire(&mut self) -> Edit {
+        self.retired = true;
+        self.target.clone()
     }
 
     pub(super) fn fields(&self) -> Value {
@@ -363,6 +367,9 @@ impl Review {
     }
 
     pub(super) fn apply(self, input: &Value) -> Result<(Value, Applied), String> {
+        if self.retired {
+            return Err("Revision requested. This proposal can no longer be applied.".into());
+        }
         let fields = self.fields();
         for key in [
             "review",
@@ -486,7 +493,7 @@ mod tests {
         let reply =
             json!({"first":1,"last":1,"lines":["fn after() {"],"explanation":"Claims success"})
                 .to_string();
-        let review = open().review(&reply).unwrap();
+        let mut review = open().review(&reply).unwrap();
         let fields = review.fields();
         assert_eq!(fields["explanation"], "Claims success");
         assert!(fields["diagnostic"]
@@ -499,7 +506,7 @@ mod tests {
             .unwrap()
             .contains("Claims success"));
         let fixed = review
-            .into_target()
+            .retire()
             .review(r#"{"first":1,"last":1,"lines":["fn after() {}"]}"#)
             .unwrap();
         let fields = fixed.fields();
@@ -678,19 +685,44 @@ mod tests {
     }
 
     #[test]
+    fn failed_correction_preserves_context_without_reviving_approval() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("file");
+        fs::write(&path, "original").unwrap();
+        let candidate = r#"{"first":1,"last":1,"lines":["candidate"]}"#;
+        let mut prior = Edit::open(t.path(), "file", "edit request", "", "")
+            .unwrap()
+            .review(candidate)
+            .unwrap();
+        let fields = prior.fields();
+        let id = prior.id.to_string();
+        let prompt = prior.revision(&id, "feedback").unwrap();
+        assert!(prior.retire().review("incomplete").is_err());
+        assert_eq!(prior.revision(&id, "feedback").unwrap(), prompt);
+        let retry = prior.retire().review(candidate).unwrap();
+        assert_ne!(retry.id, prior.id);
+        assert!(retry.apply(&fields).is_err());
+        fs::write(&path, "other work").unwrap();
+        assert!(prior.revision(&id, "feedback").is_err());
+        fs::write(&path, "original").unwrap();
+        assert!(prior.apply(&fields).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "original");
+    }
+
+    #[test]
     fn revision_keeps_the_original_and_only_the_latest_candidate() {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("file");
         fs::write(&path, "original").unwrap();
         let edit = Edit::open(t.path(), "file", "edit request", "failure excerpt", "").unwrap();
-        let first = edit
+        let mut first = edit
             .review(r#"{"first":1,"last":1,"lines":["candidate one"]}"#)
             .unwrap();
         let id = first.id.to_string();
         assert!(first.revision("other", "feedback").is_err());
         assert!(first.revision(&id, " ").is_err());
         let second = first
-            .into_target()
+            .retire()
             .review(r#"{"first":1,"last":1,"lines":["candidate two"]}"#)
             .unwrap();
         let next = second.id.to_string();

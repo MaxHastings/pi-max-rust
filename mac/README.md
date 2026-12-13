@@ -219,7 +219,9 @@ Review the diff and Proposed file. For a correction, type what needs changing
 and choose Review correction. Check the original instruction, reviewed source,
 previous replacement range and lines, and your correction. Back to change keeps your note without
 sending. Send retires the displayed proposal, even if the next request fails.
-Each revision needs a fresh review. Larger files may fit the initial request
+If sending fails or you stop the reply, the retired diff and your note
+return for reference in this window. Review the request again to retry,
+or discard it. Only a new proposal can be approved. Larger files may fit the initial request
 but exceed the limit when the prior proposal is included.
 
 To give the editor background from a completed investigation or task,

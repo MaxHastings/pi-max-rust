@@ -342,6 +342,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return state.preview(prompt);
     }
     if op == "send" {
+        // Keep correction context through errors and Stop, never its write authority.
+        let edit = if let Some(mut prior) = review {
+            let target = prior.retire();
+            state.review = Some(prior);
+            Some(target)
+        } else {
+            edit
+        };
         let prompt = preview
             .filter(|p| Some(p.as_str()) == input["prompt"].as_str())
             .ok_or("Review a new request first.")?;
@@ -357,7 +365,6 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         {
             return Err("Review this snapshot again.".into());
         }
-        let edit = edit.or_else(|| review.map(edit::Review::into_target));
         if let Some(target) = &edit {
             target.check()?;
         }

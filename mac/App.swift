@@ -97,6 +97,7 @@ private struct ChangeReview: Identifiable {
     let id = UUID()
     let fields: Fields
     let index: Int
+    var retry: Int?
 }
 
 private struct ReviewEditor: View {
@@ -104,7 +105,8 @@ private struct ReviewEditor: View {
     let decide: (Bool) -> Void
     let revise: (String, String) -> Void
     @State private var full = false
-    @State private var note = ""
+    let failure: String?
+    @State var note: String
     @State private var problem = ""
     @State private var outbound: Fields?
 
@@ -163,17 +165,22 @@ private struct ReviewEditor: View {
                 .lineLimit(1...3).accessibilityLabel("Correction")
                 .onChange(of: note) { problem = "" }
             if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
-            Text("Apply replaces this file in your project. No commands or tests will run.")
+            if let failure {
+                Text("Previous change retired. Review your correction to retry or discard. " + failure)
+                    .foregroundStyle(.orange).textSelection(.enabled)
+            } else {
+                Text("Apply replaces this file in your project. No commands or tests will run.")
+            }
             HStack {
                 Button("Discard change") { decide(false) }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if note.isEmpty {
+                if note.isEmpty && failure == nil {
                     Button(fields["diagnostic"] == nil ? "Apply reviewed change" : "Apply despite syntax error") { decide(true) }.buttonStyle(.borderedProminent)
                 } else {
                     Button("Review correction") {
                         let result = call(["op": "revise", "review": fields["review"] ?? "", "note": note])
                         if let error = result["error"] { problem = error } else { outbound = result }
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(.borderedProminent).disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }.padding(22).frame(width: 760, height: fields["explanation"] == nil ? 530 : 604).interactiveDismissDisabled()
@@ -227,6 +234,7 @@ private struct Workspace: View {
     }
     @State private var recentFiles: [String] = []
     @State private var change: ChangeReview?
+    @State private var revising: ChangeReview?
     @State private var request: Fields?
     @State private var activeTurn: UUID?
     private var busy: Bool { activeTurn != nil }
@@ -411,6 +419,12 @@ private struct Workspace: View {
         request = nil
     }
 
+    private func recoverCorrection(_ index: Int) {
+        guard let prior = revising else { return }
+        revising = nil
+        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index)
+    }
+
     private func stopReply() {
         guard let index = turns.indices.last, turns[index].id == activeTurn else { return }
         let stopped = call(["op": "stop"])
@@ -422,6 +436,7 @@ private struct Workspace: View {
         turns[index].response = ""
         turns[index].failure = "Stopped locally. This turn was excluded from the conversation. Qwen may still finish the request."
         activeTurn = nil
+        recoverCorrection(index)
     }
 
     private func send(_ prompt: String, scope: String = "", taskOutput: String = "", taskPlan: String? = nil, correction: String? = nil) {
@@ -462,7 +477,9 @@ private struct Workspace: View {
                 if action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
+                recoverCorrection(index)
             } else if let diff = result["diff"] {
+                revising = nil
                 turns[index].explanation = result["explanation"]
                 let description = result["explanation"].map { "Qwen’s explanation · " + $0 + "\n\n" } ?? ""
                 let syntax = result["syntax"].map { "\nLocal syntax · " + $0 } ?? ""
@@ -803,13 +820,16 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0) }) { prompt, note in
+            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0) }, revise: { prompt, note in
                 guard change?.id == review.id else { return }
                 change = nil
-                turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
+                revising = review
+                if review.retry == nil {
+                    turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
+                }
                 action = "Revise"
                 send(prompt, correction: note)
-            }
+            }, failure: review.retry.map { turns[$0].failure }, note: review.retry.map { turns[$0].message } ?? "")
         }
         .sheet(isPresented: $pickingExcerpts) {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
