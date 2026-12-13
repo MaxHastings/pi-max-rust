@@ -14,6 +14,16 @@
 //! reviewer can tell two files holding identical text apart and know what
 //! approving does even when the launching terminal is not visible.
 //!
+//! [`review_draft_for_file`] shows that same editable window for a draft whose
+//! approval leads straight to a proposed edit of one named project file. The
+//! headline names that file, and the body says Start task sends the edited task
+//! and this file's contents to the model, that the reply comes back here as a
+//! proposed change, and that nothing is executed or written until that proposal
+//! is approved - so the reviewer knows which file is involved and what happens
+//! before clicking. [`review_draft`] keeps its own wording: in the standalone
+//! flow the approval leads to the saved task and no file edit follows, so saying
+//! a file is being sent to the model there would be wrong.
+//!
 //! The window only offers approval: the message text states that Start task
 //! approves the task and that nothing is executed here. The proposal
 //! explanation is shown separately from the editable text, and the approved text
@@ -66,7 +76,49 @@ const EDITOR_MAX: NSSize = NSSize::new(460.0, 320.0);
 ///
 /// Invalid task text keeps the review open with the edits intact and the reason
 /// reported, so the user can correct it.
-pub fn review_draft(mut draft: Draft) -> Option<ApprovedTask> {
+pub fn review_draft(draft: Draft) -> Option<ApprovedTask> {
+    // The explanation is shown separately from the editable text, so it is never
+    // part of the text the approval reads back.
+    let explanation = draft.explanation().to_owned();
+    show_draft(APPROVAL_NOTE, &explanation, draft)
+}
+
+/// Review a draft whose approval leads to a proposed edit of one named file, in a
+/// native macOS window, blocking the calling main thread.
+///
+/// The same window as [`review_draft`] - Cancel first as the Escape target,
+/// Start task second, editor focused, and the user's edits kept after a refused
+/// approval - with the wording from [`draft_file_texts`]: the headline names the
+/// file, and the body says Start task sends the edited task and this file's
+/// contents to the model, its reply comes back as a proposed change, and nothing
+/// is executed or written until that proposal is approved. The standalone window's
+/// own note is deliberately not reused, because here Start task does lead to a
+/// model request about a named file, and the standalone window keeps the wording
+/// that is accurate for it.
+///
+/// Answers are the same: `Some(approved)` only from an explicit Start task click,
+/// `None` for Cancel, Escape and off the main thread. Nothing is executed and no
+/// file is read or written here.
+pub fn review_draft_for_file(target: &ChangeTarget<'_>, draft: Draft) -> Option<ApprovedTask> {
+    let (message, note) = draft_file_texts(target);
+    // Same shape as the change window: the proposal explanation first, then what
+    // this approval does next. An empty explanation leaves just the note.
+    let explanation = draft.explanation().to_owned();
+    let informative = if explanation.trim().is_empty() {
+        note
+    } else {
+        format!("{explanation}\n\n{note}")
+    };
+    show_draft(&message, &informative, draft)
+}
+
+/// The editable draft window itself, with `message` as the headline and
+/// `informative` as the body.
+///
+/// [`review_draft`] and [`review_draft_for_file`] both come through here, so the
+/// two flows cannot drift apart in how the window is built, raised, answered or
+/// how the edited text is read back; only their wording differs.
+fn show_draft(message: &str, informative: &str, mut draft: Draft) -> Option<ApprovedTask> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
     // The shared application owns the modal loop the alert runs in.
@@ -82,9 +134,9 @@ pub fn review_draft(mut draft: Draft) -> Option<ApprovedTask> {
 
         let alert = NSAlert::new(mtm);
         alert.setAlertStyle(NSAlertStyle::Informational);
-        alert.setMessageText(&NSString::from_str(APPROVAL_NOTE));
+        alert.setMessageText(&NSString::from_str(message));
         // The explanation is shown separately and is never part of the text.
-        alert.setInformativeText(&NSString::from_str(draft.explanation()));
+        alert.setInformativeText(&NSString::from_str(informative));
         alert.setAccessoryView(Some(&scroll_view));
 
         // Cancel first, so it is the default button and the Escape target;
@@ -145,6 +197,31 @@ pub fn file_change_texts(target: &ChangeTarget<'_>) -> (String, String) {
 \
              Cancel, Escape or closing this window accepts nothing and changes nothing.",
             resolved = resolved
+        ),
+    )
+}
+
+/// The words the file-bound draft window uses: a short headline naming the file
+/// the approved task is about, and a body that says where the edited task and the
+/// file go when Start task is clicked, and what still needs a second approval.
+///
+/// In the joined flow one Start task click is a model request about this one file,
+/// so the reviewer is entitled to see that before clicking: which file, that their
+/// edited task and the file's current contents are sent, and that the reply only
+/// comes back as a proposal which a separate Approve click writes. The resolved
+/// path appears once, in the body, so the headline stays short and a nested path
+/// still tells two identically named files apart. The send is described once, by
+/// Start task, and cancelling is described by what it accepts, so no second use of
+/// "sends" can contradict the first.
+pub fn draft_file_texts(target: &ChangeTarget<'_>) -> (String, String) {
+    (
+        format!("Start task proposes a change to {}.", target.label),
+        format!(
+            "Start task sends your edited task and this file's contents ({resolved}) to the \
+             model, and its reply comes back here as a proposed change you approve \
+             separately. Nothing is executed and nothing is written until you approve that \
+             proposal. Cancel or Escape accepts nothing.",
+            resolved = target.resolved.display()
         ),
     )
 }
@@ -895,5 +972,75 @@ mod tests {
         // The diff text is identical for both files, so it cannot tell them apart;
         // the notes must, or the reviewer is guessing which one gets written.
         assert_ne!(file_change_texts(&first), file_change_texts(&second));
+    }
+
+    #[test]
+    fn the_file_bound_draft_window_names_the_file_and_what_start_task_sends() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = draft_file_texts(&target);
+        // Which file: the headline names it and stays short enough to read.
+        assert_eq!(message, "Start task proposes a change to notes.txt.");
+        assert!(message.chars().count() <= 60, "{message}");
+        assert_eq!(
+            message.matches("/tmp/demo/project/notes.txt").count(),
+            0,
+            "{message}"
+        );
+        // What happens before the click: the edited task and this file's contents
+        // go to the model, and the resolved path is where they are named once.
+        assert!(
+            informative.contains("sends your edited task and this file's contents"),
+            "{informative}"
+        );
+        assert_eq!(
+            informative.matches("/tmp/demo/project/notes.txt").count(),
+            1,
+            "{informative}"
+        );
+        // What comes back, and that it still needs its own approval.
+        assert!(informative.contains("proposed change"), "{informative}");
+        assert!(informative.contains("approve separately"), "{informative}");
+        assert!(
+            informative.contains("nothing is written until you approve"),
+            "{informative}"
+        );
+        // Nothing is claimed to have run or landed from this click alone.
+        assert!(informative.contains("Nothing is executed"), "{informative}");
+        // How to decline without sending anything.
+        assert!(informative.contains("Cancel or Escape"), "{informative}");
+        // One account of the send, stated once, so it cannot contradict itself.
+        assert_eq!(informative.matches("sends").count(), 1, "{informative}");
+        // Still short enough to read under the editor without pushing the buttons
+        // off screen.
+        assert!(informative.chars().count() <= 300, "{informative}");
+    }
+
+    #[test]
+    fn the_standalone_draft_window_keeps_its_own_accurate_wording() {
+        // The standalone flow approves the task and edits no project file, so its
+        // window must not borrow the file-bound wording that names a file and says
+        // its contents are sent for an edit.
+        assert_eq!(
+            APPROVAL_NOTE,
+            "Start task approves this task only. Nothing is executed here: no command runs \
+             and no file changes."
+        );
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = draft_file_texts(&target);
+        // The two wordings never mix, so the joined flow is told what it does and
+        // the standalone flow is not told about a file edit that does not follow.
+        assert_ne!(APPROVAL_NOTE, message);
+        assert_ne!(APPROVAL_NOTE, informative);
+        assert!(!APPROVAL_NOTE.contains("notes.txt"), "{APPROVAL_NOTE}");
+        // The file-bound window is not the change window either: approving the task
+        // is not approving a write.
+        assert_ne!(file_change_texts(&target), draft_file_texts(&target));
+        assert!(!informative.contains("writes this change"), "{informative}");
     }
 }

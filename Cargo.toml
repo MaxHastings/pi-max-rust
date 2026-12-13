@@ -52,6 +52,13 @@ required-features = ["chat", "macos-review"]
 name = "review_file_edit_fix"
 required-features = ["chat", "macos-review"]
 
+# The approved-file-edit example runs discover -> the file-bound draft review and
+# feeds the approved task straight into the file-edit loop with the fix path, so the
+# diff window opens right after Start task with no retyped instruction. It needs both.
+[[example]]
+name = "review_approved_file_edit"
+required-features = ["chat", "macos-review"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Minimal features: just what an NSAlert with a scrollable plain NSTextView
 # needs, plus the activation policy and window access that make the alert take
