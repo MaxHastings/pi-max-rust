@@ -676,7 +676,7 @@ private struct Workspace: View {
                 }
                 HStack {
                     TextField("Focus line", text: $focus).accessibilityLabel("Focus line").frame(width: 105)
-                    Text(focus.isEmpty ? "Entire file. Enter a line number to share less." : "Only this line and up to 40 lines on each side.")
+                    Text(focus.isEmpty ? "Entire file. Enter a line number to share less." : "Editable range · this line and up to 40 lines on each side.")
                 }
                 if !taskSuggestion.isEmpty {
                     HStack {

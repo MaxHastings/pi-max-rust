@@ -18,7 +18,7 @@ const LOOKUP_BYTES: usize = 2200;
 // Leave space for one returned excerpt, its lookup and framing.
 const LOOKUP_RESERVE: usize = LOOKUP_BYTES + 1024;
 const WINDOW: Duration = Duration::from_secs(90);
-const TASK_RESULT: &str = r#"After inspecting lines, propose one focused change with {"file":number,"line":number,"change":"short instruction for the editor","reason":"supporting location and a check","support":[[file_number,line_number]]}. For support, cite up to two inspected nonblank lines from other files whose lookup excerpts the editor needs, or []. Choose a nonblank original line you inspected as the center of the edit. If unsupported, return {"blocked":"describe what is missing and why it matters"}."#;
+const TASK_RESULT: &str = r#"After inspecting lines, propose one focused change with {"file":number,"line":number,"change":"short instruction for the editor","reason":"supporting location and a check","support":[[file_number,line_number]]}. For support, cite up to two inspected nonblank lines whose lookup excerpts the editor needs outside the focused change, including elsewhere in the same file, or []. Choose a nonblank original line you inspected as the center of the edit. If unsupported, return {"blocked":"describe what is missing and why it matters"}."#;
 
 // Decode before materializing a JSON map. A map silently overwrites
 // repeated keys, which could turn an ambiguous response into a new lookup.
@@ -170,7 +170,7 @@ impl Evidence {
                 // Resolve citations against this task's returned rows only. A
                 // repeat hit refers to its first excerpt. No path lookups.
                 for [other, row] in support.into_iter().take(2) {
-                    if other != file {
+                    if (other, row) != (file, line) {
                         if let Some(&index) = self.seen.get(&(other, row)) {
                             self.excerpts[index].recommended = true;
                         }
@@ -795,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn task_support_only_nominates_inspected_nonblank_rows_in_other_files() {
+    fn task_support_only_nominates_inspected_nonblank_rows_other_than_the_target() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
         fs::write(root.join("a.txt"), "target").unwrap();

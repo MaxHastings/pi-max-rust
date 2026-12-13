@@ -111,7 +111,8 @@ Direction unchanged and grants no permission to edit.
 Draft edit fills in the file and your original task without investigation
 excerpts. Qwen’s proposed approach appears separately as untrusted
 background in the request. Use Remove suggestion to leave it out.
-When Qwen cites supporting lines it inspected in other files, **Draft with
+When Qwen cites inspected lines elsewhere in the same file or in other
+files, **Draft with
 suggested excerpts** also attaches up to two earlier lookup results from
 this task. Each includes the returned rows for the cited file in that lookup.
 Check or remove them in Investigation excerpts before continuing.

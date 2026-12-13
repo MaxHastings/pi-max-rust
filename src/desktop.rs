@@ -605,6 +605,48 @@ unsafe extern "C" fn pm_free(ptr: *mut c_char) {
 mod tests {
     use super::*;
     #[test]
+    fn same_file_support_supplies_evidence_without_widening_the_edit() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let path = root.join("item.txt");
+        let source = format!(
+            "earlier fact\nprivate line\n{}target\n",
+            "filler\n".repeat(80)
+        );
+        fs::write(&path, &source).unwrap();
+        let mut snap = investigation::Snapshot::read(&root, ".", "txt", None).unwrap();
+        snap.plan_edit = true;
+        let prompt = snap.preview("edit", "").unwrap();
+        let mut replies = [
+            json!({"lookup":["find","fact"]}),
+            json!({"lookup":["find","target"]}),
+            json!({"file":1,"line":83,"change":"edit","reason":"why","support":[[1,1],[1,2]]}),
+        ]
+        .into_iter();
+        let result = snap
+            .investigate(
+                prompt["prompt"].as_str().unwrap(),
+                &mut investigation::Evidence::default(),
+                |_, _, _| Ok(replies.next().unwrap().to_string()),
+            )
+            .unwrap();
+        let rows: Value = serde_json::from_str(result["excerpts"].as_str().unwrap()).unwrap();
+        assert_eq!(rows[0]["recommended"], true);
+        assert_eq!(rows[1]["recommended"], false);
+        fs::write(&path, source.replace("earlier fact", "changed fact")).unwrap();
+        let edit = edit::Edit::open(&root, "item.txt", "edit", "", "83")
+            .unwrap()
+            .with_background(rows[0]["text"].as_str().unwrap(), "")
+            .unwrap();
+        let request = edit.prompt();
+        assert!(request.contains("earlier fact") && request.contains("83|target"));
+        assert!(!request.contains("changed fact") && !request.contains("private line"));
+        assert!(edit
+            .review(r#"{"first":1,"last":1,"lines":["wrong"]}"#)
+            .is_err());
+    }
+
+    #[test]
     fn stopped_reader_cannot_feed_or_finish_the_next_turn() {
         let old = Arc::new(());
         let mut state = Session {
