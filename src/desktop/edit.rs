@@ -341,6 +341,24 @@ impl Edit {
 }
 
 impl Review {
+    pub(super) fn test_copy(
+        &self,
+        id: &str,
+        home: &Path,
+        suite: &str,
+    ) -> Result<super::check::Check, String> {
+        if self.retired || self.id.to_string() != id {
+            return Err("Review the current proposal first.".into());
+        }
+        self.target.check()?;
+        super::check::Check::prepare(self.target.root.clone(), home, suite, None)?.with_proposal(
+            id,
+            &self.target.file,
+            &self.target.original,
+            &self.proposed,
+        )
+    }
+
     pub(super) fn revision(&self, id: &str, note: &str) -> Result<String, String> {
         if id != self.id.to_string() || note.trim().is_empty() {
             return Err("Choose the current change and explain what needs correcting.".into());

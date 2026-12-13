@@ -188,38 +188,58 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("No active local check.".into());
     }
     let check_preview = state.check_preview.take();
+    if op == "check_cancel" {
+        return Ok(json!({}));
+    }
     if matches!(op, "check_preview" | "check_start") {
-        if state.review.is_some() || state.preview.is_some() {
-            return Err("Finish the current review first.".into());
+        if state.preview.is_some() {
+            return Err("Finish the current request first.".into());
         }
-        let reference = match (
-            field("changeId")?,
-            input["planRevision"].as_str().unwrap_or_default(),
-        ) {
-            ("", "") => None,
-            ("", revision) => Some(check::Reference::Saved {
-                profile,
-                revision: revision.into(),
-                file: field("linkedFile")?.into(),
-            }),
-            (id, "") => Some(check::Reference::Applied(
-                state
-                    .applied
-                    .get(id)
-                    .ok_or("Reopen the applied change first.")?
-                    .clone(),
-            )),
-            _ => return Err("Choose one file comparison.".into()),
+        if op == "check_start"
+            && check_preview
+                .as_ref()
+                .is_none_or(|preview| preview["proposalId"] != input["proposalId"])
+        {
+            return Err("Review this check first.".into());
+        }
+        let check = if let Some(id) = input["proposalId"].as_str() {
+            state
+                .review
+                .as_ref()
+                .ok_or("No proposal to test.")?
+                .test_copy(id, &home, field("suite")?)?
+        } else {
+            if state.review.is_some() {
+                return Err("Finish the current review first.".into());
+            }
+            let reference = match (
+                field("changeId")?,
+                input["planRevision"].as_str().unwrap_or_default(),
+            ) {
+                ("", "") => None,
+                ("", revision) => Some(check::Reference::Saved {
+                    profile,
+                    revision: revision.into(),
+                    file: field("linkedFile")?.into(),
+                }),
+                (id, "") => Some(check::Reference::Applied(
+                    state
+                        .applied
+                        .get(id)
+                        .ok_or("Reopen the applied change first.")?
+                        .clone(),
+                )),
+                _ => return Err("Choose one file comparison.".into()),
+            };
+            check::Check::prepare(field("root")?.into(), &home, field("suite")?, reference)?
         };
-        let check =
-            check::Check::prepare(field("root")?.into(), &home, field("suite")?, reference)?;
         let details = check.consent();
         if op == "check_preview" {
             state.check_preview = Some(details.clone());
             return Ok(details);
         }
         if check_preview.as_ref() != Some(&details) {
-            return Err("Review this check first.".into());
+            return Err("Check inputs changed. Review the check again.".into());
         }
         state.check = Some(check::Run::start(check, input)?);
         return Ok(json!({"launch":"started"}));

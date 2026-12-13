@@ -1,5 +1,6 @@
 //! Fixed Cargo actions from the native consent sheet. No shell, free-form
 //! arguments, inherited environment, shared target directory or fallback.
+mod proposal;
 use super::{edit::Applied, plan::Plan};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -87,6 +88,7 @@ pub(super) struct Check {
     registry: PathBuf,
     identity: (u64, u64),
     reference: Option<Reference>,
+    proposal: Option<proposal::Proposal>,
 }
 
 fn directory(path: PathBuf) -> Result<PathBuf, String> {
@@ -142,7 +144,21 @@ impl Check {
             registry,
             identity: (meta.dev(), meta.ino()),
             reference,
+            proposal: None,
         })
+    }
+
+    pub(super) fn with_proposal(
+        mut self,
+        id: &str,
+        file: &str,
+        original: &str,
+        proposed: &str,
+    ) -> Result<Self, String> {
+        self.proposal = Some(proposal::Proposal::capture(
+            &self.root, id, file, original, proposed,
+        )?);
+        Ok(self)
     }
 
     pub(super) fn consent(&self) -> Value {
@@ -155,19 +171,37 @@ impl Check {
             Some(Reference::Saved { revision, file, .. }) => ("", revision.as_str(), file.as_str()),
             None => ("", "", ""),
         };
-        json!({"root":self.root,"suite":suite,"command": format!("cargo {}",self.suite.args().join(" ")),
+        let mut details = json!({"root":self.root,"suite":suite,"command": format!("cargo {}",self.suite.args().join(" ")),
                "identity":format!("{}:{}",self.identity.0,self.identity.1),
                "changeId":change,"planRevision":revision,"linkedFile":file,
-               "toolchain":self.toolchain,"registry":self.registry})
+               "toolchain":self.toolchain,"registry":self.registry});
+        if let Some(copy) = &self.proposal {
+            details["proposalId"] = json!(copy.id);
+            details["candidateFile"] = json!(copy.target);
+            details["inputDigest"] = json!(copy.digest());
+            details["inputs"] = json!(copy.files.keys().cloned().collect::<Vec<_>>().join("\n"));
+        }
+        details
     }
 
     fn launch(self) -> io::Result<Run> {
-        let scratch = tempfile::Builder::new()
+        let folder = tempfile::Builder::new()
             .prefix("pimax-check-")
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir()?
             .keep()
             .canonicalize()?;
+        // The proposal copy is a read-only sibling of the writable scratch
+        // directory. The original project is absent from the sandbox grants.
+        let (project, scratch) = if let Some(copy) = &self.proposal {
+            let project = folder.join("proposal");
+            let scratch = folder.join("build");
+            copy.stage(&project)?;
+            std::fs::create_dir(&scratch)?;
+            (project, scratch)
+        } else {
+            (self.root.clone(), folder.clone())
+        };
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
         let mut policy = include_str!("check.sb").to_string();
         // Canonicalizing Cargo's unpack directory requires ancestor metadata.
@@ -175,7 +209,7 @@ impl Check {
         for (i, parent) in scratch
             .ancestors()
             .skip(1)
-            .chain(self.root.ancestors().skip(1))
+            .chain(project.ancestors().skip(1))
             .enumerate()
         {
             policy.push_str(&format!(
@@ -184,7 +218,7 @@ impl Check {
             cmd.arg("-D").arg(format!("P{i}={}", parent.display()));
         }
         for (key, path) in [
-            ("PROJECT", &self.root),
+            ("PROJECT", &project),
             ("RUST", &self.toolchain),
             ("SCRATCH", &scratch),
         ] {
@@ -206,7 +240,7 @@ impl Check {
             .arg(policy)
             .arg(bin.join("cargo"))
             .args(self.suite.args())
-            .current_dir(&self.root)
+            .current_dir(&project)
             .env_clear()
             .env("HOME", &scratch)
             .env("TMPDIR", &scratch)
@@ -245,7 +279,8 @@ impl Check {
         Ok(Run {
             child,
             output,
-            scratch,
+            scratch: folder,
+            candidate: self.proposal.map(|copy| copy.target),
             root: self.root,
             reference: self.reference,
         })
@@ -360,6 +395,7 @@ pub(super) struct Run {
     child: Child,
     output: Arc<Mutex<Output>>,
     scratch: PathBuf,
+    candidate: Option<String>,
     root: PathBuf,
     reference: Option<Reference>,
 }
@@ -406,8 +442,9 @@ impl Run {
         } else {
             String::new()
         };
-        let link = match (&self.reference, exit) {
-            (Some(reference), Some(_)) => reference.outcome(&self.root),
+        let link = match (&self.reference, &self.candidate, exit) {
+            (Some(reference), _, Some(_)) => reference.outcome(&self.root),
+            (_, Some(file), Some(_)) => format!("Cargo ran on a copy with the proposal for {file}. Working files may differ. Coverage is unknown."),
             _ => String::new(),
         };
         Ok((
@@ -432,6 +469,7 @@ mod tests {
             registry: "registry".into(),
             identity: (1, 2),
             reference: None,
+            proposal: None,
         };
         let details = fixture().consent();
         assert_eq!(
@@ -508,6 +546,7 @@ mod tests {
             toolchain: "rust".into(),
             registry: "registry".into(),
             reference: Some(saved_ref()),
+            proposal: None,
         };
         let details = check.consent();
         assert_eq!(details["changeId"], "");

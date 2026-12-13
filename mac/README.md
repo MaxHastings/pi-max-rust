@@ -145,6 +145,37 @@ prompt limit still applies. Sending that request and applying the
 resulting change each require separate approval. Task turns clear
 with the conversation.
 
+## Testing a proposal before applying
+
+For a trusted, single-package Cargo project, choose **Test proposal**
+in the change review. **Read Cargo inputs** collects Cargo.toml, Cargo.lock,
+optional build.rs and visible .rs and .sb files under src, tests, examples
+and benches into memory. The working file stays untouched. Hidden entries
+and target are skipped. Links, deep trees, more than 512 entries or more
+than 8 MiB of inputs can prevent this check. Packages using other resources,
+local dependencies or workspace configuration may fail or behave differently.
+
+Review the file list, the proposed replacement and the Cargo command.
+Choose **Project tests** to include integration tests. Cancel returns to
+the proposal without copying or running anything. **Keep copy and run
+tests** explicitly authorizes both. Native checks the proposal and input
+digest again before launch. Changed inputs require another review.
+
+The run uses a private temporary folder with a read-only proposal copy
+and a separate writable build directory. The sandbox grants Cargo access
+to the copy instead of the working project, with the same system tools
+and cached packages as a regular check. The source copy and build output
+stay on this Mac after exit, cancellation or failure. No automatic cleanup.
+Only run code you trust, including the new proposal.
+
+Close returns to the same diff. A successful exit cannot establish that
+the changed code ran. The result covers only that snapshot. After a failure,
+**Prepare correction** lets you edit an excerpt of the output. Remove
+private details, then **Use excerpt** to put it in the correction draft.
+Review the full request before sending. Each new proposal needs its own
+check and separate approval to write. **Test project** after applying
+checks the actual working project.
+
 ## Local Cargo tests
 
 For a **trusted** Cargo project, choose Cargo tests or Test project on

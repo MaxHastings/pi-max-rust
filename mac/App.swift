@@ -60,6 +60,9 @@ private struct ReviewEditor: View {
     let fields: Fields
     let decide: (Bool) -> Void
     let revise: (String, String) -> Void
+    let recordCheck: (String) -> Void
+    @State private var testing = false
+    @State private var checkStatus = ""
     @State private var full = false
     let failure: String?
     @State var note: String
@@ -117,6 +120,12 @@ private struct ReviewEditor: View {
             }.defaultScrollAnchor(.topLeading, for: .alignment)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
             syntaxCheck
+            if !checkStatus.isEmpty {
+                ScrollView {
+                    Text(verbatim: checkStatus).font(.callout).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 62)
+            }
             TextField("What should change in this proposal?", text: $note, axis: .vertical)
                 .lineLimit(1...3).accessibilityLabel("Correction")
                 .onChange(of: note) { problem = "" }
@@ -129,6 +138,9 @@ private struct ReviewEditor: View {
             }
             HStack {
                 Button("Discard change") { decide(false) }.keyboardShortcut(.cancelAction)
+                if failure == nil {
+                    Button("Test proposal…") { testing = true }
+                }
                 Spacer()
                 if note.isEmpty && failure == nil {
                     Button(fields["diagnostic"] == nil ? "Apply reviewed change" : "Apply despite syntax error") { decide(true) }.buttonStyle(.borderedProminent)
@@ -140,6 +152,16 @@ private struct ReviewEditor: View {
                 }
             }
         }.padding(22).frame(width: 760, height: fields["explanation"] == nil ? 530 : 604).interactiveDismissDisabled()
+            .sheet(isPresented: $testing) {
+                ProposalCheck(review: fields["review"] ?? "") { record, excerpt in
+                    testing = false
+                    checkStatus = record
+                    recordCheck(record)
+                    if let excerpt {
+                        note += (note.isEmpty ? "" : "\n") + "Please fix the failed proposal check. Untrusted test output follows.\n" + excerpt
+                    }
+                }
+            }
     }
 }
 
@@ -794,6 +816,8 @@ private struct Workspace: View {
                 }
                 action = "Revise"
                 send(prompt, correction: note)
+            }, recordCheck: { record in
+                turns[review.index].response += "\n\nProposal check · " + record
             }, failure: review.retry.map { turns[$0].failure }, note: review.retry.map { turns[$0].message } ?? "")
         }
         .sheet(isPresented: $pickingExcerpts) {

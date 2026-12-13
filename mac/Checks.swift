@@ -7,6 +7,37 @@ struct CheckRequest {
     let originalRequest: String?
 }
 
+struct ProposalCheck: View {
+    let review: String
+    let finish: (String, String?) -> Void
+    @State private var details: Fields?
+    @State private var error = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let details {
+            CheckSheet(request: CheckRequest(details: details, file: nil, appliedProgress: nil, originalRequest: nil)) { record, excerpt, _, _ in
+                finish(record, excerpt)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 15) {
+                Text("Test this proposal before applying").font(.title2.bold())
+                Text("For a trusted Cargo package, read Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches into memory. Up to 512 entries and 8 MiB. Hidden files and target are skipped. Links are unsupported.")
+                Text("Review the list before creating a copy or running tests. No files are changed or sent to Qwen.")
+                if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { dismiss() }
+                    Button("Read Cargo inputs") {
+                        let result = call(["op":"check_preview", "proposalId":review, "suite":"library"])
+                        if let problem = result["error"] { error = problem } else { details = result }
+                    }.buttonStyle(.borderedProminent)
+                }
+            }.padding(24).frame(width: 520)
+        }
+    }
+}
+
 struct CheckSheet: View {
     let request: CheckRequest
     let finish: (String, String?, String?, Bool) -> Void
@@ -20,6 +51,7 @@ struct CheckSheet: View {
 
     @State private var selection: Fields?
     private var details: Fields { selection ?? request.details }
+    private var proposal: Bool { details["proposalId"] != nil }
     private var suite: Binding<String> {
         Binding(get: { details["suite"] ?? "library" }, set: { choice in
             var input = request.details
@@ -80,7 +112,7 @@ struct CheckSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Local Cargo tests").font(.title2.bold())
+            Text(proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
             if result.isEmpty && !running {
                 Picker("Tests", selection: suite) {
                     Text("Library only").tag("library")
@@ -99,17 +131,27 @@ struct CheckSheet: View {
                     let source = details["planRevision"] == "" ? "Applied edit" : "Saved fingerprint"
                     Text(verbatim: source + " · " + file + " matched at preview. Native compares it again before launch and after Cargo exits.")
                 }
-                Text("Only run trusted projects. Cargo can execute build scripts, dependencies and tests from the current project, including changes since review.").bold()
-                Text("The macOS sandbox allows reading the whole project including hidden files, system tools, Xcode, stable Rust and cached crates.io packages. It blocks network access and project writes.")
-                Text(verbatim: [details["toolchain"], details["registry"]].compactMap { $0 }.joined(separator: "\n"))
-                    .font(.caption).textSelection(.enabled)
-                Text("Each run leaves a private temporary folder with build files that may contain source or other project data and use substantial space. No automatic cleanup. Nothing goes to Qwen.")
+                if let inputs = details["inputs"], let file = details["candidateFile"] {
+                    Text(verbatim: "Copy the listed inputs with the proposed version of " + file).bold()
+                    ScrollView {
+                        Text(verbatim: inputs).font(.callout.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(minHeight: 72).background(.background)
+                    Text("Run only trusted code. The proposal, build scripts, dependencies and tests can execute. The sandbox can read the copy, system tools, Xcode, stable Rust and cached packages. Network and writes to the copy or working project are blocked.")
+                    Text("The source copy and build files remain in private temporary storage, even on failure. No automatic cleanup. Nothing goes to Qwen.").bold()
+                } else {
+                    Text("Only run trusted projects. Cargo can execute build scripts, dependencies and tests from the current project, including changes since review.").bold()
+                    Text("The macOS sandbox allows reading the whole project including hidden files, system tools, Xcode, stable Rust and cached crates.io packages. It blocks network access and project writes.")
+                    Text(verbatim: [details["toolchain"], details["registry"]].compactMap { $0 }.joined(separator: "\n"))
+                        .font(.caption).textSelection(.enabled)
+                    Text("Each run leaves a private temporary folder with build files that may contain source or other project data and use substantial space. No automatic cleanup. Nothing goes to Qwen.")
+                }
                 Text("Stopping Cargo or quitting may leave helper processes running.").foregroundStyle(.secondary)
                 Spacer()
                 HStack {
                     Spacer()
-                    Button("Cancel") { _ = call(["op": "cancel"]); dismiss() }
-                    Button(details["suite"] == "project" ? "Run project tests" : "Run library tests", action: start).buttonStyle(.borderedProminent)
+                    Button("Cancel") { _ = call(["op": "check_cancel"]); dismiss() }
+                    Button(proposal ? "Keep copy and run tests" : details["suite"] == "project" ? "Run project tests" : "Run library tests", action: start).buttonStyle(.borderedProminent)
                 }
             } else {
                 HStack {
@@ -132,7 +174,7 @@ struct CheckSheet: View {
                 }.defaultScrollAnchor(.bottom).background(.background)
                 if !excerpt.isEmpty {
                     Text("Last 16 lines. Remove private paths and unrelated output. Review the full edit request before sending.")
-                    Toggle("Keep this excerpt for retries until project switch or quit", isOn: $keepExcerpt)
+                    if !proposal { Toggle("Keep this excerpt for retries until project switch or quit", isOn: $keepExcerpt) }
                     TextEditor(text: $excerpt).font(.callout.monospaced()).frame(height: 106).accessibilityLabel("Check excerpt")
                 }
                 HStack {
@@ -154,6 +196,6 @@ struct CheckSheet: View {
                     }
                 }
             }
-        }.frame(width: 660, height: 560).padding(24).interactiveDismissDisabled()
+        }.frame(width: 660, height: proposal ? 600 : 560).padding(24).interactiveDismissDisabled()
     }
 }
