@@ -150,13 +150,14 @@ use pi_max::proposal::{
     FollowUp, Intent, Proposal,
 };
 use pi_max::review::{
-    review_clarification, review_proposal, review_send_consent, review_send_consent_with_answer,
-    ProposalReview,
+    review_clarification, review_proposal, review_quoted_lines, review_send_consent,
+    review_send_consent_with_answer, ProposalReview,
 };
 use pi_max::{
-    approved_task_file, inspect_project, read_approved_task, read_project_goal,
-    review_consent_stale, review_draft_for_task_search, review_search, review_task_search_consent,
-    save_approved_task, search_workspace_text, ProjectGoal, SearchMatch,
+    approved_task_file, inspect_project, quoted_lines_named_by, read_approved_task,
+    read_project_goal, review_consent_stale, review_draft_for_task_search, review_search,
+    review_task_search_consent, save_approved_task, search_workspace_text, verify_quoted_lines,
+    ProjectGoal, SearchMatch,
 };
 
 fn main() -> ExitCode {
@@ -382,6 +383,7 @@ fn run() -> Result<(), String> {
     // The consented snapshot rides along so a later correction of the follow-up
     // proposal goes over the same values, and the earlier clarification is kept.
     let snapshot = ConsentedSnapshot {
+        project: &project,
         goal: &goal,
         entry_names: &entry_names,
         excerpt: &excerpt,
@@ -421,6 +423,7 @@ fn clarify_then_send(
 ) -> Result<(), String> {
     let ChatConfig { url, model, token } = config;
     let ConsentedSnapshot {
+        project: _,
         goal,
         entry_names,
         excerpt,
@@ -518,6 +521,24 @@ fn read_proposals(
 ) -> Result<(), String> {
     let mut current = proposal;
     loop {
+        // Re-check the quoted before-lines *this reply* named against the current
+        // files, read-only under the existing search read ceiling, and report the
+        // per-pair verdict in its own read-only window before the proposal is
+        // shown. The pairs come from the reply's own text, never from the search
+        // hits: the hits are locations, not quotes, so a reply that quoted nothing
+        // is reported as quoting nothing rather than as hits that match. Only a
+        // location the disclosed hits already named is read - the model's text never
+        // authorizes a read beyond them - and a mismatch is reported as "does not
+        // equal the quote", never as proof the file changed, while a still-matching
+        // line is never presented as proof the proposed change works. Cancel, Escape
+        // and the window close end the review here: the proposal is never shown.
+        let named = quoted_lines_named_by(current.explanation());
+        let checks = verify_quoted_lines(snapshot.project, &named, snapshot.selected);
+        if review_quoted_lines(&checks).is_none() {
+            println!("{}", quoted_check_cancelled_note(saved_note));
+            return Ok(());
+        }
+
         match review_proposal(current.explanation(), current.task(), current.task_line()) {
             None => {
                 println!("{}", proposal_cancelled_note(saved_note));
@@ -572,6 +593,7 @@ fn correct_then_send(
 ) -> Result<Option<Proposal>, String> {
     let ChatConfig { url, model, token } = config;
     let ConsentedSnapshot {
+        project: _,
         goal,
         entry_names,
         excerpt,
@@ -649,6 +671,7 @@ struct Clarification {
 /// branch takes one value. Pure data: nothing is read, written or sent from it.
 #[derive(Clone, Copy)]
 struct ConsentedSnapshot<'a> {
+    project: &'a std::path::Path,
     goal: &'a ProjectGoal,
     entry_names: &'a [std::ffi::OsString],
     excerpt: &'a str,
@@ -694,6 +717,19 @@ fn follow_up_stopped_note(reason: &str, saved_note: &str) -> String {
          answer were not sent again. The first discovery request was already made earlier in this \
          run and already carried the direction, the entry names and the hit lines; nothing after \
          this point sends anything further. {saved_note}"
+    )
+}
+
+/// The line for a run whose review of the named quoted lines was cancelled: the
+/// proposal was never shown, the re-check only read locations the disclosed search
+/// results already named and changed nothing, and no further request is made here.
+/// The receipt for the save this run already made stands with it, so the line never
+/// says the run wrote nothing.
+fn quoted_check_cancelled_note(saved_note: &str) -> String {
+    format!(
+        "Cancelled in the quoted-line review window: the proposal was not shown and no further \
+         request was made. The re-check only read the locations the disclosed search results \
+         already named, changed nothing and sent nothing. {saved_note}"
     )
 }
 

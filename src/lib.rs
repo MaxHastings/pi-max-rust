@@ -47,7 +47,7 @@ use std::fs::File;
 use std::io;
 use std::io::Read;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 use tempfile::NamedTempFile;
@@ -699,6 +699,356 @@ pub fn search_workspace_text(workspace_root: &Path, needle: &str) -> io::Result<
     matches
         .sort_by(|a, b| (&a.relative_path, a.line_number).cmp(&(&b.relative_path, b.line_number)));
     Ok(matches)
+}
+
+/// One quoted before-line a reply named: the `path:line` location it cited plus
+/// the original text it fenced there.
+///
+/// `original` is `None` when the reply fenced no original-and-replacement pair at
+/// this location - no fence at all, a single lone fence, an empty fence, or a
+/// first fence holding more than one non-blank line - so no text is attributed as
+/// the quoted original and there is nothing to compare with the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedQuote {
+    /// The path the reply cited, relative to the workspace root, `/`-separated.
+    pub relative_path: String,
+    /// The 1-based line number the reply cited at that path.
+    pub line_number: usize,
+    /// The single quoted before-line read as the original, or `None` when no
+    /// original-and-replacement pair was fenced and nothing can be attributed.
+    pub original: Option<String>,
+}
+
+/// Collect the quoted before-lines a reply named, from its own text.
+///
+/// A citation is found by **shape alone**, never by the wording around it: a token
+/// holding a path with no whitespace, a `:` and a non-empty run of ASCII digits,
+/// delimited by backticks, whitespace or the end of the line. `reads:`, `now
+/// reads:`, `before:`, `Quote of the line to change,`, bold, and any other lead-in
+/// are all treated the same, so the check does not depend on any particular
+/// English phrasing.
+///
+/// The text attributed as the original is deliberately narrow, and every fence a
+/// citation can borrow is bounded to that citation's own span:
+///
+/// - A citation's span ends at the **next** citation in the reply, so one
+///   citation's fences can never be read as another's original. A citation whose
+///   span holds a lone fence yields `None`, because a lone block is just as likely
+///   to be a replacement as an original and nothing in the shape says which.
+/// - A span holding **two or more distinct** blocks yields the first block's single
+///   non-blank line as [`NamedQuote::original`].
+/// - A span whose blocks are **all the same text** yields `None`: it carries no
+///   before/after distinction, so nothing is attributed and a reversed or
+///   no-op pair is never read as a quoted original that matches.
+///
+/// Prose is never read as a quote, and an unclear or reversed pair is left
+/// unverified rather than called a match.
+///
+/// This is a shape check over the reply's own text: nothing is read from disk
+/// here, and a named location carries no authority to read it - see
+/// [`verify_quoted_lines`], which only re-checks locations the caller's own
+/// search already disclosed, so a shape match that names no real location costs
+/// nothing but an unverified pair.
+pub fn quoted_lines_named_by(reply: &str) -> Vec<NamedQuote> {
+    let normalized = reply.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    // Which lines cite a location, so each citation's span stops at the next one.
+    let cited: Vec<Option<(String, usize)>> =
+        lines.iter().map(|line| cited_location(line)).collect();
+    let mut named = Vec::new();
+    for index in 0..lines.len() {
+        let Some((relative_path, line_number)) = cited[index].clone() else {
+            continue;
+        };
+        // This citation's span: everything up to the next citation. Without that
+        // bound, a replacement-only first citation would borrow the second
+        // citation's before and after blocks and be read as having quoted one.
+        let end = cited[index + 1..]
+            .iter()
+            .position(Option::is_some)
+            .map_or(lines.len(), |offset| index + 1 + offset);
+        // No fenced block in the span: the reply cited a location but fenced no
+        // text there, so it is not a pair this check can report.
+        let blocks = fenced_blocks(&lines[index + 1..end]);
+        if blocks.is_empty() {
+            continue;
+        }
+        named.push(NamedQuote {
+            relative_path,
+            line_number,
+            original: original_from(&blocks),
+        });
+    }
+    named
+}
+
+/// The `path:line` citation a line carries, by shape alone: the first token with
+/// no whitespace holding a `:` and a non-empty run of ASCII digits. Backticks and
+/// trailing punctuation are stripped, so a backticked citation and one ending in
+/// `reads:` or `before:` both parse. Nothing about the surrounding wording is
+/// consulted.
+fn cited_location(line: &str) -> Option<(String, usize)> {
+    line.split(['`', ' ', '\t', '(', ')', '[', ']'])
+        .filter_map(citation_in_token)
+        .next()
+}
+
+/// One token as a `path:line` citation: a non-empty path with no whitespace, a
+/// `:`, and a non-empty run of ASCII digits after any trailing punctuation.
+fn citation_in_token(token: &str) -> Option<(String, usize)> {
+    let token = token.trim_end_matches([':', '.', ',', ';']);
+    let (path, number) = token.split_once(':')?;
+    if path.is_empty() || path.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((path.to_string(), number.parse().ok()?))
+}
+
+/// The raw contents of every fenced block in `lines`, in order. An unterminated
+/// fence is dropped, so a block the reply never closes is not read as quoted text,
+/// and a fence holding no text at all is dropped too, so an empty block cannot
+/// stand in for a quoted line or break the before/after comparison below.
+fn fenced_blocks(lines: &[&str]) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if !is_fence_line(lines[index]) {
+            index += 1;
+            continue;
+        }
+        let mut block: Vec<&str> = Vec::new();
+        index += 1;
+        while index < lines.len() && !is_fence_line(lines[index]) {
+            block.push(lines[index]);
+            index += 1;
+        }
+        // An unterminated fence has no closing line, so it bounds no text.
+        if index >= lines.len() {
+            break;
+        }
+        // An empty fence quotes no text, so it is not a block at all.
+        if block.iter().any(|line| !line.trim().is_empty()) {
+            blocks.push(block.join("\n"));
+        }
+    }
+    blocks
+}
+
+/// The text read as the quoted original: the first block's single non-blank line,
+/// and only when the citation's own span fenced a second, *different* block after
+/// it.
+///
+/// A lone fence is refused on purpose. With nothing but shape to go on, one block
+/// after a citation is just as likely to be the replacement as the original, so
+/// attributing it would let a replacement-only reply be read as a quote it never
+/// made. Two distinct blocks is the reply offering an original and a replacement,
+/// so the first is the one the shape calls the original.
+///
+/// A span whose blocks are all identical is refused too: there is no before and no
+/// after to tell apart, so a reversed pair - or a replacement that happens to be
+/// the current line - is left unverified instead of reported as an original that
+/// matches. This ordering is a limitation of shape alone, not proof; it is why an
+/// unclear pair is never called a match.
+fn original_from(blocks: &[String]) -> Option<String> {
+    if blocks.len() < 2 {
+        return None;
+    }
+    // No before/after distinction in the span: nothing can be attributed.
+    if blocks.windows(2).all(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    let non_blank: Vec<&str> = blocks[0]
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    (non_blank.len() == 1).then(|| non_blank[0].to_string())
+}
+
+/// A fence line: leading whitespace followed by ```` ``` ````.
+fn is_fence_line(line: &str) -> bool {
+    line.trim_start().starts_with("```")
+}
+
+/// What a read-only re-check of one quoted before-line found at its cited
+/// location.
+///
+/// The cases stay apart and none is reported as another: a line that still
+/// equals the quote, a line that differs from the quote (carrying the current
+/// text so the reviewer can see what is there now), a location the current file
+/// does not reach, a file that could not be read under the existing read caps,
+/// a location the caller's search never disclosed, and a location the reply
+/// fenced no original for. The last three leave the pair unverified, never
+/// reported as a wrong quote. A [`QuotedLineStatus::StillMatches`] is a statement
+/// about that one line only: it is not proof the proposed change works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotedLineStatus {
+    /// The current line at the cited location equals the quoted before-line.
+    StillMatches,
+    /// The current line at the cited location does not equal the quoted line;
+    /// `current` is its text. This does not prove the file changed: the quote
+    /// may have been wrong or invented from the start.
+    Mismatched {
+        /// The current line's text, exactly as the file holds it now.
+        current: String,
+    },
+    /// The current file holds no line at the cited number.
+    LineMissing,
+    /// The file could not be read under the existing read caps, so the quote is
+    /// unverified rather than wrong.
+    NotRead,
+    /// The cited location was not among the search results the caller disclosed,
+    /// so no file was read for it at all. The reply's own text never authorizes
+    /// a read beyond what the search returned.
+    Undisclosed,
+    /// The reply fenced text at this location but nothing in its own span can be
+    /// attributed as the quoted original, so there is nothing to compare with the
+    /// file. A lone fence is refused rather than guessed at, because it is just as
+    /// likely to be a replacement; so is a span whose blocks are all the same
+    /// text, because a reversed or no-op pair has no before to tell from its
+    /// after. Either way the pair is unverified, never a match.
+    NothingQuoted,
+}
+
+/// Re-check the quoted before-lines a reply named against the current files,
+/// read-only, and only where the caller's own search already disclosed them.
+///
+/// `quotes` are the pairs [`quoted_lines_named_by`] collected from the reply's
+/// own text - the original it fenced, not the search hits. `disclosed` is the
+/// `path:line` set [`search_workspace_text`] returned: the read authority. A
+/// quoted location outside that set is [`QuotedLineStatus::Undisclosed`] and
+/// **no file is read for it**, so model text never authorizes a read beyond what
+/// the search returned; a location the reply fenced no original-and-replacement
+/// pair for is [`QuotedLineStatus::NothingQuoted`], unverified rather than
+/// attributed to whichever fence came first.
+///
+/// For a disclosed location with a quoted original, the distinct file is read
+/// once under the **search** read ceiling ([`MAX_SEARCH_FILE_BYTES`]) - the same
+/// cap the disclosure search ran under, so a file the search disclosed is
+/// re-checkable even when it is over the preview ceiling - and the line at the
+/// cited number is compared with the quoted original. A file at or over the
+/// search cap, missing, unreadable or reached through a symlink is
+/// [`QuotedLineStatus::NotRead`] - unverified, never a wrong quote - and a cited
+/// number the file does not reach is [`QuotedLineStatus::LineMissing`]; neither
+/// fails the whole check.
+///
+/// Nothing is created, modified, deleted, sent or executed here: the result is
+/// only what a review window can report per pair. A `StillMatches` says only
+/// that the quoted original equals the current line - not that the proposed
+/// change works - and a [`QuotedLineStatus::Mismatched`] says only that the two
+/// differ: the file may have changed, or the quote may have been invented from
+/// the start.
+pub fn verify_quoted_lines(
+    workspace_root: &Path,
+    quotes: &[NamedQuote],
+    disclosed: &[SearchMatch],
+) -> Vec<(NamedQuote, QuotedLineStatus)> {
+    // The disclosed read authority, exactly as the search returned it. Anything
+    // else the reply names is left unverified and unread.
+    let disclosed: HashSet<(&str, usize)> = disclosed
+        .iter()
+        .map(|hit| (hit.relative_path.as_str(), hit.line_number))
+        .collect();
+    // One read per distinct path, cached: a file over the cap or unreadable is
+    // cached as such, so the caps are exercised once per file, not once per
+    // quoted line.
+    let mut cache: std::collections::HashMap<&str, Option<Vec<String>>> =
+        std::collections::HashMap::new();
+    quotes
+        .iter()
+        .map(|quote| {
+            let status = if !disclosed.contains(&(quote.relative_path.as_str(), quote.line_number))
+            {
+                QuotedLineStatus::Undisclosed
+            } else if quote.original.is_none() {
+                QuotedLineStatus::NothingQuoted
+            } else {
+                // The original is `Some` on this branch; the check above decided.
+                let quoted = quote.original.as_deref().unwrap_or("");
+                let lines = cache
+                    .entry(quote.relative_path.as_str())
+                    .or_insert_with(|| {
+                        read_under_search_cap(workspace_root, Path::new(&quote.relative_path))
+                            .ok()
+                            .map(|text| text.lines().map(str::to_owned).collect())
+                    });
+                match lines {
+                    None => QuotedLineStatus::NotRead,
+                    Some(lines) => {
+                        // Line numbers are 1-based; a zero or absent number simply
+                        // reaches no line, which is reported as LineMissing.
+                        let index = quote.line_number.checked_sub(1).unwrap_or(usize::MAX);
+                        match lines.get(index) {
+                            Some(current) if current == quoted => QuotedLineStatus::StillMatches,
+                            Some(current) => QuotedLineStatus::Mismatched {
+                                current: current.clone(),
+                            },
+                            None => QuotedLineStatus::LineMissing,
+                        }
+                    }
+                }
+            };
+            (quote.clone(), status)
+        })
+        .collect()
+}
+
+/// Read `relative` under the search ceiling, following no symlink.
+///
+/// This mirrors what the disclosure search itself did: only a clean relative
+/// path is walked, and every component - directories included - is checked with
+/// `symlink_metadata`, so a symlink is never followed. A link swapped to point at
+/// a *different* file, even one inside the workspace root, is therefore refused
+/// as [`QuotedLineStatus::NotRead`] rather than read as a verdict about some file
+/// the search never disclosed. The byte ceiling is [`MAX_SEARCH_FILE_BYTES`]
+/// rather than [`MAX_PREVIEW_BYTES`] for the same reason the search uses it. The
+/// `..`-free path check is lexical, so no resolution step can be swapped in
+/// between the check and the read.
+fn read_under_search_cap(workspace_root: &Path, relative: &Path) -> io::Result<String> {
+    let root = fs::canonicalize(workspace_root)?;
+    // Refuse anything that could name a path outside the root before touching it.
+    if relative.is_absolute() {
+        return Err(escapes_root_error());
+    }
+    let mut path = root.clone();
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        // Only a plain name may appear: `..`, `.` and absolute prefixes are refused.
+        if !matches!(component, Component::Normal(_)) {
+            return Err(escapes_root_error());
+        }
+        path.push(component.as_os_str());
+        // symlink_metadata never follows the link, so a symlink is not a regular
+        // file here and is refused instead of read through.
+        let meta = fs::symlink_metadata(&path)?;
+        if components.peek().is_none() {
+            if !meta.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "workspace file is not a regular file",
+                ));
+            }
+        } else if !meta.is_dir() || meta.is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "workspace directory is not a real directory",
+            ));
+        }
+    }
+    read_bounded_utf8(
+        &path,
+        MAX_SEARCH_FILE_BYTES as u64,
+        "file exceeds the search size limit",
+    )
+}
+
+fn escapes_root_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "path escapes the workspace root",
+    )
 }
 
 fn changed_since_preview_error() -> io::Error {

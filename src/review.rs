@@ -59,7 +59,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSUTF8StringEncoding};
 // `FollowUp` is aliased: this module already has its own `FollowUp` for the file
 // follow-up box, and the two are unrelated.
 use crate::proposal::{ApprovedTask, Draft, FollowUp as TurnFollowUp, TaskLine};
-use crate::SearchMatch;
+use crate::{NamedQuote, QuotedLineStatus, SearchMatch};
 
 /// What the window says about what approving does and does not do.
 const APPROVAL_NOTE: &str =
@@ -391,6 +391,154 @@ pub fn review_search(needle: &str, matches: &[SearchMatch]) -> Option<()> {
     raise(&alert.window());
 
     // Only the explicit Done click acknowledges; everything else returns None.
+    if alert.runModal() == NSAlertSecondButtonReturn {
+        Some(())
+    } else {
+        None
+    }
+}
+
+/// What the quoted-line re-check window says: a headline counting the pairs by
+/// outcome and a body listing every pair once as
+/// `<path relative to the project>:<line number>: <outcome>`.
+///
+/// The pairs are the quoted before-lines the reply itself named - the original
+/// it fenced at that `path:line` - never the search hits. A reply that named no
+/// quoted line is reported as naming none, with the search hits named as *not*
+/// re-checked, so a window can never turn disclosed hits into quotes that match.
+/// The outcomes stay apart and none claims more than it knows: a line that still
+/// equals the quoted original, a line that differs from it (naming the current
+/// text, without claiming the file changed - the quote may have been invented
+/// from the start), a cited location the file does not reach, a file that could
+/// not be read under the existing read caps, a location the disclosed search
+/// results did not include, and a location the reply fenced no original-and-
+/// replacement pair for. The last three are reported as unverified, never as a
+/// wrong quote. The body also
+/// states that a still-matching line is not proof the proposed change works,
+/// that nothing was sent, and that nothing was changed.
+pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (String, String) {
+    let mut still = 0usize;
+    let mut changed = 0usize;
+    let mut missing = 0usize;
+    let mut unread = 0usize;
+    let mut undisclosed = 0usize;
+    let mut nothing_quoted = 0usize;
+    for (_, status) in checks {
+        match status {
+            QuotedLineStatus::StillMatches => still += 1,
+            QuotedLineStatus::Mismatched { .. } => changed += 1,
+            QuotedLineStatus::LineMissing => missing += 1,
+            QuotedLineStatus::NotRead => unread += 1,
+            QuotedLineStatus::Undisclosed => undisclosed += 1,
+            QuotedLineStatus::NothingQuoted => nothing_quoted += 1,
+        }
+    }
+    if checks.is_empty() {
+        // The honest zero case: the reply named no quoted before-line, so there
+        // was nothing to re-check and the search hits are not quotes.
+        return (
+            "The reply named no quoted before-line, so nothing was re-checked.".to_string(),
+            "The search hits are locations the disclosure search returned, not quotes the reply \
+             made, so none of them was re-checked as a quoted original and none is reported as \
+             matching. Nothing was read for this window, nothing was changed and nothing was \
+             sent."
+                .to_string(),
+        );
+    }
+    let unverified = unread + undisclosed + nothing_quoted;
+    let headline = format!(
+        "Re-checked {} quoted line(s) the reply named: {still} still equal the quote, {changed} \
+         do not equal the quote, {missing} not at the cited line, {unverified} unverified.",
+        checks.len()
+    );
+    let mut body = String::from(
+        "Each line is a quoted before-line the reply itself named, shown as <path relative to \
+         the project>:<line number>: what the current file holds at that location. The search \
+         hits are not re-checked as quotes. Checked read-only under the existing read caps, and \
+         only where the disclosed search results already named that location.\n",
+    );
+    for (quote, status) in checks {
+        let outcome = match status {
+            QuotedLineStatus::StillMatches => {
+                "the quoted original still equals the current line".to_string()
+            }
+            QuotedLineStatus::Mismatched { current } => {
+                format!(
+                    "the quoted original does not equal the current line, which reads: {current} \
+                     (this does not prove the file changed - the quote may have been invented)"
+                )
+            }
+            QuotedLineStatus::LineMissing => {
+                "the current file holds no line at this number".to_string()
+            }
+            QuotedLineStatus::NotRead => {
+                "the file could not be read under the read caps - it is missing, over the cap, \
+                 not a regular file, or reached through a symlink - so this quote is unverified, \
+                 not wrong"
+                    .to_string()
+            }
+            QuotedLineStatus::Undisclosed => {
+                "the disclosed search results do not include this location, so no file was read \
+                 for it: this quote is unverified, not wrong"
+                    .to_string()
+            }
+            QuotedLineStatus::NothingQuoted => {
+                "the reply fenced text at this location but nothing in its own span can be \
+                 attributed as the quoted original: a lone fence is just as likely to be a \
+                 replacement, and blocks that are all the same text have no before to tell from \
+                 their after, so a reversed pair is never called a match - unverified, not wrong"
+                    .to_string()
+            }
+        };
+        body.push_str(&format!(
+            "{}:{}: {}\n",
+            quote.relative_path, quote.line_number, outcome
+        ));
+    }
+    body.push_str(
+        "\nA line that still matches only says the quoted original equals the current line \
+         right now: it is not proof the proposed change works. Nothing here was sent and nothing \
+         was changed.",
+    );
+    (headline, body)
+}
+
+/// Re-check the quoted before-lines a corrected proposal named against the
+/// current files, and report the result per pair in a read-only window,
+/// blocking the calling main thread.
+///
+/// The re-check is [`crate::verify_quoted_lines`]: only the locations the
+/// disclosed search results named are read, once each under the existing search
+/// read ceiling, and the quoted original is compared with the current line at
+/// the cited number. The window shows the per-pair account from
+/// [`quoted_line_check_texts`] in the same scrollable read-only view the search
+/// window uses; `Some(())` comes only from an explicit Done click, so a caller
+/// that treats Cancel as the end of the review sees `None` here. Nothing here is
+/// executed, written or sent, a still-matching line is never presented as proof
+/// the proposed change works, and a mismatch is never presented as proof the
+/// file changed.
+pub fn review_quoted_lines(checks: &[(NamedQuote, QuotedLineStatus)]) -> Option<()> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as the other windows.
+    prepare_application(&app);
+
+    let (message, informative) = quoted_line_check_texts(checks);
+    let scroll_view = diff_view(&mtm, &informative);
+
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setAccessoryView(Some(&scroll_view));
+
+    // Cancel is the cancel button and the Escape target; Done only acknowledges.
+    let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _done: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Done"));
+
+    alert.layout();
+    raise(&alert.window());
+
     if alert.runModal() == NSAlertSecondButtonReturn {
         Some(())
     } else {
@@ -2684,6 +2832,111 @@ fn show_feedback(mtm: &MainThreadMarker, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quoted_line_check_reports_every_pair_and_never_overclaims() {
+        let checks = vec![
+            (
+                NamedQuote {
+                    relative_path: "src/a.rs".to_string(),
+                    line_number: 3,
+                    original: Some("kept line".to_string()),
+                },
+                QuotedLineStatus::StillMatches,
+            ),
+            (
+                NamedQuote {
+                    relative_path: "src/a.rs".to_string(),
+                    line_number: 4,
+                    original: Some("old text".to_string()),
+                },
+                QuotedLineStatus::Mismatched {
+                    current: "new text".to_string(),
+                },
+            ),
+            (
+                NamedQuote {
+                    relative_path: "src/b.rs".to_string(),
+                    line_number: 9,
+                    original: Some("was here".to_string()),
+                },
+                QuotedLineStatus::LineMissing,
+            ),
+            (
+                NamedQuote {
+                    relative_path: "big.rs".to_string(),
+                    line_number: 1,
+                    original: Some("over the cap".to_string()),
+                },
+                QuotedLineStatus::NotRead,
+            ),
+            (
+                NamedQuote {
+                    relative_path: "src/c.rs".to_string(),
+                    line_number: 2,
+                    original: Some("never disclosed".to_string()),
+                },
+                QuotedLineStatus::Undisclosed,
+            ),
+            (
+                NamedQuote {
+                    relative_path: "src/c.rs".to_string(),
+                    line_number: 5,
+                    original: None,
+                },
+                QuotedLineStatus::NothingQuoted,
+            ),
+        ];
+        let (headline, body) = quoted_line_check_texts(&checks);
+        // The headline counts every pair by outcome.
+        assert!(headline.contains("1 still equal the quote"), "{headline}");
+        assert!(headline.contains("1 do not equal the quote"), "{headline}");
+        assert!(headline.contains("1 not at the cited line"), "{headline}");
+        // Undisclosed and nothing-quoted are unverified, never wrong quotes.
+        assert!(headline.contains("3 unverified"), "{headline}");
+        // Every pair is listed once with its location.
+        assert!(body.contains("src/a.rs:3:"), "{body}");
+        assert!(body.contains("src/a.rs:4:"), "{body}");
+        assert!(body.contains("src/b.rs:9:"), "{body}");
+        assert!(body.contains("big.rs:1:"), "{body}");
+        assert!(body.contains("src/c.rs:2:"), "{body}");
+        assert!(body.contains("src/c.rs:5:"), "{body}");
+        // A mismatch names the current text but never claims the file changed:
+        // an invented or wrong quote would read the same way.
+        assert!(body.contains("does not equal the current line"), "{body}");
+        assert!(body.contains("does not prove the file changed"), "{body}");
+        assert!(!body.contains("changed since it was quoted"), "{body}");
+        // An unreadable file is unverified, never a wrong quote.
+        assert!(body.contains("unverified"), "{body}");
+        // The window names the symlink case, so a refused link reads as unverified.
+        assert!(body.contains("reached through a symlink"), "{body}");
+        // A still-matching line is not proof the fix works, and nothing changed.
+        assert!(
+            body.contains("not proof the proposed change works"),
+            "{body}"
+        );
+        assert!(body.contains("Nothing here was sent"), "{body}");
+        assert!(body.contains("nothing was changed"), "{body}");
+    }
+
+    #[test]
+    fn a_reply_that_named_no_quoted_line_is_not_reported_as_matching_hits() {
+        // The reported failure: the search hits were passed in as if they were
+        // quotes, so every hit "matched" even though the proposal quoted none.
+        let (headline, body) = quoted_line_check_texts(&[]);
+        assert!(
+            headline.contains("named no quoted before-line"),
+            "{headline}"
+        );
+        assert!(headline.contains("nothing was re-checked"), "{headline}");
+        // The headline never counts a pair at all.
+        assert!(!headline.contains("still equal"), "{headline}");
+        // The body says the hits are not quotes and none is reported as matching.
+        assert!(body.contains("not quotes the reply made"), "{body}");
+        assert!(body.contains("none is reported as matching"), "{body}");
+        assert!(body.contains("Nothing was read for this window"), "{body}");
+        assert!(body.contains("nothing was changed"), "{body}");
+    }
 
     #[test]
     fn search_texts_list_every_location_and_report_the_no_hits_case() {
