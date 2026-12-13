@@ -24,6 +24,12 @@ private enum Source: String, CaseIterable {
     }
 }
 
+struct EvidenceSelection: Identifiable {
+    let id = UUID()
+    var suffix = ""
+    var query = ""
+}
+
 struct EvidenceEditor: View {
     let root: String
     @Binding var answer: String
@@ -42,6 +48,14 @@ struct EvidenceEditor: View {
     @State private var preview = ""
     @State private var error = ""
     private var needsQuery: Bool { source == .find || source == .lines || source == .locate }
+
+    init(root: String, answer: Binding<String>, selection: EvidenceSelection) {
+        self.root = root
+        _answer = answer
+        _source = State(initialValue: selection.query.isEmpty ? .folder : .locate)
+        _query = State(initialValue: selection.query)
+        _suffix = State(initialValue: selection.suffix)
+    }
 
     private func reset() {
         preview = ""

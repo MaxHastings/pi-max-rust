@@ -65,6 +65,30 @@ pub(super) fn folder(root: &Path, name: &str) -> Result<String, String> {
     ))
 }
 
+// Suggestions are inert until the user selects a scope and requests a local
+// search. A malformed suggestion remains ordinary, untrusted chat text.
+pub(super) fn reply_fields(reply: &str) -> serde_json::Value {
+    use serde_json::json;
+    if let Ok([intent, extension, query, reason]) = serde_json::from_str::<[String; 4]>(reply) {
+        if intent == "search"
+            && valid_extension(&extension)
+            && extension.len() <= 20
+            && !query.trim().is_empty()
+            && query.chars().count() <= 120
+            && !reason.trim().is_empty()
+            && reason.chars().count() <= 360
+            && !query.chars().chain(reason.chars()).any(char::is_control)
+        {
+            return json!({"reply":reason,"suffix":extension,"query":query});
+        }
+    }
+    json!({"reply":reply})
+}
+
+fn valid_extension(suffix: &str) -> bool {
+    !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
 fn literal(query: &str, match_case: bool) -> Result<impl Fn(&str) -> bool + '_, String> {
     if query.trim().is_empty() || query.chars().any(char::is_control) {
         return Err("Enter one literal search term.".into());
@@ -87,7 +111,7 @@ pub(super) fn locate(
     match_case: bool,
 ) -> Result<String, String> {
     let suffix = suffix.trim_start_matches('.');
-    if suffix.is_empty() || !suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
+    if !valid_extension(suffix) {
         return Err("Enter one file extension such as rs or swift.".into());
     }
     let matches = literal(query, match_case)?;
@@ -226,6 +250,24 @@ fn snapshot(selected: Vec<String>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn suggestions_only_prefill_literal_text_and_extension() {
+        let valid = reply_fields(r#"["search","rs","event","Check event delivery"]"#);
+        assert_eq!(valid["query"], "event");
+        assert_eq!(valid["suffix"], "rs");
+        assert!(valid.get("folder").is_none());
+        for raw in [
+            r#"["search","../rs","x","reason"]"#,
+            r#"["search","rs","x","reason","src"]"#,
+            r#"["search","rs","x\ny","reason"]"#,
+            r#"["run","rs","term","reason"]"#,
+            r#"["search","rs"," ","reason"]"#,
+            "Answer",
+        ] {
+            assert_eq!(reply_fields(raw), serde_json::json!({"reply":raw}));
+        }
+    }
+
     #[test]
     fn names_do_not_include_contents_or_nested_files() {
         let temp = tempfile::tempdir().unwrap();

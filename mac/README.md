@@ -114,6 +114,12 @@ Follow-ups in a conversation begun from the plan include it again.
 
 ## Showing project evidence
 
+If a question needs project evidence, Qwen may suggest a literal search.
+Review search opens Find in folder with an editable extension and search
+term. You choose the folder. Opening the suggestion reads no project files.
+Search locally, review the results and decide what to add to your draft.
+Sending the next message requires a separate review.
+
 Open Project files from the message box. Folder names lists a single
 directory without reading file contents. It skips links, hidden entries and
 target. Choose Outline for Markdown headings or Rust declarations. The

@@ -31,6 +31,7 @@ private struct Turn: Identifiable {
     let message: String
     var response = ""
     var failure = ""
+    var suggestion: EvidenceSelection?
     var progress: String?
     var originalRequest: String?
 }
@@ -261,7 +262,7 @@ private struct Workspace: View {
     @State private var action = ""
     @State private var turns: [Turn] = []
     @State private var answer = ""
-    @State private var showingEvidence = false
+    @State private var evidence: EvidenceSelection?
     @State private var includePlan = false
     @State private var phase = ""
     @State private var canReply = false
@@ -427,6 +428,9 @@ private struct Workspace: View {
             } else if let reply = result["reply"] {
                 includePlan = false
                 turns[index].response = reply
+                if let suffix = result["suffix"], let query = result["query"] {
+                    turns[index].suggestion = EvidenceSelection(suffix: suffix, query: query)
+                }
                 canReply = true
                 newQuestion = false
             }
@@ -454,7 +458,10 @@ private struct Workspace: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
                                 Text("Qwen").fontWeight(.semibold)
-                                if let progress = turn.progress, plan["path"] != nil {
+                                if let suggestion = turn.suggestion {
+                                    Spacer()
+                                    Button("Review search…") { evidence = suggestion }.disabled(busy || editingFile)
+                                } else if let progress = turn.progress, plan["path"] != nil {
                                     Spacer()
                                     Button("Add to plan…") {
                                         let previous = planText.isEmpty ? "" : "\n\n" + planText
@@ -469,6 +476,10 @@ private struct Workspace: View {
                                     Text(turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
                                 }
                             }.font(.callout).padding(.top, 5)
+                            if let suggestion = turn.suggestion {
+                                Text(verbatim: "Suggested search in ." + suggestion.suffix + " files for “" + suggestion.query + "”")
+                                    .font(.callout).textSelection(.enabled)
+                            }
                             if !turn.failure.isEmpty {
                                 Text(verbatim: turn.failure).foregroundStyle(.red)
                             } else if !turn.response.isEmpty {
@@ -533,7 +544,7 @@ private struct Workspace: View {
                 } else if editingFile {
                     Text("File and instruction only").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button("Project files…") { showingEvidence = true }
+                    Button("Project files…") { evidence = EvidenceSelection() }
                     Button("Edit file…") { includePlan = false; editingFile = true }
                 }
                 Spacer()
@@ -612,7 +623,9 @@ private struct Workspace: View {
                 send(prompt, correction: note)
             }
         }
-        .sheet(isPresented: $showingEvidence) { EvidenceEditor(root: root, answer: $answer) }
+        .sheet(item: $evidence) { selection in
+            EvidenceEditor(root: root, answer: $answer, selection: selection)
+        }
         .sheet(item: $editingPlan) { draft in
             PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest)
         }
