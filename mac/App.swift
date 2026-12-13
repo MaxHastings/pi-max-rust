@@ -269,6 +269,16 @@ private struct Workspace: View {
     @State private var checkOutput = ""
     @State private var pickingExcerpts = false
     @State private var selectedExcerpts = Set<UUID>()
+    private func draft(_ turn: Turn, _ file: String, _ instruction: String, _ selected: Set<UUID>) {
+        target = file
+        focus = turn.focus
+        checkOutput = turn.taskOutput
+        selectedExcerpts = selected
+        includePlan = false
+        editingFile = true
+        answer = turn.message + "\n\n" + instruction
+    }
+
     private var excerpts: [InvestigationExcerpt] { turns.reversed().flatMap(\.excerpts) }
     @State private var recentFiles: [String] = []
     @State private var change: ChangeReview?
@@ -593,15 +603,20 @@ private struct Workspace: View {
                                 }
                                 if let file = turn.suggestedFile, let instruction = turn.instruction {
                                     Text(verbatim: "Suggested file · " + file + " · line " + turn.focus).textSelection(.enabled)
-                                    Button("Draft edit…") {
-                                        target = file
-                                        focus = turn.focus
-                                        checkOutput = turn.taskOutput
-                                        selectedExcerpts.removeAll()
-                                        includePlan = false
-                                        editingFile = true
-                                        answer = turn.message + "\n\n" + instruction
+                                    let support = turn.excerpts.filter { $0.result.recommended }
+                                    HStack {
+                                        Button("Draft edit…") { draft(turn, file, instruction, []) }
+                                        if !support.isEmpty {
+                                            Button("Draft with suggested excerpts (\(support.count))…") {
+                                                draft(turn, file, instruction, Set(support.map(\.id)))
+                                            }
+                                        }
                                     }.disabled(busy || editingFile || !answer.isEmpty)
+                                    if !support.isEmpty {
+                                        Text(verbatim: "Suggested background · " + support.map {
+                                            $0.result.path + " from line " + String($0.result.first)
+                                        }.joined(separator: ", ")).font(.caption)
+                                    }
                                 }
                                 if !turn.failure.isEmpty {
                                     Text(verbatim: turn.failure).foregroundStyle(.red)

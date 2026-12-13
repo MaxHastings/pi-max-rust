@@ -126,6 +126,7 @@ struct LookupResult: Decodable {
     let first: Int
     let text: String
     let preview: String
+    let recommended: Bool
 }
 
 struct InvestigationExcerpt: Identifiable {

@@ -2,7 +2,7 @@
 //! these immutable strings and cannot address the workspace or run commands.
 use super::{edit::displayable, evidence};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -15,7 +15,7 @@ const REQUESTS: usize = 6;
 const MAX_PROMPT: usize = 16_000;
 const LOOKUP_BYTES: usize = 2200;
 const WINDOW: Duration = Duration::from_secs(90);
-const TASK_RESULT: &str = r#"After inspecting lines, propose one focused change with {"file":number,"line":number,"change":"short instruction for the editor","reason":"supporting location and a check"}. Choose a nonblank original line you inspected as the center of the edit. If unsupported, return {"blocked":"describe what is missing and why it matters"}."#;
+const TASK_RESULT: &str = r#"After inspecting lines, propose one focused change with {"file":number,"line":number,"change":"short instruction for the editor","reason":"supporting location and a check","support":[[file_number,line_number]]}. For support, cite up to two inspected nonblank lines from other files whose lookup excerpts the editor needs, or []. Choose a nonblank original line you inspected as the center of the edit. If unsupported, return {"blocked":"describe what is missing and why it matters"}."#;
 
 // Decode before materializing a JSON map. A map silently overwrites
 // repeated keys, which could turn an ambiguous response into a new lookup.
@@ -36,12 +36,14 @@ enum Decision {
         line: usize,
         change: String,
         reason: String,
+        #[serde(default)]
+        support: Vec<[usize; 2]>,
     },
 }
 
 #[derive(Default)]
 struct Evidence {
-    seen: HashSet<(usize, usize)>,
+    seen: HashMap<(usize, usize), usize>,
     excerpts: Vec<Excerpt>,
 }
 
@@ -51,6 +53,7 @@ struct Excerpt {
     first: usize,
     text: String,
     preview: String,
+    recommended: bool,
 }
 
 pub(super) struct Snapshot {
@@ -281,6 +284,7 @@ impl Snapshot {
                     first: n,
                     text: String::new(),
                     preview: String::new(),
+                    recommended: false,
                 });
                 last_file = Some(file);
             }
@@ -288,7 +292,10 @@ impl Snapshot {
             excerpt.text.push_str(&row);
             excerpt.preview.push_str(&format!("{n}  {line}\n"));
             if !line.trim().is_empty() {
-                evidence.seen.insert((file + 1, n));
+                evidence
+                    .seen
+                    .entry((file + 1, n))
+                    .or_insert(evidence.excerpts.len() - 1);
             }
             result.push_str(&row);
             true
@@ -389,12 +396,22 @@ impl Snapshot {
                     line,
                     change,
                     reason,
+                    support,
                 } if self.plan_edit && valid(&change) && valid(&reason) => {
                     // Only the reviewed snapshot supplies a path for the editable draft.
-                    if !evidence.seen.contains(&(file, line)) {
+                    if !evidence.seen.contains_key(&(file, line)) {
                         return Err(
                             "Qwen did not inspect the suggested line. No draft created.".into()
                         );
+                    }
+                    // Resolve citations against this task's returned rows only. A
+                    // repeat hit refers to its first excerpt. No path lookups.
+                    for [other, row] in support.into_iter().take(2) {
+                        if other != file {
+                            if let Some(&index) = evidence.seen.get(&(other, row)) {
+                                evidence.excerpts[index].recommended = true;
+                            }
+                        }
                     }
                     return Ok(json!({
                         "reply":format!("{change}\n\n{reason}"), "activity":activity, "evidence":prompt,
@@ -454,7 +471,7 @@ mod tests {
         let rows: Value = serde_json::from_str(result["excerpts"].as_str().unwrap()).unwrap();
         assert_eq!(
             rows,
-            json!([{"path":"a.txt","first":2,"text":"File 1 \"a.txt\"\n[2,\"some fact\"]\n","preview":"2  some fact\n"}])
+            json!([{"path":"a.txt","first":2,"recommended":false,"text":"File 1 \"a.txt\"\n[2,\"some fact\"]\n","preview":"2  some fact\n"}])
         );
         assert!(result["evidence"]
             .as_str()
@@ -497,6 +514,39 @@ mod tests {
         assert_eq!(result["suggestedFile"], "note.rs");
         assert!(prompt.contains("1: fn failed_check"));
         assert!(!result["change"].as_str().unwrap().contains("malicious"));
+    }
+
+    #[test]
+    fn task_support_only_nominates_inspected_nonblank_rows_in_other_files() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        fs::write(root.join("a.txt"), "target").unwrap();
+        fs::write(root.join("b.txt"), "background\n\nnext").unwrap();
+        fs::write(root.join("c.txt"), "unread").unwrap();
+        let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+        snap.plan_edit = true;
+        let prompt = snap.preview("improve title", "").unwrap();
+        for (support, expected) in [
+            (json!([[2, 1], [2, 3]]), true),
+            (json!([[3, 1], [2, 2]]), false),
+            (json!([[1, 1], [2, 4], [2, 1]]), false),
+        ] {
+            let mut replies = [
+                json!({"lookup":["read",1,1]}),
+                json!({"lookup":["read",2,1]}),
+                json!({"file":1,"line":1,"change":"edit","reason":"why","support":support}),
+            ]
+            .into_iter();
+            let result = snap
+                .investigate(prompt["prompt"].as_str().unwrap(), |_, _, _| {
+                    Ok(replies.next().unwrap().to_string())
+                })
+                .unwrap();
+            let rows: Value = serde_json::from_str(result["excerpts"].as_str().unwrap()).unwrap();
+            assert_eq!(rows.as_array().unwrap().len(), 2);
+            assert_eq!(rows[0]["recommended"], false);
+            assert_eq!(rows[1]["recommended"], expected);
+        }
     }
 
     #[test]

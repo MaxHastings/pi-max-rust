@@ -59,8 +59,12 @@ may still be wrong. If no draft is available, Retry task reopens the description
 the scope again and review before sharing. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
-Draft edit fills in the file and request for review. Check both before
-continuing. Review edit reads the current file again and prepares a
+Draft edit fills in the file and request without investigation excerpts.
+When Qwen cites supporting lines it inspected in other files, **Draft with
+suggested excerpts** also attaches up to two earlier lookup results from
+this task. Each includes the returned rows for the cited file in that lookup.
+Check or remove them in Investigation excerpts before continuing.
+Review edit reads the current file again and prepares a
 separate request centered on the suggested line. The 16,000 UTF-16 unit
 prompt limit still applies. Sending that request and applying the
 resulting change each require separate approval. Task turns clear
@@ -134,8 +138,8 @@ but exceed the limit when the prior proposal is included.
 To give the editor background from a completed investigation or task,
 choose **Investigation excerpts** in an edit draft. Each selection includes
 the returned lines for one file in one lookup. Review the rows and choose
-**Update draft**. No excerpts are selected by default. These are earlier
-snapshots and may be stale. File numbers are local to each investigation.
+**Update draft**. Only Draft with suggested excerpts preselects any.
+These are earlier snapshots and may be stale. File numbers are local to each investigation.
 
 Review the resulting request before sending. The selected excerpts also
 accompany corrections. They grant no file access and cannot change the
