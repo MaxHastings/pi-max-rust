@@ -124,4 +124,23 @@ mod tests {
         std::os::unix::fs::symlink(a.path(), file).unwrap();
         assert!(Plan::open(p.path(), a.path()).is_err());
     }
+    #[test]
+    fn emoji_plan_length_boundary_rejection_leaves_the_saved_plan_intact() {
+        let p = tempfile::tempdir().unwrap();
+        let a = tempfile::tempdir().unwrap();
+        let open = || Plan::open(p.path(), a.path()).unwrap();
+        let initial = open().note.revision;
+        let edge = "\u{1F600}".repeat(MAX_EXCERPT_LENGTH / 2);
+        assert_eq!(edge.encode_utf16().count(), MAX_EXCERPT_LENGTH);
+        let saved = open().save(&edge, &initial).unwrap();
+        let revision = saved["revision"].as_str().unwrap().to_string();
+        assert_eq!(open().note.text, edge);
+        assert_eq!(open().note.revision, revision);
+        let too_long = format!("{edge}a");
+        assert_eq!(too_long.encode_utf16().count(), MAX_EXCERPT_LENGTH + 1);
+        assert!(open().save(&too_long, &revision).is_err());
+        let after = open();
+        assert_eq!(after.note.text, edge);
+        assert_eq!(after.note.revision, revision);
+    }
 }
