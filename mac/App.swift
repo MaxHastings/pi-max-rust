@@ -48,10 +48,14 @@ private struct Turn: Identifiable {
     var originalRequest: String?
     var explanation: String?
     var proposalChecks: [String] = []
+    var proposalLabel: String?
+    var superseded = false
+    var sessionEntry: Bool { progress != nil && !superseded }
 
     var isWrite: Bool { label != "Local check" && changeId != nil && progress != nil }
 
-    mutating func finishProposal(_ outcome: String) {
+    mutating func finishProposal(_ outcome: String, superseded: Bool = false) {
+        self.superseded = superseded
         progress = ([outcome] + proposalChecks).joined(separator: "\n\n")
     }
 }
@@ -392,34 +396,43 @@ private struct Workspace: View {
         } else {
             cancel()
             turns[review.index].response += "\nDiscarded. No file was changed."
-            if !turns[review.index].proposalChecks.isEmpty {
-                turns[review.index].finishProposal("Discarded proposal · Not applied. A new proposal and approval are required to make a change.")
-            }
+            let label = turns[review.index].proposalLabel ?? "Proposal"
+            turns[review.index].finishProposal("Discarded · " + label + "\nNo change applied. A new proposal and approval are required.")
         }
     }
 
     // Summarize only local receipts. A check is a distinct event even
     // when its per-turn plan draft also includes the linked write.
     private func reviewSession() {
-        guard let latest = turns.last(where: \.isWrite) else { return }
+        let latest = turns.last(where: \.isWrite)
         var receipts: Set<UUID> = []
-        var entries = ["Session · verified writes and completed local checks in order. Each write lists its proposal copy checks, if any. Earlier drafts are omitted."]
+        var entries = ["Session · Decisions and completed local checks. Each proposal lists only its own checks. Earlier drafts are omitted."]
+        var requests: [String] = []
         var explanations: [String] = []
-        for turn in turns {
-            guard let progress = turn.progress, turn.isWrite || turn.label == "Local check",
-                  !reviewedReceipts.contains(turn.id) else { continue }
+        var decisionCount = 0
+        for turn in turns where turn.sessionEntry {
+            if turn.proposalLabel != nil { decisionCount += 1 }
+            guard let progress = turn.progress, !reviewedReceipts.contains(turn.id) else { continue }
             receipts.insert(turn.id)
-            entries.append(progress)
-            if turn.isWrite, let explanation = turn.explanation, let file = turn.appliedFile {
-                explanations.append(file + "\n" + explanation)
+            if let label = turn.proposalLabel {
+                let decision = "Decision " + String(decisionCount)
+                let heading = decision + " · " + label
+                entries.append((turn.isWrite ? heading : decision) + "\n" + progress)
+                requests.append(heading + "\n" + (turn.originalRequest ?? "Request unavailable"))
+                if turn.isWrite, let explanation = turn.explanation {
+                    explanations.append(heading + "\n" + explanation)
+                }
+            } else {
+                entries.append(progress)
             }
         }
         if receipts.isEmpty { entries = [planText] }
         else if !planText.isEmpty { entries.append("Previous plan\n" + planText) }
         editingPlan = PlanDraft(text: entries.joined(separator: "\n\n"),
+                                originalRequest: requests.isEmpty ? nil : requests.joined(separator: "\n\n"),
                                 explanation: explanations.isEmpty ? nil : explanations.joined(separator: "\n\n"),
-                                changeId: latest.changeId, file: latest.appliedFile,
-                                checkedCopy: !latest.proposalChecks.isEmpty, receiptIDs: receipts)
+                                changeId: latest?.changeId, file: latest?.appliedFile,
+                                checkedCopy: latest?.proposalChecks.isEmpty == false, receiptIDs: receipts)
     }
 
     private func addToPlan(_ progress: String, turn: Turn) -> some View {
@@ -561,6 +574,7 @@ private struct Workspace: View {
                 recoverCorrection(index)
             } else if let diff = result["diff"] {
                 revising = nil
+                turns[index].proposalLabel = result["proposalLabel"]
                 turns[index].originalRequest = result["instruction"]
                 turns[index].explanation = result["explanation"]
                 let description = result["explanation"].map { "Qwen’s explanation · " + $0 + "\n\n" } ?? ""
@@ -886,9 +900,9 @@ private struct Workspace: View {
                 HStack {
                     Text("Conversation").font(.title2.bold())
                     Spacer()
-                    if plan["path"] != nil && turns.contains(where: \.isWrite) {
+                    if plan["path"] != nil && turns.contains(where: \.sessionEntry) {
                         Button("Review session…", action: reviewSession)
-                            .help("Draft a local plan from verified writes and completed checks before leaving.")
+                            .help("Review decisions and checks before leaving. Choose what to save locally.")
                             .disabled(busy)
                     }
                     Group {
@@ -926,7 +940,7 @@ private struct Workspace: View {
                 if review.retry == nil {
                     turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
                     if !turns[review.index].proposalChecks.isEmpty {
-                        turns[review.index].finishProposal("Revision requested · This proposal was not applied. These checks do not cover later proposals.")
+                        turns[review.index].finishProposal("Revision requested · This proposal was not applied. These checks do not cover later proposals.", superseded: true)
                     }
                 }
                 action = "Revise"

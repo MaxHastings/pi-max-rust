@@ -473,13 +473,18 @@ correction notes. You can include the original request even after discarding
 a proposal. A check on a copy cannot establish that the working
 project passes. Discarded proposals cannot be restored from a plan.
 
-After applying an edit, **Review session** at the top of Conversation
-drafts one plan from this session’s verified writes and completed local
-checks. Each write includes its own proposal copy checks. Discarded and
-superseded proposals, requests, logs and source are omitted. You can add
-Qwen’s unverified explanations by file and remember the latest write for
-comparison. Edit the draft to explain your decision and note what
-remains uncertain. Nothing is saved until you choose Save plan or Replace plan.
+**Review session** at the top of Conversation drafts a plan after
+you apply or discard a proposal or finish a local check. Each decision
+identifies the file, the proposal number within that edit request and
+only its own copy checks. Earlier drafts stay out of the summary. A
+discarded proposal grants no write or retry permission.
+
+You can include the original edit requests by decision, add Qwen’s
+unverified explanations for applied edits and remember the latest write
+for comparison. Requests can contain sensitive details. Logs, source,
+correction notes and requests stay out of the default draft. Edit the
+draft to explain your decision and note what remains uncertain. Nothing
+is saved until you choose Save plan or Replace plan.
 
 Review session and Add to plan remember which receipts you reviewed
 when you save. Later drafts offer only new receipts alongside your saved

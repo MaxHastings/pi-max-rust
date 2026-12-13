@@ -24,6 +24,7 @@ pub(super) struct Edit {
     window: RangeInclusive<usize>,
     pub(super) read_ranges: Option<Vec<RangeInclusive<usize>>>,
     instruction: String,
+    proposal_number: usize,
     evidence: String,
     references: String,
     suggestion: String,
@@ -260,6 +261,7 @@ impl Edit {
             window,
             read_ranges: None,
             instruction: instruction.into(),
+            proposal_number: 1,
             evidence: evidence.into(),
             references: String::new(),
             suggestion: String::new(),
@@ -526,6 +528,8 @@ impl Review {
 
     fn next_edit(&self) -> Edit {
         let mut edit = self.target.clone();
+        // Count actual proposals, not previews or failed correction requests.
+        edit.proposal_number += 1;
         if self.proposed.editable.iter().any(|v| *v) {
             let mut candidate = self.proposed.clone();
             if self.diff_only {
@@ -551,6 +555,7 @@ impl Review {
         let mut fields = json!({
             "review": self.id.to_string(),
             "instruction": self.target.instruction,
+            "proposalLabel": format!("{} · proposal {}", self.target.file, self.target.proposal_number),
             "path": self.target.pin.resolved(),
             "lines": format!("Lines · {} before · {} after", self.target.original.lines().count(), self.proposed.text.lines().count()),
             "diff": self.diff,
@@ -1180,6 +1185,7 @@ mod tests {
             .unwrap();
         let fields = prior.fields();
         let id = prior.id.to_string();
+        assert_eq!(prior.fields()["proposalLabel"], "file · proposal 1");
         let prompt = prior.revision(&id, "feedback", "").unwrap();
         assert!(prior.retire().review("incomplete").is_err());
         assert_eq!(prior.revision(&id, "feedback", "").unwrap(), prompt);
@@ -1189,6 +1195,7 @@ mod tests {
             .review(r#"{"first":1,"last":1,"lines":["revised"]}"#)
             .unwrap();
         assert_ne!(retry.id, prior.id);
+        assert_eq!(retry.fields()["proposalLabel"], "file · proposal 2");
         assert!(retry.apply(&fields).is_err());
         fs::write(&path, "other work").unwrap();
         assert!(prior.revision(&id, "feedback", "").is_err());
@@ -1253,6 +1260,8 @@ mod tests {
             .review(r#"{"first":1,"last":1,"lines":["candidate two"]}"#)
             .unwrap();
         let next = second.id.to_string();
+        assert_eq!(first.fields()["proposalLabel"], "file · proposal 1");
+        assert_eq!(second.fields()["proposalLabel"], "file · proposal 2");
         assert!(second.revision(&id, "feedback", "").is_err());
         let prompt = second.revision(&next, "feedback", "").unwrap();
         for term in [
