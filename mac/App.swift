@@ -191,6 +191,9 @@ private struct Workspace: View {
     @State private var revision = ""
     @State private var plan: Fields = [:]
     @State private var editingPlan: PlanDraft?
+    // Only track events presented in a draft the engineer saved. Edits to
+    // the note (including intentional omissions) are authoritative.
+    @State private var reviewedReceipts: Set<UUID> = []
     private var planText: String { plan["text"] ?? "" }
     @State private var editingFile = false
     @State private var fileLookups = false
@@ -267,6 +270,7 @@ private struct Workspace: View {
         focus = ""
         recentFiles = []
         turns = []
+        reviewedReceipts = []
         answer = ""
         canReply = false
         following = true
@@ -366,39 +370,47 @@ private struct Workspace: View {
     // Summarize only local receipts. A check is a distinct event even
     // when its per-turn plan draft also includes the linked write.
     private func reviewSession() {
-        let writes = turns.filter(\.isWrite)
-        guard let latest = writes.last else { return }
+        guard let latest = turns.last(where: \.isWrite) else { return }
+        var receipts: Set<UUID> = []
         var entries = ["Session · verified writes and completed local checks in order. Each write lists its proposal copy checks, if any. Earlier drafts are omitted."]
         var explanations: [String] = []
         for turn in turns {
-            guard let progress = turn.progress else { continue }
-            if turn.isWrite {
-                entries.append(progress)
-                if let explanation = turn.explanation, let file = turn.appliedFile {
-                    explanations.append(file + "\n" + explanation)
-                }
-            } else if turn.label == "Local check" {
-                entries.append(progress)
+            guard let progress = turn.progress, turn.isWrite || turn.label == "Local check",
+                  !reviewedReceipts.contains(turn.id) else { continue }
+            receipts.insert(turn.id)
+            entries.append(progress)
+            if turn.isWrite, let explanation = turn.explanation, let file = turn.appliedFile {
+                explanations.append(file + "\n" + explanation)
             }
         }
-        if !planText.isEmpty { entries.append("Previous plan\n" + planText) }
+        if receipts.isEmpty { entries = [planText] }
+        else if !planText.isEmpty { entries.append("Previous plan\n" + planText) }
         editingPlan = PlanDraft(text: entries.joined(separator: "\n\n"),
                                 explanation: explanations.isEmpty ? nil : explanations.joined(separator: "\n\n"),
                                 changeId: latest.changeId, file: latest.appliedFile,
-                                checkedCopy: !latest.proposalChecks.isEmpty)
+                                checkedCopy: !latest.proposalChecks.isEmpty, receiptIDs: receipts)
     }
 
     private func addToPlan(_ progress: String, turn: Turn) -> some View {
         Button("Add to plan…") {
-            let previous = planText.isEmpty ? "" : "\n\n" + planText
             let applied = turn.changeId.flatMap { id in
                 turns.first(where: { $0.isWrite && $0.changeId == id })
             }
-            let linked = turn.label == "Local check" ? applied?.progress : nil
-            let summary = [linked, progress].compactMap { $0 }.joined(separator: "\n\n")
-            editingPlan = PlanDraft(text: summary + previous, originalRequest: turn.originalRequest,
+            var receipts: Set<UUID> = []
+            var entries: [String] = []
+            if turn.label == "Local check", let applied, let linked = applied.progress,
+               !reviewedReceipts.contains(applied.id) {
+                receipts.insert(applied.id)
+                entries.append(linked)
+            }
+            if !reviewedReceipts.contains(turn.id) {
+                receipts.insert(turn.id)
+                entries.append(progress)
+            }
+            if !planText.isEmpty { entries.append(planText) }
+            editingPlan = PlanDraft(text: entries.joined(separator: "\n\n"), originalRequest: turn.originalRequest,
                                     explanation: applied?.explanation, changeId: turn.changeId, file: turn.appliedFile,
-                                    checkedCopy: applied?.proposalChecks.isEmpty == false)
+                                    checkedCopy: applied?.proposalChecks.isEmpty == false, receiptIDs: receipts)
         }.disabled(busy)
     }
 
@@ -935,7 +947,9 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $editingPlan) { draft in
-            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, explanation: draft.explanation, changeId: draft.changeId, file: draft.file, checkedCopy: draft.checkedCopy)
+            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, explanation: draft.explanation, changeId: draft.changeId, file: draft.file, checkedCopy: draft.checkedCopy) {
+                reviewedReceipts.formUnion(draft.receiptIDs)
+            }
         }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {

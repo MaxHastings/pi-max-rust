@@ -8,6 +8,7 @@ struct PlanDraft: Identifiable {
     var changeId: String?
     var file: String?
     var checkedCopy = false
+    var receiptIDs: Set<UUID> = []
 }
 
 struct PlanEditor: View {
@@ -19,6 +20,7 @@ struct PlanEditor: View {
     var changeId: String?
     var file: String?
     var checkedCopy = false
+    let saved: () -> Void
     @State private var rememberInputs = false
     @State private var remember = false
     @State private var forget = false
@@ -49,6 +51,7 @@ struct PlanEditor: View {
             return
         }
         plan = result
+        saved()
         dismiss()
     }
 

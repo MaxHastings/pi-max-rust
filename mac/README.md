@@ -436,9 +436,16 @@ drafts one plan from this session’s verified writes and completed local
 checks. Each write includes its own proposal copy checks. Discarded and
 superseded proposals, requests, logs and source are omitted. You can add
 Qwen’s unverified explanations by file and remember the latest write for
-comparison. Edit the draft to explain your decision, remove overlap with
-the previous plan and note what remains uncertain. Nothing is saved until
-you choose Save plan or Replace plan. Leaving the project clears the session.
+comparison. Edit the draft to explain your decision and note what
+remains uncertain. Nothing is saved until you choose Save plan or Replace plan.
+
+Review session and Add to plan remember which receipts you reviewed
+when you save. Later drafts offer only new receipts alongside your saved
+notes. Two checks with identical results remain separate events. With no
+new receipts, the editor shows the plan as saved. Removing a receipt
+before saving keeps it out of later drafts. Canceling or failing to save
+leaves those events available. Leaving the project clears this tracking
+and the conversation. Only the saved plan and selected comparisons remain.
 
 After a successful write, Add to plan opens a draft with the relative file
 name, line counts and locations from the reviewed diff, the readback result
