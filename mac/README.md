@@ -90,7 +90,11 @@ build artifacts. Project code can consume resources and start processes.
 Stop Cargo targets the Cargo child only. Helpers may outlive Cargo or Native.
 Use a disposable copy without secrets.
 
-The sheet shows up to the last 32 KiB of combined output. After failure,
+The sheet shows up to the last 32 KiB of combined output. Native totals
+matching test counts in completed standard Rust test reports in this
+output and identifies runs preceded by Cargo's tests/ heading. These
+numbers may be incomplete or misleading. Project code can print arbitrary
+text. Only the process exit determines Cargo status. After failure,
 Prepare correction starts with the last 16 lines. Edit out private details
 before choosing Use excerpt. Review the entire request and target before
 sending. Closing without using an excerpt puts only the command and status
@@ -210,7 +214,7 @@ original edit request is optional. Remove sensitive material and add what
 remains to check before saving. The app does not save this draft automatically.
 
 After Cargo exits, Add to plan on the local check includes the time, command
-and exit status. Test project also includes the earlier write summary.
+and exit status, plus any reported test counts. Test project also includes the earlier write summary.
 The app omits the test log, review diff and original request from this draft.
 Check the draft before saving. A successful exit does not prove the tests
 covered a change or that the files are still the same.

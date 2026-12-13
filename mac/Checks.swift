@@ -31,7 +31,7 @@ struct CheckSheet: View {
     }
 
     private func close(output: String? = nil) {
-        let status = result["status"] ?? ""
+        let status = [result["status"], result["summary"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         // Only a confirmed Cargo exit has a bounded status independent of
         // project output. Setup and polling errors can contain private paths.
         let progress: String?
@@ -103,6 +103,9 @@ struct CheckSheet: View {
                 HStack {
                     if running { ProgressView().controlSize(.small) }
                     Text(verbatim: result["status"] ?? "Starting…").bold()
+                }
+                if let summary = result["summary"], !summary.isEmpty {
+                    Text(verbatim: summary).textSelection(.enabled)
                 }
                 if let folder = result["scratch"] {
                     Text(verbatim: "Build folder · " + folder).font(.caption).textSelection(.enabled)

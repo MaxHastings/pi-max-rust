@@ -222,6 +222,75 @@ impl Output {
     }
 }
 
+// Cargo and project code share the output stream. These are observations
+// about standard libtest reports, never a verdict or a reason to run anything.
+fn reported_tests(text: &str, partial: bool) -> Option<String> {
+    let mut in_tests = false;
+    let mut expected = None;
+    let (mut passed, mut failed, mut ignored, mut integration) = (0u64, 0u64, 0u64, 0u64);
+    let mut reports = 0;
+    for line in text.lines().map(str::trim_start) {
+        if line.starts_with("Running ") || line.starts_with("Doc-tests ") {
+            in_tests = line.starts_with("Running tests/");
+            expected = None;
+        } else if let Some(rest) = line.strip_prefix("running ") {
+            expected = rest.split_once(' ').and_then(|(n, kind)| {
+                matches!(kind, "test" | "tests")
+                    .then(|| n.parse::<u32>().ok())
+                    .flatten()
+            });
+        } else if let Some(rest) = line.strip_prefix("test result: ") {
+            let Some(count) = expected.take() else {
+                continue;
+            };
+            let Some(summary) = rest
+                .strip_prefix("ok. ")
+                .or_else(|| rest.strip_prefix("FAILED. "))
+            else {
+                continue;
+            };
+            let mut fields = summary.split("; ");
+            let mut number = |name: &str| {
+                fields
+                    .next()?
+                    .strip_suffix(name)?
+                    .parse::<u32>()
+                    .ok()
+                    .map(u64::from)
+            };
+            let (Some(p), Some(f), Some(i)) =
+                (number(" passed"), number(" failed"), number(" ignored"))
+            else {
+                continue;
+            };
+            if p + f + i != u64::from(count) {
+                continue;
+            }
+            reports += 1;
+            passed += p;
+            failed += f;
+            ignored += i;
+            if in_tests {
+                integration += p + f;
+            }
+            in_tests = false;
+        }
+    }
+    if reports == 0 {
+        return None;
+    }
+    let label = if partial {
+        "Partial output reports"
+    } else {
+        "Test output reports"
+    };
+    let mut summary = format!("{label} {passed} passed, {failed} failed, {ignored} ignored.");
+    if integration > 0 {
+        summary.push_str(&format!(" {integration} ran under tests/."));
+    }
+    Some(summary)
+}
+
 pub(super) struct Run {
     child: Child,
     output: Arc<Mutex<Output>>,
@@ -263,10 +332,17 @@ impl Run {
             None if stop_error.is_some() => "Could not stop Cargo. Still running.".into(),
             None => "Running Cargo…".into(),
         };
+        let partial = output.truncated || (exit.is_some() && !output.closed);
+        let text = output.text();
+        let summary = if exit.is_some() {
+            reported_tests(&text, partial).unwrap_or_default()
+        } else {
+            String::new()
+        };
         Ok((
             exit.is_some(),
-            json!({"status":status,"output":output.text(),"scratch":self.scratch,
-            "partial":(output.truncated || (exit.is_some() && !output.closed)).to_string(),
+            json!({"status":status,"output":text,"summary":summary,"scratch":self.scratch,
+            "partial":partial.to_string(),
             "failed":exit.is_some_and(|code| !code.success()).to_string(),
             "done":exit.is_some().to_string()}),
         ))
@@ -320,6 +396,31 @@ mod tests {
             assert!(
                 matches!(Run::start(fixture(), &altered), Err(message) if message.contains("changed"))
             );
+        }
+    }
+
+    #[test]
+    fn reports_only_complete_matching_counts_without_copying_log_text() {
+        let text = "Running unittests src/lib.rs\nrunning 3 tests\ntest PRIVATE ... ignored\n\
+            test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n\
+            Running tests/private.rs (target/debug/deps/private)\nrunning 1 test\n\
+            test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n\
+            Doc-tests private\nrunning 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured";
+        assert_eq!(
+            reported_tests(text, false).unwrap(),
+            "Test output reports 3 passed, 1 failed, 1 ignored. 1 ran under tests/."
+        );
+        assert!(reported_tests(text, true)
+            .unwrap()
+            .starts_with("Partial output"));
+        for bad in [
+            "",
+            "running 10 tests",
+            "test result: ok. 8 passed; 0 failed; 0 ignored",
+            "running 2 tests\ntest result: ok. 1 passed; 0 failed; 0 ignored",
+            "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored PRIVATE",
+        ] {
+            assert!(reported_tests(bad, false).is_none());
         }
     }
 
