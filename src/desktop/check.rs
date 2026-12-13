@@ -1,5 +1,6 @@
 //! Fixed Cargo actions from the native consent sheet. No shell, free-form
 //! arguments, inherited environment, shared target directory or fallback.
+use super::edit::Applied;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -42,6 +43,7 @@ pub(super) struct Check {
     toolchain: PathBuf,
     registry: PathBuf,
     identity: (u64, u64),
+    applied: Option<Applied>,
 }
 
 fn directory(path: PathBuf) -> Result<PathBuf, String> {
@@ -61,7 +63,12 @@ fn directory(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 impl Check {
-    pub(super) fn prepare(root: PathBuf, home: &Path, suite: &str) -> Result<Self, String> {
+    pub(super) fn prepare(
+        root: PathBuf,
+        home: &Path,
+        suite: &str,
+        applied: Option<Applied>,
+    ) -> Result<Self, String> {
         let suite = Suite::parse(suite)?;
         let root = directory(root)?;
         if home.starts_with(&root)
@@ -73,6 +80,9 @@ impl Check {
             return Err("Choose a trusted Cargo project below your home folder with a manifest and lockfile.".into());
         }
         let meta = root.metadata().map_err(|e| e.to_string())?;
+        if let Some(edit) = &applied {
+            edit.verify(&root)?;
+        }
         let toolchain = directory(home.join(format!(
             ".rustup/toolchains/stable-{}-apple-darwin",
             std::env::consts::ARCH
@@ -88,6 +98,7 @@ impl Check {
             toolchain,
             registry,
             identity: (meta.dev(), meta.ino()),
+            applied,
         })
     }
 
@@ -98,6 +109,8 @@ impl Check {
         };
         json!({"root":self.root,"suite":suite,"command": format!("cargo {}",self.suite.args().join(" ")),
                "identity":format!("{}:{}",self.identity.0,self.identity.1),
+               "changeId":self.applied.as_ref().map_or("",|a|a.id.as_str()),
+               "linkedFile":self.applied.as_ref().map_or("",|a|a.file.as_str()),
                "toolchain":self.toolchain,"registry":self.registry})
     }
 
@@ -146,7 +159,7 @@ impl Check {
             .arg(policy)
             .arg(bin.join("cargo"))
             .args(self.suite.args())
-            .current_dir(self.root)
+            .current_dir(&self.root)
             .env_clear()
             .env("HOME", &scratch)
             .env("TMPDIR", &scratch)
@@ -186,6 +199,8 @@ impl Check {
             child,
             output,
             scratch,
+            root: self.root,
+            applied: self.applied,
         })
     }
 }
@@ -295,6 +310,8 @@ pub(super) struct Run {
     child: Child,
     output: Arc<Mutex<Output>>,
     scratch: PathBuf,
+    root: PathBuf,
+    applied: Option<Applied>,
 }
 
 impl Run {
@@ -339,9 +356,16 @@ impl Run {
         } else {
             String::new()
         };
+        let link = match (&self.applied, exit) {
+            (Some(edit), Some(_)) if edit.verify(&self.root).is_ok() =>
+                format!("{} matched the approved edit before launch and after Cargo exited. Coverage is unknown.",edit.file),
+            (Some(edit), Some(_)) =>
+                format!("{} matched before launch but changed or could not be verified afterward. Do not rely on this run for the current file.",edit.file),
+            _ => String::new(),
+        };
         Ok((
             exit.is_some(),
-            json!({"status":status,"output":text,"summary":summary,"scratch":self.scratch,
+            json!({"status":status,"link":link,"output":text,"summary":summary,"scratch":self.scratch,
             "partial":partial.to_string(),
             "failed":exit.is_some_and(|code| !code.success()).to_string(),
             "done":exit.is_some().to_string()}),
@@ -360,6 +384,7 @@ mod tests {
             toolchain: "rust".into(),
             registry: "registry".into(),
             identity: (1, 2),
+            applied: None,
         };
         let details = fixture().consent();
         assert_eq!(
@@ -388,6 +413,8 @@ mod tests {
             "suite",
             "command",
             "identity",
+            "changeId",
+            "linkedFile",
             "toolchain",
             "registry",
         ] {

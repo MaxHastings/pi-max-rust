@@ -42,6 +42,7 @@ private struct Turn: Identifiable {
     var excerpts: [InvestigationExcerpt] = []
     var suggestion: EvidenceSelection?
     var appliedFile: String?
+    var changeId: String?
     var progress: String?
     var originalRequest: String?
 }
@@ -333,6 +334,7 @@ private struct Workspace: View {
             } else {
                 turns[review.index].response += "\n" + (result["status"] ?? "")
                 turns[review.index].appliedFile = result["file"]
+                turns[review.index].changeId = result["changeId"]
                 turns[review.index].progress = result["progress"]
                 turns[review.index].originalRequest = result["instruction"]
             }
@@ -350,7 +352,9 @@ private struct Workspace: View {
     }
 
     private func reviewTests(_ turn: Turn? = nil) {
-        let details = call(["op": "check_preview", "root": root, "suite": "library"])
+        if turn != nil && turn?.changeId == nil { error = "Missing applied change."; return }
+        let details = call(["op": "check_preview", "root": root, "suite": "library",
+                            "changeId": turn?.changeId ?? ""])
         if let problem = details["error"] { error = problem; return }
         error = ""
         check = CheckRequest(details: details, file: turn?.appliedFile, appliedProgress: turn?.progress, originalRequest: turn?.originalRequest)
@@ -495,7 +499,7 @@ private struct Workspace: View {
                                 Label("Local check", systemImage: "testtube.2").font(.headline)
                                 if let progress = turn.progress, plan["path"] != nil {
                                     Spacer()
-                                    addToPlan(progress)
+                                    addToPlan(progress, request: turn.originalRequest)
                                 }
                             }
                             Text(verbatim: turn.message).textSelection(.enabled)

@@ -20,6 +20,7 @@ use std::{
 struct Session {
     check: Option<check::Run>,
     check_preview: Option<Value>,
+    applied: std::collections::HashMap<String, edit::Applied>,
     preview: Option<String>,
     investigation: Option<investigation::Snapshot>,
     last_task: Option<(String, investigation::Evidence)>,
@@ -187,7 +188,17 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if state.review.is_some() || state.preview.is_some() {
             return Err("Finish the current review first.".into());
         }
-        let check = check::Check::prepare(field("root")?.into(), &home, field("suite")?)?;
+        let applied = match field("changeId")? {
+            "" => None,
+            id => Some(
+                state
+                    .applied
+                    .get(id)
+                    .ok_or("Reopen the applied change first.")?
+                    .clone(),
+            ),
+        };
+        let check = check::Check::prepare(field("root")?.into(), &home, field("suite")?, applied)?;
         let details = check.consent();
         if op == "check_preview" {
             state.check_preview = Some(details.clone());
@@ -273,7 +284,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let edit = state.edit.take();
     let review = state.review.take();
     if op == "apply" && preview.is_none() {
-        return review.ok_or("No pending file change.")?.apply(input);
+        let (result, applied) = review.ok_or("No pending file change.")?.apply(input)?;
+        state.applied.insert(applied.id.clone(), applied);
+        return Ok(result);
     }
     if op == "cancel" {
         return Ok(json!({}));
@@ -465,6 +478,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     if op == "load" {
         state.last_task = None;
+        state.applied.clear();
     }
     if matches!(op, "load" | "save") {
         state.conversation = None;

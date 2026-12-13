@@ -2,6 +2,7 @@
 //! A model response supplies text, never a destination or authority to write.
 use crate::{pin_workspace_file, unified_diff, verify_workspace_pin, WorkspacePin};
 use serde_json::{json, Value};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,6 +16,33 @@ pub(super) struct Edit {
     evidence: String,
     references: String,
     suggestion: String,
+}
+
+// Only verified writes create a receipt. It lives in the open project session,
+// without retaining the original or proposed source.
+#[derive(Clone)]
+pub(super) struct Applied {
+    pub(super) id: String,
+    root: PathBuf,
+    pub(super) file: String,
+    digest: String,
+    project: (u64, u64),
+}
+
+impl Applied {
+    pub(super) fn verify(&self, root: &Path) -> Result<(), String> {
+        if root != self.root
+            || !root.canonicalize().is_ok_and(|path| path == root)
+            || !root
+                .metadata()
+                .is_ok_and(|m| (m.dev(), m.ino()) == self.project)
+            || !super::evidence::source_text(root, &self.file)
+                .is_ok_and(|text| crate::sha256_hex(text.as_bytes()) == self.digest)
+        {
+            return Err(format!("{} changed or could not be verified. Use Cargo tests to check the current project separately.", self.file));
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Review {
@@ -269,7 +297,7 @@ impl Review {
         })
     }
 
-    pub(super) fn apply(self, input: &Value) -> Result<Value, String> {
+    pub(super) fn apply(self, input: &Value) -> Result<(Value, Applied), String> {
         let fields = self.fields();
         for key in ["review", "path", "diff", "proposed"] {
             if input[key] != fields[key] {
@@ -293,6 +321,8 @@ impl Review {
             edit.check()?;
             dir
         };
+        let root = edit.root.canonicalize().map_err(|e| e.to_string())?;
+        let meta = root.metadata().map_err(|e| e.to_string())?;
         crate::apply_workspace_change(
             &edit.root,
             edit.file.as_ref(),
@@ -303,12 +333,23 @@ impl Review {
         if super::evidence::source_text(&edit.root, &edit.file).as_ref() != Ok(&self.proposed) {
             return Err("The write completed but the file could not be verified. Inspect it before continuing.".into());
         }
-        Ok(json!({
-            "status": "Applied. File contents match the reviewed change. No tests were run.",
-            "progress": format!("Applied a change to {}. The saved file matched the reviewed proposal at the time. Applying the edit did not run tests.",edit.file),
-            "instruction": edit.instruction,
-            "file": edit.file,
-        }))
+        let applied = Applied {
+            id: self.id.to_string(),
+            root,
+            project: (meta.dev(), meta.ino()),
+            file: edit.file,
+            digest: crate::sha256_hex(self.proposed.as_bytes()),
+        };
+        Ok((
+            json!({
+                "changeId": applied.id,
+                "status": "Applied. File contents match the reviewed change. No tests were run.",
+                "progress": format!("Applied a change to {}. The saved file matched the reviewed proposal at the time. Applying the edit did not run tests.",applied.file),
+                "instruction": edit.instruction,
+                "file": applied.file,
+            }),
+            applied,
+        ))
     }
 }
 
@@ -482,7 +523,7 @@ mod tests {
             .unwrap()
             .contains(old));
         let approval = reviewed.fields();
-        let result = reviewed.apply(&approval).unwrap();
+        let (result, _) = reviewed.apply(&approval).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "after");
         assert!(!result.to_string().contains("earlier data"));
     }
@@ -560,7 +601,13 @@ mod tests {
         assert!(swapped.apply(&fields).is_err());
         let r = review();
         let approval = r.fields();
-        let result = r.apply(&approval).unwrap();
+        let (result, applied) = r.apply(&approval).unwrap();
+        assert_eq!(result["changeId"], approval["review"]);
+        assert!(!result.to_string().contains(&applied.digest));
+        assert!(applied.verify(&applied.root).is_ok());
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("note"), "after\nkeep").unwrap();
+        assert!(applied.verify(other.path()).is_err());
         let progress = result["progress"].as_str().unwrap();
         assert!(progress.contains("note"));
         assert!(!progress.contains("keep"));
@@ -569,5 +616,11 @@ mod tests {
         assert!(!result.to_string().contains("selected output"));
         assert_eq!(result["instruction"], "change");
         assert_eq!(fs::read_to_string(&path).unwrap(), "after\nkeep");
+        fs::write(&path, "later").unwrap();
+        assert!(applied.verify(&applied.root).is_err());
+        fs::rename(&path, root.join("later")).unwrap();
+        assert!(applied.verify(&applied.root).is_err());
+        std::os::unix::fs::symlink(other.path().join("note"), &path).unwrap();
+        assert!(applied.verify(&applied.root).is_err());
     }
 }

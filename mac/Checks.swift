@@ -23,7 +23,8 @@ struct CheckSheet: View {
     private var details: Fields { selection ?? request.details }
     private var suite: Binding<String> {
         Binding(get: { details["suite"] ?? "library" }, set: { choice in
-            let preview = call(["op": "check_preview", "root": request.details["root"] ?? "", "suite": choice])
+            let preview = call(["op": "check_preview", "root": request.details["root"] ?? "", "suite": choice,
+                                "changeId": request.details["changeId"] ?? ""])
             if let error = preview["error"] {
                 result = ["status": error]
             } else {
@@ -33,7 +34,7 @@ struct CheckSheet: View {
     }
 
     private func close(output: String? = nil) {
-        let status = [result["status"], result["summary"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        let status = [result["status"], result["summary"], result["link"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         // Only a confirmed Cargo exit has a bounded status independent of
         // project output. Setup and polling errors can contain private paths.
         let progress: String?
@@ -89,6 +90,9 @@ struct CheckSheet: View {
             Text(verbatim: details["command"] ?? "").font(.body.monospaced()).textSelection(.enabled)
             Divider()
             if result.isEmpty && !running {
+                if let file = details["linkedFile"], !file.isEmpty {
+                    Text(verbatim: "Applied edit · " + file + " matches now. Native compares it again before launch and after Cargo exits.")
+                }
                 Text("Only run trusted projects. Cargo can execute build scripts, dependencies and tests from the current project, including changes since review.").bold()
                 Text("The macOS sandbox allows reading the whole project including hidden files, system tools, Xcode, stable Rust and cached crates.io packages. It blocks network access and project writes.")
                 Text(verbatim: [details["toolchain"], details["registry"]].compactMap { $0 }.joined(separator: "\n"))
@@ -108,6 +112,9 @@ struct CheckSheet: View {
                 }
                 if let summary = result["summary"], !summary.isEmpty {
                     Text(verbatim: summary).textSelection(.enabled)
+                }
+                if let link = result["link"], !link.isEmpty {
+                    Text(verbatim: link).font(.callout.bold()).textSelection(.enabled)
                 }
                 if let folder = result["scratch"] {
                     Text(verbatim: "Build folder · " + folder).font(.caption).textSelection(.enabled)

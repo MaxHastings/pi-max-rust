@@ -106,6 +106,15 @@ The model has no execution tool. This runs current disk contents, including
 build scripts, dependencies and tests. Files can change during a run.
 A successful exit alone cannot establish test coverage or verify the app.
 
+Test project compares the applied file with the reviewed edit when
+opening the sheet, before launching Cargo and after exit. A mismatch
+or unreadable file before launch stops the linked check. Cargo tests
+remains available for checking the current project separately. A change
+detected after a run is flagged even if Cargo succeeded. Matching at
+both points cannot rule out intervening changes, establish what Cargo
+compiled or verify other files. The comparison uses a local digest kept
+in memory until project switch or quit. No digest is added to the plan.
+
 Requires a project under your home directory with Cargo.toml and Cargo.lock,
 stable Rust installed via rustup for the host architecture, cached crates.io
 packages, Xcode at its default location and macOS sandbox-exec. There is no
@@ -273,8 +282,10 @@ original edit request is optional. Remove sensitive material and add what
 remains to check before saving. The app does not save this draft automatically.
 
 After Cargo exits, Add to plan on the local check includes the time, command
-and exit status, plus any reported test counts. Test project also includes the earlier write summary.
-The app omits the test log, review diff and original request from this draft.
+and exit status, plus any reported test counts. Test project also includes
+the earlier write summary and the file comparison. The draft omits the
+test log and review diff. Include original edit request adds the goal if
+you choose it.
 Check the draft before saving. A successful exit does not prove the tests
 covered a change or that the files are still the same.
 
