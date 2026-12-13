@@ -409,7 +409,10 @@ pub fn review_search(needle: &str, matches: &[SearchMatch]) -> Option<()> {
 /// The outcomes stay apart and none claims more than it knows: a line that still
 /// equals the quoted original, a line that differs from it (naming the current
 /// text, without claiming the file changed - the quote may have been invented
-/// from the start), a cited location the file does not reach, a file that could
+/// from the start), a disclosed line that has come to differ from what the search
+/// saw when it disclosed it (reported apart from the quote check: this proves
+/// neither that the quote was invented nor that the change is safe), a cited
+/// location the file does not reach, a file that could
 /// not be read under the existing read caps, a location the disclosed search
 /// results did not include, and a location the reply named without an attributable
 /// original - fenced no text at all, a lone fence, or blocks with no before/after
@@ -420,6 +423,7 @@ pub fn review_search(needle: &str, matches: &[SearchMatch]) -> Option<()> {
 pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (String, String) {
     let mut still = 0usize;
     let mut changed = 0usize;
+    let mut differs = 0usize;
     let mut missing = 0usize;
     let mut unread = 0usize;
     let mut undisclosed = 0usize;
@@ -428,6 +432,7 @@ pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (St
         match status {
             QuotedLineStatus::StillMatches => still += 1,
             QuotedLineStatus::Mismatched { .. } => changed += 1,
+            QuotedLineStatus::DisclosureDiffers { .. } => differs += 1,
             QuotedLineStatus::LineMissing => missing += 1,
             QuotedLineStatus::NotRead => unread += 1,
             QuotedLineStatus::Undisclosed => undisclosed += 1,
@@ -449,7 +454,8 @@ pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (St
     let unverified = unread + undisclosed + nothing_quoted;
     let headline = format!(
         "Re-checked {} quoted line(s) the reply named: {still} still equal the quote, {changed} \
-         do not equal the quote, {missing} not at the cited line, {unverified} unverified.",
+         do not equal the quote, {differs} differ from what the search saw, {missing} not at \
+         the cited line, {unverified} unverified.",
         checks.len()
     );
     let mut body = String::from(
@@ -467,6 +473,13 @@ pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (St
                 format!(
                     "the quoted original does not equal the current line, which reads: {current} \
                      (this does not prove the file changed - the quote may have been invented)"
+                )
+            }
+            QuotedLineStatus::DisclosureDiffers { current } => {
+                format!(
+                    "this line has, since it was disclosed, come to differ from what the earlier \
+                     search saw here - the file now holds: {current} - this neither proves the \
+                     quote was invented nor proves the change is safe"
                 )
             }
             QuotedLineStatus::LineMissing => {

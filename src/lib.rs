@@ -39,7 +39,7 @@ pub use proposal::{
     ProposalError, SavedTask, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -971,7 +971,9 @@ fn is_fence_line(line: &str) -> bool {
 ///
 /// The cases stay apart and none is reported as another: a line that still
 /// equals the quote, a line that differs from the quote (carrying the current
-/// text so the reviewer can see what is there now), a location the current file
+/// text so the reviewer can see what is there now), a disclosed line that no
+/// longer equals the text the search saw when it disclosed it (a statement about
+/// the shift only, never a verdict about the quote), a location the current file
 /// does not reach, a file that could not be read under the existing read caps,
 /// a location the caller's search never disclosed, and a location the reply
 /// fenced no original for. The last three leave the pair unverified, never
@@ -985,6 +987,15 @@ pub enum QuotedLineStatus {
     /// `current` is its text. This does not prove the file changed: the quote
     /// may have been wrong or invented from the start.
     Mismatched {
+        /// The current line's text, exactly as the file holds it now.
+        current: String,
+    },
+    /// The current line no longer equals the text the disclosure search itself
+    /// returned for this location; `current` is the text the file holds now. The
+    /// location was disclosed and read, but this reports only the shift from
+    /// disclosure: it neither proves the quote was invented nor proves the
+    /// proposed change is safe.
+    DisclosureDiffers {
         /// The current line's text, exactly as the file holds it now.
         current: String,
     },
@@ -1025,7 +1036,11 @@ pub enum QuotedLineStatus {
 /// once under the **search** read ceiling ([`MAX_SEARCH_FILE_BYTES`]) - the same
 /// cap the disclosure search ran under, so a file the search disclosed is
 /// re-checkable even when it is over the preview ceiling - and the line at the
-/// cited number is compared with the quoted original. A file at or over the
+/// cited number is compared with the quoted original. The disclosed hit carries
+/// the line text the search saw, so a line that no longer equals it comes back
+/// [`QuotedLineStatus::DisclosureDiffers`]: a statement about the shift from
+/// disclosure only, never a verdict about the quote - it neither proves the quote
+/// was invented nor proves the change is safe. A file at or over the
 /// search cap, missing, unreadable or reached through a symlink is
 /// [`QuotedLineStatus::NotRead`] - unverified, never a wrong quote - and a cited
 /// number the file does not reach is [`QuotedLineStatus::LineMissing`]; neither
@@ -1042,11 +1057,18 @@ pub fn verify_quoted_lines(
     quotes: &[NamedQuote],
     disclosed: &[SearchMatch],
 ) -> Vec<(NamedQuote, QuotedLineStatus)> {
-    // The disclosed read authority, exactly as the search returned it. Anything
-    // else the reply names is left unverified and unread.
-    let disclosed: HashSet<(&str, usize)> = disclosed
+    // The disclosed read authority, exactly as the search returned it: each
+    // location keeps the line text the search saw, so a line that has shifted
+    // since disclosure is reported apart from the quote check. Anything else the
+    // reply names is left unverified and unread.
+    let disclosed: HashMap<(&str, usize), &str> = disclosed
         .iter()
-        .map(|hit| (hit.relative_path.as_str(), hit.line_number))
+        .map(|hit| {
+            (
+                (hit.relative_path.as_str(), hit.line_number),
+                hit.line.as_str(),
+            )
+        })
         .collect();
     // One read per distinct path, cached: a file over the cap or unreadable is
     // cached as such, so the caps are exercised once per file, not once per
@@ -1056,7 +1078,8 @@ pub fn verify_quoted_lines(
     quotes
         .iter()
         .map(|quote| {
-            let status = if !disclosed.contains(&(quote.relative_path.as_str(), quote.line_number))
+            let status = if !disclosed
+                .contains_key(&(quote.relative_path.as_str(), quote.line_number))
             {
                 QuotedLineStatus::Undisclosed
             } else if quote.original.is_none() {
@@ -1077,7 +1100,18 @@ pub fn verify_quoted_lines(
                         // Line numbers are 1-based; a zero or absent number simply
                         // reaches no line, which is reported as LineMissing.
                         let index = quote.line_number.checked_sub(1).unwrap_or(usize::MAX);
+                        // The line text the search saw at this location. When the
+                        // current line no longer equals it, the shift is reported as
+                        // its own status, before any verdict about the quote.
+                        let disclosed_line = disclosed
+                            .get(&(quote.relative_path.as_str(), quote.line_number))
+                            .copied();
                         match lines.get(index) {
+                            Some(current) if disclosed_line != Some(current.as_str()) => {
+                                QuotedLineStatus::DisclosureDiffers {
+                                    current: current.clone(),
+                                }
+                            }
                             Some(current) if current == quoted => QuotedLineStatus::StillMatches,
                             Some(current) => QuotedLineStatus::Mismatched {
                                 current: current.clone(),

@@ -58,9 +58,12 @@ fn an_edited_away_line_is_reported_changed_and_an_untouched_one_still_matches() 
     assert_eq!(checks[0].0, quotes[0]);
     assert_eq!(checks[0].1, QuotedLineStatus::StillMatches);
     assert_eq!(checks[1].0, quotes[1]);
+    // The quoted line was edited away after disclosure: the current line no
+    // longer equals what the search saw there, so the shift is reported as its
+    // own status rather than as a mismatch of the quote.
     assert_eq!(
         checks[1].1,
-        QuotedLineStatus::Mismatched {
+        QuotedLineStatus::DisclosureDiffers {
             current: "a different line now".to_string()
         }
     );
@@ -411,6 +414,69 @@ fn an_inline_citation_is_reported_unverified_not_as_no_quoted_line() {
     // A reply that cites no location at all still names nothing, so the honest zero
     // case survives and is never confused with an unrecognizable inline quote.
     assert!(quoted_lines_named_by("No location was cited in this reply.").is_empty());
+}
+
+/// The reported gap: the file changed between the disclosure search and the
+/// re-check, and the reply quoted exactly the text the search saw. Comparing only
+/// the quote with the current line would leave that shift unreported: the quote and
+/// the disclosure agreed, yet the line is no longer what the search saw. The
+/// disclosed hit's own line is kept, so a line that has shifted since disclosure
+/// comes back `DisclosureDiffers` - a statement about the shift only, proving
+/// neither that the quote was invented nor that the change is safe.
+#[test]
+fn a_line_that_changed_since_disclosure_is_reported_apart_from_the_quote() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "the line the search saw\nuntouched neighbor\n",
+    )
+    .expect("write fixture");
+
+    // The reply quoted the line exactly as the disclosure returned it, and both
+    // locations were disclosed, so both are re-checkable.
+    let quotes = vec![
+        quote("notes.txt", 1, "the line the search saw"),
+        quote("notes.txt", 2, "untouched neighbor"),
+    ];
+    let disclosed = vec![
+        hit("notes.txt", 1, "the line the search saw"),
+        hit("notes.txt", 2, "untouched neighbor"),
+    ];
+
+    // After disclosure, the first line changed on disk: the quote still equals the
+    // disclosure, but the current line no longer equals what the search saw.
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "the edited line now\nuntouched neighbor\n",
+    )
+    .expect("edit after disclosure");
+
+    let checks = verify_quoted_lines(dir.path(), &quotes, &disclosed);
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].0, quotes[0]);
+    assert_eq!(
+        checks[0].1,
+        QuotedLineStatus::DisclosureDiffers {
+            current: "the edited line now".to_string()
+        }
+    );
+    // The shift is not either quote verdict: neither a match nor "does not equal
+    // the quote", because the quote matched what the search saw.
+    assert_ne!(checks[0].1, QuotedLineStatus::StillMatches);
+    assert_ne!(
+        checks[0].1,
+        QuotedLineStatus::Mismatched {
+            current: "the edited line now".to_string()
+        }
+    );
+    // A nearby case in the same file: a quoted line whose disclosed text still
+    // equals the current line keeps the plain verdict, unchanged by this status.
+    assert_eq!(checks[1].1, QuotedLineStatus::StillMatches);
+    // The check is read-only: the file's bytes are untouched.
+    assert_eq!(
+        std::fs::read(dir.path().join("notes.txt")).expect("file still readable"),
+        b"the edited line now\nuntouched neighbor\n"
+    );
 }
 
 /// A reversed or no-op pair: the citation's span fences two blocks that are the
