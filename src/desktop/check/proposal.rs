@@ -41,26 +41,26 @@ impl Proposal {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && !name.contains('/') => {
                     continue
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(format!("{name}: {e}")),
             };
             if meta.is_dir() {
                 if name == "build.rs" || name.matches('/').count() >= 12 {
-                    return Err("Unsupported Cargo directory layout.".into());
+                    return Err(format!("Unsupported Cargo directory layout at {name}."));
                 }
-                let dir = evidence::directory(root, &name)?;
-                for child in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let dir = evidence::directory(root, &name).map_err(|e| format!("{name}: {e}"))?;
+                for child in fs::read_dir(dir).map_err(|e| format!("{name}: {e}"))? {
                     entries += 1;
                     if entries > 512 {
                         return Err(TOO_LARGE.into());
                     }
-                    let part = child.map_err(|e| e.to_string())?.file_name();
+                    let part = child.map_err(|e| format!("{name}: {e}"))?.file_name();
                     if crate::is_hidden_search_entry(&part) {
                         continue;
                     }
                     let part = part
                         .to_str()
                         .filter(|s| super::super::edit::displayable(s))
-                        .ok_or("Unsupported input name.")?;
+                        .ok_or_else(|| format!("Unsupported input name in {name}."))?;
                     queue.push(format!("{name}/{part}"));
                 }
             } else if !meta.is_file() {
@@ -85,7 +85,7 @@ impl Proposal {
             input
                 .take((remaining + 1) as u64)
                 .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| format!("{name}: {e}"))?;
             if bytes.len() > remaining {
                 return Err(TOO_LARGE.into());
             }
@@ -184,6 +184,21 @@ mod tests {
         assert!(error.starts_with("Cargo.lock: "));
         assert!(!error.contains(root.to_str().unwrap()));
         assert!(!error.contains("private contents"));
+    }
+
+    #[test]
+    fn unsupported_layout_identifies_the_directory() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let nested = format!("tests/{}", ["nested"; 12].join("/"));
+        fs::create_dir_all(root.join(&nested)).unwrap();
+        let error = Proposal::capture(&root, "1", "src/lib.rs", "before", "after")
+            .err()
+            .unwrap();
+        assert_eq!(
+            error,
+            format!("Unsupported Cargo directory layout at {nested}.")
+        );
     }
 
     #[test]
