@@ -5,11 +5,13 @@ struct InvestigationDraft: Identifiable {
     let text: String
     let task: Bool
     var output = ""
+    var reuse: String?
 }
 
 struct InvestigationSheet: View {
     let root: String
     let task: Bool
+    let reuse: String?
     @State var question: String
     @State var output: String
     let begin: (String, String, String, String) -> Void
@@ -50,7 +52,42 @@ struct InvestigationSheet: View {
         files = []
     }
 
+    @ViewBuilder private var taskFields: some View {
+        TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
+        if !output.isEmpty {
+            Text("Check output · remove private details. Each request can include this excerpt.").bold()
+            TextEditor(text: $output).font(.callout.monospaced()).frame(height: 86).accessibilityLabel("Task check output")
+        }
+    }
+
     var body: some View {
+        if let reuse {
+            if let prompt = review["prompt"] {
+                RequestReview(action: "Clarification", request: review, prompt: prompt,
+                              cancel: forget, send: { begin(prompt, reuse, question, output) })
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Clarify task").font(.title2.bold())
+                    Text(verbatim: root).textSelection(.enabled)
+                    Text("Revise the goal using only the earlier task’s returned lines. Start a new task for fresh or additional source.")
+                    taskFields
+                    if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { forget(); dismiss() }
+                        Button("Review clarification") {
+                            review = call(["op":"clarify_task", "scope":reuse, "answer":question, "output":output])
+                            error = review["error"] ?? ""
+                        }.buttonStyle(.borderedProminent)
+                    }
+                }.padding(22).frame(width: 710)
+            }
+        } else {
+            investigation
+        }
+    }
+
+    private var investigation: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(task ? "Create task" : "Investigate").font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
@@ -86,11 +123,7 @@ struct InvestigationSheet: View {
             } else {
                 if task && !adding {
                     Text("Describe the outcome. Qwen will investigate and suggest one file to change. You review the edit separately.")
-                    TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
-                    if !output.isEmpty {
-                        Text("Check output · remove private details. Each request can include this excerpt.").bold()
-                        TextEditor(text: $output).font(.callout.monospaced()).frame(height: 86).accessibilityLabel("Task check output")
-                    }
+                    taskFields
                 } else {
                     Text(task ? "Task" : "Question").bold()
                     ScrollView {
@@ -130,16 +163,16 @@ struct LookupResult: Decodable {
 }
 
 struct InvestigationExcerpt: Identifiable {
-    let id = UUID()
+    let id: String
     let result: LookupResult
     let question: String
 }
 
 struct ExcerptPicker: View {
     let excerpts: [InvestigationExcerpt]
-    @State var selected: Set<UUID>
+    @State var selected: Set<String>
     @State private var current = 0
-    let apply: (Set<UUID>) -> Void
+    let apply: (Set<String>) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

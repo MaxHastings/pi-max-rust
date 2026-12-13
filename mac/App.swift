@@ -32,6 +32,7 @@ private struct Turn: Identifiable {
     var response = ""
     var failure = ""
     var taskOutput = ""
+    var taskEvidence: String?
     var task: String?
     var focus = ""
     var suggestedFile: String?
@@ -122,7 +123,7 @@ private struct PlanEditor: View {
 
 }
 
-private struct RequestReview: View {
+struct RequestReview: View {
     let action: String
     let request: Fields
     let prompt: String
@@ -139,6 +140,7 @@ private struct RequestReview: View {
                 case "Revise": Text("Resends the original instruction, any attached model suggestion, output and investigation excerpts, reviewed source lines, previous replacement and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
                 case "Edit": Text("Sends the instruction, any attached model suggestion, output and investigation excerpts, and the numbered source shown below to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
+                case "Clarification": Text("Sends the revised goal, any attached output and earlier lookup excerpts. These may be stale. No new lookups, project reads or changes.")
                 case "Explanation": Text("Resends the investigation question and evidence in this preview for one answer. No new lookups, file reads, or access to the original snapshot.")
                 case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
                 case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
@@ -152,7 +154,7 @@ private struct RequestReview: View {
             }.background(.background)
             HStack {
                 Spacer()
-                Button(action == "Revise" ? "Back to change" : "Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button(action == "Revise" ? "Back to change" : action == "Clarification" ? "Back" : "Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 Button("Send", action: send).buttonStyle(.borderedProminent)
             }
         }.padding(24).frame(width: 710, height: 510)
@@ -268,7 +270,7 @@ private struct Workspace: View {
     @State private var check: CheckRequest?
     @State private var checkOutput = ""
     @State private var pickingExcerpts = false
-    @State private var selectedExcerpts = Set<UUID>()
+    @State private var selectedExcerpts = Set<String>()
     @State private var taskSuggestion = ""
 
     private func clearEdit() {
@@ -278,7 +280,7 @@ private struct Workspace: View {
         taskSuggestion = ""
     }
 
-    private func draft(_ turn: Turn, _ file: String, _ instruction: String, _ selected: Set<UUID>) {
+    private func draft(_ turn: Turn, _ file: String, _ instruction: String, _ selected: Set<String>) {
         target = file
         focus = turn.focus
         checkOutput = turn.taskOutput
@@ -289,7 +291,10 @@ private struct Workspace: View {
         taskSuggestion = instruction
     }
 
-    private var excerpts: [InvestigationExcerpt] { turns.reversed().flatMap(\.excerpts) }
+    private var excerpts: [InvestigationExcerpt] {
+        var seen = Set<String>()
+        return turns.reversed().flatMap(\.excerpts).filter { seen.insert($0.id).inserted }
+    }
     @State private var recentFiles: [String] = []
     @State private var change: ChangeReview?
     @State private var request: Fields?
@@ -479,7 +484,9 @@ private struct Workspace: View {
         request = nil
         let typed = ["Ask", "Ask with plan", "Reply", "Edit", "Task", "Investigate"].contains(action)
         let message = correction ?? question ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
-        turns.append(Turn(label: action, message: message, taskOutput: taskOutput))
+        let revisiting = turns.last(where: { $0.taskEvidence != nil })?.taskEvidence == scope
+        turns.append(Turn(label: action, message: message, taskOutput: taskOutput,
+                          taskEvidence: revisiting ? scope : nil))
         let index = turns.count - 1
         if correction == nil && (question == nil || question == answer) { answer = "" }
         let id = turns[index].id
@@ -520,8 +527,12 @@ private struct Workspace: View {
                 turns[index].response = reply
                 if let raw = result["excerpts"],
                    let rows = try? JSONDecoder().decode([LookupResult].self, from: Data(raw.utf8)) {
-                    turns[index].excerpts = rows.map { InvestigationExcerpt(result: $0, question: message) }
+                    // A clarification can change recommendations, never the ordered source rows.
+                    turns[index].excerpts = rows.enumerated().map { offset, row in
+                        InvestigationExcerpt(id: "\(scope):\(offset)", result: row, question: message)
+                    }
                 }
+                turns[index].taskEvidence = result["taskEvidence"]
                 if ["Build", "Resume", "Maintain", "Reply"].contains(turns[index].label) {
                     turns[index].task = result["task"]
                 }
@@ -545,6 +556,7 @@ private struct Workspace: View {
         VStack(spacing: 10) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    let latestTask = turns.last(where: { $0.taskEvidence != nil })?.id
                     ForEach(turns) { turn in
                         if turn.label == "Local check" {
                             HStack {
@@ -655,8 +667,14 @@ private struct Workspace: View {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                                if let key = turn.taskEvidence, turn.id == latestTask, !active {
+                                    Button(turn.failure.isEmpty ? "Clarify task…" : "Retry clarification…") {
+                                        investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput, reuse: key)
+                                    }.disabled(busy || editingFile || !answer.isEmpty)
+                                    Text("Review one request with earlier evidence. No new lookups.").font(.caption).foregroundStyle(.secondary)
+                                }
                                 if turn.label == "Task" && !active && turn.suggestedFile == nil {
-                                    Button("Retry task…") {
+                                    Button(turn.taskEvidence == nil ? "Retry task…" : "Start fresh task…") {
                                         investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput)
                                     }.disabled(busy || editingFile || !answer.isEmpty)
                                     Text("Review the task and choose a fresh scope.").font(.caption).foregroundStyle(.secondary)
@@ -845,7 +863,7 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(root: root, task: draft.task, question: draft.text, output: draft.output) { prompt, scope, text, output in
+            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, question: draft.text, output: draft.output) { prompt, scope, text, output in
                 investigation = nil
                 action = draft.task ? "Task" : "Investigate"
                 answer = text

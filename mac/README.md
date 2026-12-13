@@ -59,6 +59,14 @@ may still be wrong. If no draft is available, Retry task reopens the description
 the scope again and review before sharing. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
+If the latest task with usable excerpts needs a different goal, choose
+**Clarify task** on that turn. Edit the goal and any attached output, then
+review the request. Send makes one request with the earlier lookup rows.
+It skips the previous proposal, unread file contents and new searches.
+The rows may be stale. Start a new task for fresh evidence. A revised
+proposal must still point to an inspected line. Clarifying a task leaves
+Direction unchanged and grants no permission to edit.
+
 Draft edit fills in the file and your original task without investigation
 excerpts. Qwen’s proposed approach appears separately as untrusted
 background in the request. Use Remove suggestion to leave it out.

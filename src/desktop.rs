@@ -22,6 +22,8 @@ struct Session {
     check_preview: Option<Value>,
     preview: Option<String>,
     investigation: Option<investigation::Snapshot>,
+    last_task: Option<(String, investigation::Evidence)>,
+    reconsider: Option<String>,
     edit: Option<edit::Edit>,
     review: Option<edit::Review>,
     fresh: bool,
@@ -197,6 +199,26 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.check = Some(check::Run::start(check, input)?);
         return Ok(json!({}));
     }
+    if state.reconsider.is_some() && !matches!(op, "send" | "cancel" | "load") {
+        return Err("Finish reviewing the clarification first.".into());
+    }
+    let reconsider = state.reconsider.take();
+    if op == "clarify_task" {
+        if state.review.is_some() || state.edit.is_some() || state.preview.is_some() {
+            return Err("Finish the current review first.".into());
+        }
+        let id = field("scope")?;
+        let (_, evidence) = state
+            .last_task
+            .as_ref()
+            .filter(|(key, _)| key == id)
+            .ok_or("Earlier task evidence is unavailable. Start a new task.")?;
+        let prompt = evidence.clarification(field("answer")?, field("output")?)?;
+        let mut details = state.preview(prompt)?;
+        state.reconsider = Some(id.into());
+        details["scope"] = json!(id);
+        return Ok(details);
+    }
     if op == "snapshot" {
         if state.review.is_some() || state.edit.is_some() {
             return Err("Finish the file review first.".into());
@@ -274,10 +296,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .filter(|p| Some(p.as_str()) == input["prompt"].as_str())
             .ok_or("Review a new request first.")?;
         let scope = input["scope"].as_str().unwrap_or_default();
-        if !snapshot
-            .as_ref()
-            .map_or_else(|| scope.is_empty(), |s| s.matches(scope))
-        {
+        if !snapshot.as_ref().map_or_else(
+            || reconsider.as_deref().unwrap_or_default() == scope,
+            |s| s.matches(scope),
+        ) {
             return Err("Review this snapshot again.".into());
         }
         let edit = edit.or_else(|| review.map(edit::Review::into_target));
@@ -291,7 +313,8 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.running = Some(run.clone());
         drop(state);
         if let Some(snapshot) = snapshot {
-            let result = snapshot.investigate(&prompt, |next, update, deciding| {
+            let mut rows = investigation::Evidence::default();
+            let result = snapshot.investigate(&prompt, &mut rows, |next, update, deciding| {
                 {
                     let mut current = session()?;
                     if !current.update(&run, update) {
@@ -311,14 +334,19 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             let evidence = std::mem::take(&mut state.investigation_request);
             state.stop();
             match result {
-                Ok(reply) => {
+                Ok(mut reply) => {
+                    if snapshot.plan_edit && rows.reusable() {
+                        reply["taskEvidence"] = json!(scope);
+                        state.last_task = Some((scope.into(), rows));
+                    }
                     state.conversation = None;
                     return Ok(reply);
                 }
                 Err(error) => return Ok(json!({"error":error, "evidence":evidence})),
             }
         }
-        let response = chat::stream::stream(URL, MODEL, token, &prompt, edit.is_some(), |piece| {
+        let structured = edit.is_some() || reconsider.is_some();
+        let response = chat::stream::stream(URL, MODEL, token, &prompt, structured, |piece| {
             session().is_ok_and(|mut current| current.update(&run, piece))
         });
         let mut state = session()?;
@@ -327,6 +355,17 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         state.stop();
         let reply = response.map_err(|e| e.to_string())?;
+        if let Some(id) = reconsider {
+            let (_, evidence) = state
+                .last_task
+                .as_mut()
+                .filter(|(key, _)| *key == id)
+                .ok_or("Task evidence expired.")?;
+            let mut result = evidence.reconsider(&prompt, &reply)?;
+            result["taskEvidence"] = json!(id);
+            state.conversation = None;
+            return Ok(result);
+        }
         if let Some(target) = edit {
             let review = target.review(&reply)?;
             let result = review.fields();
@@ -419,6 +458,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         _ => return Err("Unknown action".into()),
     }
     .map_err(|e| e.to_string())?;
+    if op == "load" {
+        state.last_task = None;
+    }
     if matches!(op, "load" | "save") {
         state.conversation = None;
         return Ok(json!({"text":goal.text,"revision":goal.revision}));
@@ -514,6 +556,18 @@ mod tests {
     }
     #[test]
     fn cancelled_or_different_request_cannot_send() {
+        {
+            let mut state = SESSION.lock().unwrap();
+            state.preview = Some("pending".into());
+            state.reconsider = Some("earlier".into());
+        }
+        assert!(dispatch(&json!({"op":"clarify_task","scope":"other"})).is_err());
+        assert!(
+            dispatch(&json!({"op":"send","scope":"","prompt":"pending"}))
+                .unwrap_err()
+                .contains("snapshot")
+        );
+        assert!(SESSION.lock().unwrap().reconsider.is_none());
         SESSION.lock().unwrap().preview = Some("old".into());
         assert!(dispatch(&json!({"op":"send","prompt":"new"})).is_err());
         assert!(SESSION.lock().unwrap().preview.is_none());
