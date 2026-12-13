@@ -354,6 +354,12 @@ removed. Check both line counts and the entire diff for unintended omissions.
 The whole request must fit the
 16,000 unit limit. Hidden paths, target folders and symlinks are excluded.
 
+When a stream carries a provider error, Native can recognize selected
+context, rate, quota, authentication and overload codes. It shows local
+guidance without copying provider error text. Other stream errors may
+have an unknown cause. No retry is automatic. An error cannot tell you
+whether the provider processed a request before the failure.
+
 The conversation shows actual response progress and provisional answer text.
 Scroll up to pause following, then use Jump to latest to catch up. You can type
 during a run. Stop reply discards the active turn locally and lets you continue

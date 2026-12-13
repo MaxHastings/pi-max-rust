@@ -31,6 +31,30 @@ pub(crate) fn stream(
     decode(response.into_body().into_reader(), update)
 }
 
+// The provider may echo private prompts or credentials in any field. Only
+// use known categories to select local copy. A specific code takes priority
+// over a broader type (for example, quota versus rate limiting).
+fn provider_error(error: &Value) -> ProposalError {
+    let category = if error["code"].is_null() {
+        &error["type"]
+    } else {
+        &error["code"]
+    };
+    sanitize(match category.as_str() {
+        Some("context_length_exceeded") =>
+            "The provider reported a context limit. Shorten the request or include less source before retrying.",
+        Some("rate_limit_exceeded" | "rate_limit_error") =>
+            "The provider reported a rate limit. Wait before retrying the same request.",
+        Some("insufficient_quota") =>
+            "The provider reported insufficient quota. Check account limits before retrying.",
+        Some("authentication_error" | "invalid_api_key") =>
+            "The provider reported an authentication failure. Check the connection settings before retrying.",
+        Some("overloaded_error" | "server_overloaded") =>
+            "The provider reported overload. Retrying later may help.",
+        _ => "The provider reported an error during the reply. The cause is unknown. Review the request before deciding whether to retry.",
+    })
+}
+
 fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<String, ProposalError> {
     let bad = || sanitize("The chat stream had an unexpected format. The reply was discarded.");
     let incomplete =
@@ -70,7 +94,7 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
         }
         let event: Value = serde_json::from_str(data).map_err(|_| bad())?;
         if !event["error"].is_null() {
-            return Err(sanitize("The provider reported an error during the reply."));
+            return Err(provider_error(&event["error"]));
         }
         let choices = event["choices"].as_array().ok_or_else(bad)?;
         if choices.is_empty() && event["usage"].is_object() {
@@ -174,6 +198,49 @@ mod tests {
         let message = decode(data.as_bytes(), |_| true).unwrap_err().to_string();
         assert!(message.contains("output limit"));
         assert!(!message.contains("sensitive"));
+    }
+
+    #[test]
+    fn provider_errors_only_select_local_guidance_and_never_complete_a_turn() {
+        for (error, expected) in [
+            (
+                json!({"code":"context_length_exceeded","message":"private"}),
+                "Shorten",
+            ),
+            (json!({"type":"rate_limit_error"}), "Wait"),
+            (
+                json!({"type":"rate_limit_error","code":"insufficient_quota"}),
+                "quota",
+            ),
+            (json!({"type":"authentication_error"}), "authentication"),
+            (json!({"code":"server_overloaded"}), "overload"),
+            (
+                json!({"message":"context_length_exceeded private"}),
+                "unknown",
+            ),
+            (
+                json!({"type":"rate_limit_error","code":"private"}),
+                "unknown",
+            ),
+            (json!({"type":["private"]}), "unknown"),
+            (json!("private"), "unknown"),
+        ] {
+            let data = chunk(json!({"content":"partial"}), Value::Null)
+                + &format!(
+                    "data: {}\n\ndata: [DONE]\n",
+                    json!({"error":error,"id":"private"})
+                );
+            let mut shown = String::new();
+            let failure = decode(data.as_bytes(), |part| {
+                shown.push_str(part);
+                true
+            })
+            .unwrap_err()
+            .to_string();
+            assert_eq!(shown, "partial");
+            assert!(failure.contains(expected), "{failure}");
+            assert!(!failure.contains("private") && !failure.contains("partial"));
+        }
     }
 
     #[test]
