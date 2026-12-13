@@ -41,6 +41,13 @@ request to see the evidence prepared for the most recent call, including
 after a stop or failure. Delivery of an interrupted call is uncertain. Results can
 be incomplete and citations can be wrong. The next question starts fresh.
 
+If the investigation stops or fails after preparing a request, choose
+Retry answer to review a single explanation request. This reuses the
+question and evidence from the latest request, even if files have since
+changed. The request may contain only a catalog if the search stopped
+early. Send shares the reviewed text again. It makes no new project reads
+or lookups. A completed retry starts a chat with that evidence.
+
 ## Local Rust library tests
 
 For a **trusted** Cargo project, choose Library tests or Test project on

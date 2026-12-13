@@ -247,6 +247,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "cancel" {
         return Ok(json!({}));
     }
+    if op == "explain" {
+        let prompt = investigation::explanation(field("evidence")?)?;
+        state.fresh = true;
+        return state.preview(prompt);
+    }
     if op == "ask" {
         state.fresh = true;
         return state.preview(question(field("answer")?)?);

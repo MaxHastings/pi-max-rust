@@ -85,6 +85,11 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
         match &choice["finish_reason"] {
             Value::Null => {}
             Value::String(reason) if reason == "stop" => stopped = true,
+            Value::String(reason) if reason == "length" => {
+                return Err(sanitize(
+                    "The model reached its output limit. The incomplete reply was discarded.",
+                ));
+            }
             _ => return Err(bad()),
         }
         if let Some(content) = delta.get("content").filter(|v| !v.is_null()) {
@@ -143,6 +148,14 @@ mod tests {
         })
         .is_err());
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn truncated_answer_reports_the_limit_without_exposing_content() {
+        let data = chunk(json!({"content":"sensitive"}), json!("length"));
+        let message = decode(data.as_bytes(), |_| true).unwrap_err().to_string();
+        assert!(message.contains("output limit"));
+        assert!(!message.contains("sensitive"));
     }
 
     #[test]

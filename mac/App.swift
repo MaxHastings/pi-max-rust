@@ -133,6 +133,7 @@ private struct RequestReview: View {
                 case "Revise": Text("Resends the original instruction, any attached output, original file, current proposal and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
                 case "Edit": Text("Sends the instruction, any attached output and one entire file to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
+                case "Explanation": Text("Resends the investigation question and evidence in this preview for one answer. No new lookups, file reads, or access to the original snapshot.")
                 case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
                 case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
                 case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
@@ -389,6 +390,15 @@ private struct Workspace: View {
         answer = "Fix the reported failure while preserving unrelated work."
     }
 
+    private func explain(_ turn: Turn) {
+        var result = call(["op": "explain", "evidence": turn.shared])
+        if let message = result["error"] { error = message; return }
+        action = "Explanation"
+        result["question"] = turn.message
+        error = ""
+        request = result
+    }
+
     private func prepare(_ label: String) {
         let withPlan = label == "Ask" && includePlan
         let result = call(["op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
@@ -409,7 +419,7 @@ private struct Workspace: View {
         let stopped = call(["op": "stop"])
         guard stopped["error"] == nil else { return }
         if let shared = stopped["evidence"], !shared.isEmpty { turns[index].shared = shared }
-        if ["Ask", "Ask with plan", "Reply", "Edit", "Investigate"].contains(turns[index].label) && answer.isEmpty {
+        if ["Ask", "Ask with plan", "Reply", "Edit", "Investigate", "Explanation"].contains(turns[index].label) && answer.isEmpty {
             answer = turns[index].message
         }
         turns[index].response = ""
@@ -418,12 +428,13 @@ private struct Workspace: View {
     }
 
     private func send(_ prompt: String, scope: String = "", correction: String? = nil) {
+        let question = request?["question"]
         request = nil
         let typed = ["Ask", "Ask with plan", "Reply", "Edit", "Investigate"].contains(action)
-        let message = correction ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
+        let message = correction ?? question ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
-        if correction == nil { answer = "" }
+        if correction == nil && (question == nil || question == answer) { answer = "" }
         let id = turns[index].id
         activeTurn = id
         phase = "Waiting for Qwen"
@@ -448,7 +459,7 @@ private struct Workspace: View {
             guard activeTurn == id else { return }
             if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
             if let failure = result["error"] {
-                if typed && answer.isEmpty { answer = message }
+                if (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
             } else if let diff = result["diff"] {
@@ -539,6 +550,11 @@ private struct Workspace: View {
                                 }
                                 if !turn.failure.isEmpty {
                                     Text(verbatim: turn.failure).foregroundStyle(.red)
+                                    if !turn.shared.isEmpty {
+                                        Button("Retry answer…") { explain(turn) }
+                                            .disabled(busy || editingFile || (!answer.isEmpty && answer != turn.message))
+                                        Text("Review the existing evidence before sending. No new searches.").font(.caption).foregroundStyle(.secondary)
+                                    }
                                 } else if !turn.response.isEmpty {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
