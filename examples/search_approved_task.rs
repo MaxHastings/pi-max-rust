@@ -52,17 +52,32 @@
 //! the exact URL and model, the direction, the entry names, every hit line, the
 //! model's question and the typed answer - the follow-up carries the question
 //! again with the answer, so both are shown before the send - and only an explicit
-//! Send runs `discover_from_snapshot` with
-//! `follow_up = Some((question, answer))` over the same snapshot; Cancel in either
+//! Send runs `discover_from_snapshot` with a `FollowUp::answer(question, answer)`
+//! over the same snapshot; Cancel in either
 //! window sends no follow-up, the answer stays on this machine, and the receipt
 //! says the first discovery request already happened earlier in the run. Only an explicit Send click runs one discovery turn over
 //! that same snapshot through [`discover_from_snapshot`], which reads nothing from disk:
 //! a direction saved or a root file added while the consent window was open is never
 //! sent. The reply is then read in full in its own read-only proposal window
 //! (`review_proposal`): the explanation and the `Task:` line verbatim in a
-//! scrollable non-editable panel, with only Cancel and Done, and its wording
-//! states that the proposal itself changed nothing and nothing was executed - so
-//! the full recommendation is readable in this Mac session without the terminal.
+//! scrollable non-editable panel, with Cancel, Done and "Correct the proposal",
+//! and its wording states that the proposal itself changed nothing and nothing was
+//! executed - so the full recommendation is readable in this Mac session without
+//! the terminal. "Correct the proposal" opens a correction box with the proposal
+//! verbatim above the editable box, and a non-blank typed correction opens a fresh
+//! send-consent window naming the URL, model, direction, hit lines, the proposal
+//! being corrected and the typed correction - only an explicit Send there runs one
+//! follow-up turn over the same snapshot with `follow_up`, and the corrected reply
+//! is read in the same proposal window even when no `Task:` line parsed, shown as
+//! `Task: none` with the explanation verbatim, so the actual before and after stay
+//! readable without retyping the goal or naming source lines; Cancel in either
+//! window ends the run, and an earlier clarification, if there was one, is kept:
+//! a correction of a proposal that already answered a question carries that question
+//! and the answer already given in the follow-up, so the consent window names them
+//! verbatim and the request does not lose them. The task section never claims a
+//! missing `Task:` line where one was there and only refused: a fenced reply whose
+//! `Task:` line the rules rejected is shown as `Task: none accepted` with the rule
+//! that refused it, and the resend and the consent name that same account.
 //! Cancel, Escape and the window close there send nothing - no request is made - and
 //! the run ends with success carrying the receipt for the save this run already made:
 //! because the task was written earlier, no line after "Approved task saved." may say
@@ -109,7 +124,15 @@
 //! model, direction, the hit lines, the model's question and your typed answer,
 //! then press Send and read the follow-up proposal; press Cancel in either window
 //! and confirm the line saying the follow-up request was not made *and* that the
-//! first discovery request already left this machine earlier in the run. Run the same
+//! first discovery request already left this machine earlier in the run. If the
+//! proposal is wrong instead of missing, press "Correct the proposal" in the
+//! proposal window, type the correction, press Review correction - it sends
+//! nothing, it only opens the consent window - check that the consent window names
+//! the proposal being corrected and your typed correction verbatim alongside the
+//! URL, model, direction and hit lines, then press Send and read the corrected
+//! proposal in the window, even when its reply carries no `Task:` line; press
+//! Cancel in either window and confirm the stop line names the request that
+//! already happened. Run the same
 //! flow without `PI_MAX_CHAT_URL` set: the search and the results window still work, and
 //! the run then stops before sending with success, naming the missing setting and the
 //! saved task rather than failing. Leave the search
@@ -123,11 +146,12 @@ use std::process::ExitCode;
 
 use pi_max::chat::complete;
 use pi_max::proposal::{
-    create_task, discover_from_snapshot, excerpt_from_matches, select_matches_for_excerpt, Intent,
-    Proposal,
+    create_task, discover_from_snapshot, excerpt_from_matches, select_matches_for_excerpt,
+    FollowUp, Intent, Proposal,
 };
 use pi_max::review::{
     review_clarification, review_proposal, review_send_consent, review_send_consent_with_answer,
+    ProposalReview,
 };
 use pi_max::{
     approved_task_file, inspect_project, read_approved_task, read_project_goal,
@@ -310,9 +334,9 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
     };
-    let url = config.url;
-    let model = config.model;
-    let token = config.token;
+    // Borrowed, not moved: the config itself rides into the proposal window and
+    // the correction branch, so the same endpoint serves the whole run.
+    let ChatConfig { url, model, token } = &config;
 
     // The one send window: it names the exact URL and model, the saved direction
     // verbatim, the entry names, every hit line that will be sent and how many
@@ -322,7 +346,7 @@ fn run() -> Result<(), String> {
         .iter()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    match review_send_consent(&url, &model, &goal.text, &entries, &selected, dropped) {
+    match review_send_consent(url, model, &goal.text, &entries, &selected, dropped) {
         Some(()) => {}
         None => {
             // Honest receipt: this click sends nothing, but the task written earlier in
@@ -347,7 +371,7 @@ fn run() -> Result<(), String> {
         Intent::Build,
         Some(&excerpt),
         None,
-        |prompt| complete(&url, &model, &token, prompt),
+        |prompt| complete(url, model, token, prompt),
     )
     .map_err(|err| format!("{err}. {saved_note}"))?;
 
@@ -355,34 +379,25 @@ fn run() -> Result<(), String> {
     // question rather than a proposal. Show it verbatim with an editable answer
     // box, consent to the follow-up, and continue the same turn over the same
     // snapshot - no disk read, no restart, no rewriting of the saved direction.
+    // The consented snapshot rides along so a later correction of the follow-up
+    // proposal goes over the same values, and the earlier clarification is kept.
+    let snapshot = ConsentedSnapshot {
+        goal: &goal,
+        entry_names: &entry_names,
+        excerpt: &excerpt,
+        selected: &selected,
+        dropped,
+    };
     if proposal.task().is_none() {
-        return clarify_then_send(
-            ConsentedSnapshot {
-                goal: &goal,
-                entry_names: &entry_names,
-                excerpt: &excerpt,
-                selected: &selected,
-                dropped,
-            },
-            proposal.explanation(),
-            &ChatConfig { url, model, token },
-            &saved_note,
-        );
+        return clarify_then_send(snapshot, proposal.explanation(), &config, &saved_note);
     }
 
-    print_proposal(&proposal);
     // The full recommendation is read in this Mac session, in the read-only
-    // proposal window, before any terminal line: the panel shows the explanation
-    // and the `Task:` line verbatim, and only Done acknowledges it. Cancel there
-    // acknowledges nothing and ends the run, keeping the earlier save.
-    if review_proposal(proposal.explanation(), proposal.task()).is_none() {
-        println!("{}", proposal_cancelled_note(&saved_note));
-        return Ok(());
-    }
-    // Honest receipt: the discovery turn wrote nothing and ran nothing, but the run's
-    // own earlier save stands, so the line carries it instead of denying any write.
-    println!("{}", sent_note(&saved_note));
-    Ok(())
+    // proposal window: Done acknowledges it and the run ends, Cancel acknowledges
+    // nothing and ends the run, and "Correct the proposal" types a correction and
+    // continues over the same snapshot without starting over. This path had no
+    // question to answer, so there is no earlier clarification to carry.
+    read_proposals(snapshot, proposal, &config, &saved_note, None)
 }
 
 /// The clarification branch: the first reply asked a question instead of proposing.
@@ -423,11 +438,19 @@ fn clarify_then_send(
             return Ok(());
         }
     };
+    // The exchange this run just had, kept so a later correction of the proposal it
+    // produced carries the question and the answer already given instead of losing
+    // them. Owned text, because the proposal it came from is moved on below.
+    let clarified = Clarification {
+        question: question.to_owned(),
+        answer: answer.clone(),
+    };
 
     let entries: Vec<String> = entry_names
         .iter()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
+    let follow_up = FollowUp::answer(question, answer.as_str());
     match review_send_consent_with_answer(
         url,
         model,
@@ -435,7 +458,7 @@ fn clarify_then_send(
         &entries,
         selected,
         dropped,
-        Some((question, &answer)),
+        Some(follow_up),
     ) {
         Some(()) => {}
         None => {
@@ -456,26 +479,175 @@ fn clarify_then_send(
         entry_names,
         Intent::Build,
         Some(excerpt),
-        Some((question, &answer)),
+        Some(follow_up),
         |prompt| complete(url, model, token, prompt),
     )
     .map_err(|err| format!("{err}. {saved_note}"))?;
-    // The follow-up reply is read in full in the same read-only proposal window
-    // as the direct path: explanation and `Task:` line verbatim, Cancel and Done
-    // only, and nothing is acknowledged but an explicit Done click.
-    if review_proposal(proposal.explanation(), proposal.task()).is_none() {
-        println!("{}", proposal_cancelled_note(saved_note));
-        return Ok(());
+    // The follow-up reply is read in the same proposal window as the direct path,
+    // including its correction branch: even when no `Task:` line parsed here, the
+    // window shows the reply verbatim, and a correction goes over the same snapshot.
+    // The clarification is kept - it was already sent with the answer, nothing here
+    // re-asks it, and a later correction carries it again instead of dropping it.
+    read_proposals(snapshot, proposal, config, saved_note, Some(&clarified))
+}
+
+/// Read the proposal in the window, and while "Correct the proposal" keeps being
+/// chosen, correct it over the same snapshot without starting over.
+///
+/// Done acknowledges the reply and the run ends with the receipt; Cancel
+/// acknowledges nothing and ends the run, keeping the earlier save; "Correct the
+/// proposal" types a correction, and [`correct_then_send`] continues the run: a
+/// fresh send-consent window names the proposal being corrected and the typed
+/// correction verbatim, and only an explicit Send runs one follow-up turn over the
+/// same snapshot. `clarification` is the exchange this run already had, when it had
+/// one: it rides along with every correction, so the consent window names it and the
+/// request keeps the question and the answer already given. The corrected reply is
+/// then read in the same window even when no `Task:` line was accepted - the panel
+/// says which of the two happened, `Task: none` for a reply with no `Task:` line and
+/// `Task: none accepted` for one whose visible line the rules refused - so the
+/// actual before and after stay readable here without retyping the goal or naming
+/// source lines, and each correction gets its own fresh consent. The reply is
+/// printed in the terminal once, when the run resolves: a correction shows the next
+/// proposal in the window instead of printing a second copy of it.
+fn read_proposals(
+    snapshot: ConsentedSnapshot<'_>,
+    proposal: Proposal,
+    config: &ChatConfig,
+    saved_note: &str,
+    clarification: Option<&Clarification>,
+) -> Result<(), String> {
+    let mut current = proposal;
+    loop {
+        match review_proposal(current.explanation(), current.task(), current.task_line()) {
+            None => {
+                println!("{}", proposal_cancelled_note(saved_note));
+                return Ok(());
+            }
+            Some(ProposalReview::Acknowledged) => {
+                print_proposal(&current);
+                println!("{}", sent_note(saved_note));
+                return Ok(());
+            }
+            Some(ProposalReview::Correction { typed, proposal }) => {
+                // The verbatim the box showed is reused as the resend, so it is
+                // assembled once and nothing is printed until the run resolves.
+                current = match correct_then_send(
+                    snapshot,
+                    &typed,
+                    &proposal,
+                    config,
+                    saved_note,
+                    clarification,
+                ) {
+                    Ok(Some(proposal)) => proposal,
+                    Ok(None) => return Ok(()),
+                    Err(message) => return Err(message),
+                };
+            }
+        }
     }
-    print_proposal(&proposal);
-    println!("{}", sent_note(saved_note));
-    Ok(())
+}
+
+/// One correction of one shown proposal: consent first, then the follow-up turn
+/// over the same snapshot.
+///
+/// `before` is the proposal verbatim the correction box already showed - handed back
+/// by [`pi_max::review::review_proposal`], not assembled again here - and the
+/// follow-up carries that text with the typed `correction`, so the request carries
+/// exactly what the fresh consent window named. `clarification` is the earlier
+/// exchange this run already had: it is carried on the follow-up, named in the
+/// consent window and sent again in the request, so correcting a proposal does not
+/// lose the question it answered or the answer already given. `Ok(None)` ends the
+/// run - cancelled in the consent window, with the receipt naming the request that
+/// already happened. `Ok(Some(proposal))` is the corrected reply, parsed the same way
+/// as every other turn: a reply with no accepted `Task:` line yields no task, and
+/// nothing here weakens that or writes anything.
+fn correct_then_send(
+    snapshot: ConsentedSnapshot<'_>,
+    correction: &str,
+    before: &str,
+    config: &ChatConfig,
+    saved_note: &str,
+    clarification: Option<&Clarification>,
+) -> Result<Option<Proposal>, String> {
+    let ChatConfig { url, model, token } = config;
+    let ConsentedSnapshot {
+        goal,
+        entry_names,
+        excerpt,
+        selected,
+        dropped,
+    } = snapshot;
+    let entries: Vec<String> = entry_names
+        .iter()
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    let clarified = clarification.map(|c| (c.question.as_str(), c.answer.as_str()));
+    // One value for both the consent window and the request, so what the reviewer
+    // approved is exactly what is sent - the proposal verbatim the box already
+    // showed, the correction and, when there was one, the preserved clarification.
+    let follow_up = FollowUp::correcting(before, correction, clarified);
+
+    // Fresh informed consent: the window names the exact URL and model, the
+    // direction, the entry names, every hit line, the proposal being corrected,
+    // the typed correction and the preserved clarification - every piece this
+    // request carries. Cancel, Escape and the window close send nothing.
+    match review_send_consent_with_answer(
+        url,
+        model,
+        &goal.text,
+        &entries,
+        selected,
+        dropped,
+        Some(follow_up),
+    ) {
+        Some(()) => {}
+        None => {
+            // Honest receipt: the correction is not sent, but the requests that
+            // already happened in this run stand, so the line names them.
+            let line = follow_up_stopped_note("Cancelled in the consent window", saved_note);
+            println!("{line}");
+            return Ok(None);
+        }
+    }
+    match clarified {
+        Some((_, _)) => println!(
+            "Send clicked: continuing the same discovery turn with the proposal, the typed \
+             correction and the earlier question and answer."
+        ),
+        None => println!(
+            "Send clicked: continuing the same discovery turn with the proposal and the typed \
+             correction."
+        ),
+    }
+
+    let proposal = discover_from_snapshot(
+        goal,
+        entry_names,
+        Intent::Build,
+        Some(excerpt),
+        Some(follow_up),
+        |prompt| complete(url, model, token, prompt),
+    )
+    .map_err(|err| format!("{err}. {saved_note}"))?;
+    Ok(Some(proposal))
+}
+
+/// The exchange this run already answered: the model's question and the answer the
+/// reviewer typed. Owned text, so it outlives the proposal that asked and the
+/// proposal that answered it, and it can ride into a later correction. Pure data:
+/// nothing is read, written or sent from it.
+#[derive(Clone)]
+struct Clarification {
+    question: String,
+    answer: String,
 }
 
 /// The consented snapshot: everything the send-consent window named and the
 /// follow-up request carries - the direction, the entry names, the joined selected
 /// hit lines and how many hits did not fit - held together so the clarification
 /// branch takes one value. Pure data: nothing is read, written or sent from it.
+#[derive(Clone, Copy)]
 struct ConsentedSnapshot<'a> {
     goal: &'a ProjectGoal,
     entry_names: &'a [std::ffi::OsString],
@@ -751,6 +923,8 @@ fn first_innermost_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only the wording checks name a task-line state, so it is imported here.
+    use pi_max::proposal::TaskLine;
 
     /// The task the run would save, built the same way the window builds it.
     fn approved(text: &str) -> pi_max::ApprovedTask {
@@ -948,7 +1122,7 @@ mod tests {
             &["src".to_string()],
             &matches,
             0,
-            ("Which window did you mean?", "the Terminal window"),
+            FollowUp::answer("Which window did you mean?", "the Terminal window"),
         );
         assert!(
             body.contains("https://example.invalid/v1/chat/completions"),
@@ -1017,7 +1191,8 @@ mod tests {
     fn the_proposal_window_shows_the_explanation_and_the_task_line_verbatim() {
         let explanation = "The hits show where the term lives.\n\nSecond paragraph:  keep the owl GREEN \u{1F989}.";
         let task = "  Search for \"needle\" in src\n\nthen re-run the suite\n";
-        let (headline, panel) = pi_max::review::proposal_texts(explanation, Some(task));
+        let (headline, panel) =
+            pi_max::review::proposal_texts(explanation, Some(task), TaskLine::Accepted);
 
         // Both pieces of the reply appear exactly as the model sent them, with
         // the `Task:` prefix in front of the task text.
@@ -1087,7 +1262,7 @@ mod tests {
         assert_eq!(panel.matches("nothing was executed").count(), 1, "{panel}");
 
         // A reply with no `Task:` line is shown as none, never as a blank section.
-        let (_, none_panel) = pi_max::review::proposal_texts(explanation, None);
+        let (_, none_panel) = pi_max::review::proposal_texts(explanation, None, TaskLine::Absent);
         assert!(none_panel.contains("Task: none"), "{none_panel}");
         assert!(none_panel.contains(explanation), "{none_panel}");
         // With no task line there is no suggested check to describe, so neither
@@ -1131,8 +1306,290 @@ mod tests {
         assert!(!cancelled.contains("nothing was written"), "{cancelled}");
 
         // The proposal wording itself never claims a write either.
-        let (headline, panel) = pi_max::review::proposal_texts("why", Some("Task"));
+        let (headline, panel) =
+            pi_max::review::proposal_texts("why", Some("Task"), TaskLine::Accepted);
         assert!(!panel.contains("wrote"), "{panel}");
         assert!(!headline.contains("wrote"), "{headline}");
+    }
+
+    /// The correction branch: the correction box wording names its own button,
+    /// says the click sends nothing, points at the consent window, and ends the
+    /// run on Cancel, so the button title cannot read as the send.
+    #[test]
+    fn the_correction_box_wording_sends_nothing_by_itself() {
+        let (headline, body) = pi_max::review::proposal_correction_texts();
+        assert!(headline.contains("Correct this proposal"), "{headline}");
+        assert!(body.contains("Review correction"), "{body}");
+        assert!(body.contains("sends nothing"), "{body}");
+        assert!(body.contains("send-consent"), "{body}");
+        assert!(body.contains("verbatim"), "{body}");
+        assert!(body.contains("already saved"), "{body}");
+        assert!(body.contains("ends the run"), "{body}");
+        // The old clarification title is not reused here either.
+        assert!(!body.contains("Review answer"), "{body}");
+    }
+
+    /// The "before" of the before/after review: the proposal verbatim exactly as
+    /// the proposal window shows it, and a reply with no `Task:` line as none,
+    /// never as a blank section.
+    #[test]
+    fn the_proposal_verbatim_matches_what_the_window_shows() {
+        let explanation = "The hits show where the term lives.";
+        let task = "run the suite with cargo test";
+
+        let before = pi_max::review::proposal_verbatim(explanation, Some(task), TaskLine::Accepted);
+        assert!(before.contains(explanation), "{before}");
+        assert!(before.contains(&format!("Task: {task}")), "{before}");
+
+        let none = pi_max::review::proposal_verbatim(explanation, None, TaskLine::Absent);
+        assert!(none.contains("Task: none"), "{none}");
+        assert!(none.contains(explanation), "{none}");
+    }
+
+    /// The reported trial: the replacement sat in the explanation and the `Task:`
+    /// line was rejected, so the correction consent must name the proposal being
+    /// corrected and the typed correction verbatim, alongside the URL, model,
+    /// direction and hit lines, before the send.
+    #[test]
+    fn the_correction_consent_names_the_proposal_and_the_typed_correction_verbatim() {
+        let matches = vec![pi_max::SearchMatch {
+            relative_path: "src/lib.rs".to_string(),
+            line_number: 1,
+            line: "fn main() {}".to_string(),
+        }];
+        let before = pi_max::review::proposal_verbatim(
+            "The replacement was in the explanation.",
+            Some("run the suite with cargo test"),
+            TaskLine::Accepted,
+        );
+        let correction = "Keep the search window's focus, not the Terminal window.";
+
+        let (_headline, body) = pi_max::review::send_consent_texts_with_answer(
+            "https://example.invalid/v1/chat/completions",
+            "test-model",
+            "The direction, verbatim.",
+            &["src".to_string()],
+            &matches,
+            0,
+            FollowUp::correcting(&before, correction, None),
+        );
+        // Every piece the correction request carries is named.
+        assert!(
+            body.contains("The replacement was in the explanation."),
+            "{body}"
+        );
+        assert!(
+            body.contains("Task: run the suite with cargo test"),
+            "{body}"
+        );
+        assert!(body.contains(correction), "{body}");
+        assert!(body.contains("sent verbatim"), "{body}");
+        assert!(
+            body.contains("https://example.invalid/v1/chat/completions"),
+            "{body}"
+        );
+        assert!(body.contains("test-model"), "{body}");
+        assert!(body.contains("The direction, verbatim."), "{body}");
+        assert!(body.contains("src/lib.rs:1: fn main() {}"), "{body}");
+        // The wording covers both follow-up shapes without claiming only one.
+        assert!(body.contains("question"), "{body}");
+        assert!(body.contains("correcting"), "{body}");
+    }
+
+    /// The proposal window note now names the correction branch, while the old
+    /// facts stay: Done only acknowledges, Cancel acknowledges nothing and ends
+    /// the run, and the proposal itself changed nothing.
+    #[test]
+    fn the_proposal_window_note_names_the_correction_branch() {
+        let (headline, panel) =
+            pi_max::review::proposal_texts("why", Some("Task"), TaskLine::Accepted);
+        assert!(panel.contains("Correct the proposal"), "{panel}");
+        assert!(panel.contains("fresh"), "{panel}");
+        assert!(panel.contains("send-consent"), "{panel}");
+        // The old statements are untouched.
+        assert!(panel.contains("Done only acknowledges"), "{panel}");
+        assert!(
+            panel.contains("Cancel or Escape acknowledges nothing"),
+            "{panel}"
+        );
+        // The correction branch does not claim a write or a send.
+        assert!(!panel.contains("wrote"), "{panel}");
+        assert!(!panel.contains("check passed"), "{panel}");
+        assert_eq!(panel.matches("nothing was executed").count(), 1, "{panel}");
+        assert!(headline.contains("nothing was executed"), "{headline}");
+    }
+
+    /// The reported false claim: the model fenced its reply and the `Task:` line was
+    /// visible in it, yet the window said the reply carried no `Task:` line. A
+    /// refused line is now told apart from an absent one, and the refusal claims no
+    /// approval and weakens no rule.
+    #[test]
+    fn the_proposal_window_tells_a_refused_task_line_apart_from_an_absent_one() {
+        let explanation = "```text\nTask: run cargo test --offline\n```";
+
+        // A visible line the rules refused: never reported as an absent line.
+        let (_, refused) = pi_max::review::proposal_texts(
+            explanation,
+            None,
+            TaskLine::Rejected(pi_max::proposal::TaskRejection::ToolCallShaped),
+        );
+        assert!(refused.contains("Task: none accepted"), "{refused}");
+        assert!(
+            refused.contains("did carry a visible Task: line"),
+            "{refused}"
+        );
+        assert!(refused.contains("fenced"), "{refused}");
+        assert!(refused.contains(explanation), "{refused}");
+        // Nothing was approved from it, and the reply stays explanation-only.
+        assert!(refused.contains("The rules are unchanged"), "{refused}");
+        assert!(refused.contains("nothing was approved"), "{refused}");
+        assert!(refused.contains("explanation only"), "{refused}");
+        // It never claims the line was missing.
+        assert!(
+            !refused.contains("the reply carried no Task: line"),
+            "{refused}"
+        );
+        // And no suggested check is described for a line that was not accepted.
+        assert!(!refused.contains("is the model's suggestion"), "{refused}");
+
+        // A reply that really carried no `Task:` line still says so.
+        let (_, absent) = pi_max::review::proposal_texts("No task here.", None, TaskLine::Absent);
+        assert!(
+            absent.contains("Task: none - the reply carried no Task: line."),
+            "{absent}"
+        );
+        assert!(!absent.contains("none accepted"), "{absent}");
+    }
+
+    /// The resent "before" carries the same account, so the correction consent names
+    /// a refused `Task:` line as refused and never as missing.
+    #[test]
+    fn the_resent_before_keeps_the_refused_task_line_account() {
+        let before = pi_max::review::proposal_verbatim(
+            "```text\nTask: run cargo test --offline\n```",
+            None,
+            TaskLine::Rejected(pi_max::proposal::TaskRejection::ToolCallShaped),
+        );
+        assert!(before.contains("Task: none accepted"), "{before}");
+        assert!(
+            !before.contains("the reply carried no Task: line"),
+            "{before}"
+        );
+
+        let (_headline, body) = pi_max::review::send_consent_texts_with_answer(
+            "https://example.invalid/v1/chat/completions",
+            "test-model",
+            "The direction, verbatim.",
+            &["src".to_string()],
+            &[],
+            0,
+            FollowUp::correcting(&before, "Keep the search window.", None),
+        );
+        // The consent names the account the window showed, not a missing line.
+        assert!(body.contains("Task: none accepted"), "{body}");
+        assert!(!body.contains("the reply carried no Task: line"), "{body}");
+    }
+
+    /// The reported loss: after answering which window, the correction consent and
+    /// the third request both dropped that question and that answer. The consent now
+    /// names the preserved clarification verbatim, alongside every other piece the
+    /// request carries.
+    #[test]
+    fn the_correction_consent_names_the_preserved_clarification() {
+        let matches = vec![pi_max::SearchMatch {
+            relative_path: "src/lib.rs".to_string(),
+            line_number: 1,
+            line: "fn main() {}".to_string(),
+        }];
+        let before = pi_max::review::proposal_verbatim(
+            "The replacement was in the explanation.",
+            Some("focus the Terminal window"),
+            TaskLine::Accepted,
+        );
+        let correction = "Keep the search window's focus, not the Terminal window.";
+        let clarification = ("Which window did you mean?", "The search window.");
+
+        let (_headline, body) = pi_max::review::send_consent_texts_with_answer(
+            "https://example.invalid/v1/chat/completions",
+            "test-model",
+            "The direction, verbatim.",
+            &["src".to_string()],
+            &matches,
+            0,
+            FollowUp::correcting(&before, correction, Some(clarification)),
+        );
+        // The question and the answer already given are named verbatim, and the
+        // wording says they are kept rather than lost.
+        assert!(body.contains("Which window did you mean?"), "{body}");
+        assert!(body.contains("The search window."), "{body}");
+        assert!(body.contains("kept and sent again verbatim"), "{body}");
+        assert!(body.contains("so it is not lost"), "{body}");
+        // The other pieces the correction request carries are still named.
+        assert!(body.contains(&before), "{body}");
+        assert!(body.contains(correction), "{body}");
+        assert!(
+            body.contains("https://example.invalid/v1/chat/completions"),
+            "{body}"
+        );
+        assert!(body.contains("test-model"), "{body}");
+        assert!(body.contains("The direction, verbatim."), "{body}");
+        assert!(body.contains("src/lib.rs:1: fn main() {}"), "{body}");
+        // Cancelling still sends nothing, so the wording keeps that fact.
+        assert!(body.contains("Cancel or Escape sends nothing"), "{body}");
+
+        // An answer follow-up with no earlier exchange names no clarification.
+        let (_headline, plain) = pi_max::review::send_consent_texts_with_answer(
+            "https://example.invalid/v1/chat/completions",
+            "test-model",
+            "The direction, verbatim.",
+            &["src".to_string()],
+            &matches,
+            0,
+            FollowUp::answer("Which window did you mean?", "The search window."),
+        );
+        assert!(
+            !plain.contains("The clarification from the earlier exchange"),
+            "{plain}"
+        );
+    }
+
+    /// The window's own body note names the preserved clarification too, so the
+    /// reviewer knows it is in the request and in the panel before sending.
+    #[test]
+    fn the_consent_window_body_names_the_preserved_clarification() {
+        let (message, informative, _panel) = pi_max::review::send_consent_window_with_answer(
+            "https://example.invalid/v1/chat/completions",
+            "test-model",
+            "The direction, verbatim.",
+            &["src".to_string()],
+            &[],
+            0,
+            Some(FollowUp::correcting(
+                "the proposal, verbatim",
+                "the correction",
+                Some(("Which window did you mean?", "The search window.")),
+            )),
+        );
+        assert!(informative.contains("earlier question"), "{informative}");
+        assert!(
+            informative.contains("answer you already gave"),
+            "{informative}"
+        );
+        assert!(message.contains("Send"), "{message}");
+
+        // Without a clarification the note stays as it was.
+        let (_message, plain, _panel) = pi_max::review::send_consent_window_with_answer(
+            "https://example.invalid/v1/chat/completions",
+            "test-model",
+            "The direction, verbatim.",
+            &["src".to_string()],
+            &[],
+            0,
+            Some(FollowUp::answer(
+                "Which window did you mean?",
+                "The search window.",
+            )),
+        );
+        assert!(!plain.contains("answer you already gave"), "{plain}");
     }
 }

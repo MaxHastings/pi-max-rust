@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 
-use pi_max::proposal::{discover_from_snapshot, Intent, ProposalError};
+use pi_max::proposal::{discover_from_snapshot, FollowUp, Intent, ProposalError};
 use pi_max::{inspect_project, read_project_goal, save_project_goal};
 
 struct Fixture {
@@ -45,7 +45,7 @@ fn send(
     snapshot_goal: &pi_max::ProjectGoal,
     entries: &[std::ffi::OsString],
     excerpt: Option<&str>,
-    follow_up: Option<(&str, &str)>,
+    follow_up: Option<FollowUp<'_>>,
 ) -> String {
     let prompts = RefCell::new(Vec::new());
     let _proposal = discover_from_snapshot(
@@ -176,7 +176,10 @@ fn follow_up_carries_the_question_and_answer_over_the_snapshot_only() {
         &goal,
         &entries,
         Some("README.md:1: # demo"),
-        Some(("which window did you mean?", "the Terminal window")),
+        Some(FollowUp::answer(
+            "which window did you mean?",
+            "the Terminal window",
+        )),
     );
 
     assert!(
@@ -215,7 +218,7 @@ fn follow_up_refuses_an_over_long_answer_before_calling_the_completion() {
         &entries,
         Intent::Build,
         None,
-        Some(("which window did you mean?", &answer)),
+        Some(FollowUp::answer("which window did you mean?", &answer)),
         |_| {
             *called.borrow_mut() = true;
             Ok("Explanation.".to_owned())

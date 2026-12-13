@@ -56,7 +56,9 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSUTF8StringEncoding};
 
-use crate::proposal::{ApprovedTask, Draft};
+// `FollowUp` is aliased: this module already has its own `FollowUp` for the file
+// follow-up box, and the two are unrelated.
+use crate::proposal::{ApprovedTask, Draft, FollowUp as TurnFollowUp, TaskLine};
 use crate::SearchMatch;
 
 /// What the window says about what approving does and does not do.
@@ -589,10 +591,13 @@ pub fn send_consent_texts(
 }
 
 /// The same wording as [`send_consent_texts`], plus the follow-up conversation:
-/// when the request continues the model's question, both the question and the
-/// reviewer's typed answer are named verbatim alongside the direction, the entry
-/// names and the hit lines - the request carries both, so the reviewer sees every
-/// piece of conversation text that would leave the machine before the send.
+/// when the request continues the model's question or the proposal the reviewer is
+/// correcting, the model's earlier text and the reviewer's typed answer or
+/// correction are named verbatim alongside the direction, the entry names and the
+/// hit lines - the request carries both, so the reviewer sees every piece of
+/// conversation text that would leave the machine before the send. A follow-up
+/// carrying a preserved `clarification` names that earlier question and the answer
+/// already given to it as well, verbatim, because the request carries them too.
 pub fn send_consent_texts_with_answer(
     url: &str,
     model: &str,
@@ -600,7 +605,7 @@ pub fn send_consent_texts_with_answer(
     entries: &[String],
     matches: &[SearchMatch],
     dropped: usize,
-    question_and_answer: (&str, &str),
+    follow_up: TurnFollowUp<'_>,
 ) -> (String, String) {
     send_consent_body(
         url,
@@ -609,13 +614,15 @@ pub fn send_consent_texts_with_answer(
         entries,
         matches,
         dropped,
-        Some(question_and_answer),
+        Some(follow_up),
     )
 }
 
 /// The shared send-consent wording builder: `follow_up` is `None` for a
-/// first-turn request and `Some((question, answer))` for a follow-up that resends
-/// the model's question together with the reviewer's typed answer.
+/// first-turn request and `Some(follow_up)` for a follow-up that resends the
+/// model's earlier text - its question, or the proposal being corrected - together
+/// with the reviewer's typed answer or correction, and with the preserved earlier
+/// question and answer when the follow-up carries one.
 fn send_consent_body(
     url: &str,
     model: &str,
@@ -623,7 +630,7 @@ fn send_consent_body(
     entries: &[String],
     matches: &[SearchMatch],
     dropped: usize,
-    follow_up: Option<(&str, &str)>,
+    follow_up: Option<TurnFollowUp<'_>>,
 ) -> (String, String) {
     let mut body = String::new();
     body.push_str(&format!(
@@ -677,13 +684,27 @@ fn send_consent_body(
             found = found
         ));
     }
-    if let Some((question, answer)) = follow_up {
+    if let Some(follow_up) = follow_up {
         body.push_str(&format!(
-            "The model's question from the first turn, sent verbatim again in this request:\n\
-             {question}\n\n\
-             Your answer to that question, sent verbatim, every character you typed:\n\
-             {answer}\n\n"
+            "The model's earlier text from the turn you are answering or correcting - its \n\
+             question or proposal - sent verbatim again in this request:\n\
+             {earlier}\n\n\
+             Your answer or correction, sent verbatim, every character you typed:\n\
+             {typed}\n\n",
+            earlier = follow_up.earlier,
+            typed = follow_up.typed
         ));
+        // A correction of a proposal that already answered a question carries that
+        // exchange too, so it is named here as well: the reviewer reads the question
+        // and the answer already given before the request that keeps them goes out.
+        if let Some((question, answer)) = follow_up.clarification {
+            body.push_str(&format!(
+                "The clarification from the earlier exchange, kept and sent again verbatim in this \n\
+                 request so it is not lost:\n\
+                 The model's earlier question:\n{question}\n\n\
+                 Your earlier answer to that question, sent verbatim:\n{answer}\n\n"
+            ));
+        }
     }
     body.push_str(
         "Cancel or Escape sends nothing: the request is not made and nothing is written.",
@@ -731,8 +752,10 @@ pub fn send_consent_window(
 }
 
 /// The same window placement as [`send_consent_window`], with the follow-up
-/// question and typed answer named in the body note when `follow_up` is `Some`,
-/// so the reviewer knows both are listed in the scrollable panel too.
+/// model's earlier text and typed answer or correction named in the body note
+/// when `follow_up` is `Some`, so the reviewer knows both are listed in the
+/// scrollable panel too, and with the preserved earlier question and answer named
+/// as well when the follow-up carries one.
 pub fn send_consent_window_with_answer(
     url: &str,
     model: &str,
@@ -740,17 +763,11 @@ pub fn send_consent_window_with_answer(
     entries: &[String],
     matches: &[SearchMatch],
     dropped: usize,
-    follow_up: Option<(&str, &str)>,
+    follow_up: Option<TurnFollowUp<'_>>,
 ) -> (String, String, String) {
     let (message, panel) = match follow_up {
-        Some((question, answer)) => send_consent_texts_with_answer(
-            url,
-            model,
-            direction,
-            entries,
-            matches,
-            dropped,
-            (question, answer),
+        Some(follow_up) => send_consent_texts_with_answer(
+            url, model, direction, entries, matches, dropped, follow_up,
         ),
         None => send_consent_texts(url, model, direction, entries, matches, dropped),
     };
@@ -779,8 +796,17 @@ pub fn send_consent_window_with_answer(
     }
     if follow_up.is_some() {
         informative.push_str(
-            " The model's question and your typed answer are listed verbatim in the panel below \
-             as well.",
+            " The model's earlier text and your typed answer or correction are listed verbatim \
+             in the panel below as well.",
+        );
+    }
+    // The preserved clarification is named in the body too, so the reviewer knows
+    // the earlier question and the answer already given are in the request and can
+    // be read in the panel before the send.
+    if follow_up.is_some_and(|follow_up| follow_up.clarification.is_some()) {
+        informative.push_str(
+            " The earlier question and the answer you already gave are carried again in this \
+             request and listed verbatim in the panel below.",
         );
     }
     (message, informative, panel)
@@ -813,10 +839,13 @@ pub fn review_send_consent(
 }
 
 /// The same send-consent window for a follow-up turn: `follow_up` carries the
-/// model's question and the reviewer's typed answer, and both are named verbatim
-/// in the listing, so nothing leaves the machine before the reviewer has seen the
-/// URL, the model, the direction, the hit lines, the question and the answer
-/// together - every piece the follow-up request actually carries.
+/// model's earlier text (its question, or the proposal the reviewer is correcting),
+/// the reviewer's typed answer or correction, and the preserved earlier question and
+/// answer when the run already answered one, and every piece is named verbatim in
+/// the listing, so nothing leaves the machine before the reviewer has seen the
+/// URL, the model, the direction, the hit lines, the earlier text, the typed text
+/// and the preserved clarification together - every piece the follow-up request
+/// actually carries.
 pub fn review_send_consent_with_answer(
     url: &str,
     model: &str,
@@ -824,7 +853,7 @@ pub fn review_send_consent_with_answer(
     entries: &[String],
     matches: &[SearchMatch],
     dropped: usize,
-    follow_up: Option<(&str, &str)>,
+    follow_up: Option<TurnFollowUp<'_>>,
 ) -> Option<()> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
@@ -868,7 +897,48 @@ const PROPOSAL_NOTE: &str =
     "This window only shows the proposal above, so the proposal itself changed \
      nothing: no command ran, no file changed and nothing was executed. Done only \
      acknowledges that you have read it; Cancel or Escape acknowledges nothing \
-     and ends the run.";
+     and ends the run. Correct the proposal opens a window to type your correction \
+     of this proposal, and nothing is sent from either window until a fresh \
+     send-consent window names the correction and an explicit Send there.";
+
+/// What the task section of a proposal says about the `Task:` line.
+///
+/// An accepted line is shown verbatim, with the suggested-check wording after it.
+/// Otherwise the two cases stay apart: [`TaskLine::Absent`] is a reply that carried
+/// no `Task:` line, and [`TaskLine::Rejected`] is a reply that *did* carry a visible
+/// one which the acceptance rules refused - the reported fenced reply, whose `Task:`
+/// line the reviewer can see but which yielded no task. Neither case is ever
+/// described as the other, and neither is a task: the reply stays explanation-only.
+pub fn task_section(task: Option<&str>, task_line: TaskLine) -> String {
+    let mut section = String::new();
+    match task {
+        Some(task) => {
+            section.push_str(&format!("Task: {task}\n"));
+            // The suggested check inside the task line is named apart from what
+            // this app did, in its own lines, so it is never mistaken for a check
+            // run here or for one that covers the change.
+            section.push_str(&suggested_check_texts());
+        }
+        None => match task_line {
+            TaskLine::Absent => {
+                section.push_str("Task: none - the reply carried no Task: line.\n");
+            }
+            TaskLine::Rejected(reason) => {
+                section.push_str(&format!(
+                    "Task: none accepted - the reply did carry a visible Task: line, but it was \
+                     not accepted as a task: {reason}. The rules are unchanged, so nothing was \
+                     approved from it and the reply is shown here as explanation only.\n"
+                ));
+            }
+            // A refused line always carries a reason; this keeps the two claims
+            // from being swapped if one is ever missing.
+            TaskLine::Accepted => {
+                section.push_str("Task: none - no task was accepted from this reply.\n");
+            }
+        },
+    }
+    section
+}
 
 /// The words the proposal window uses: a short headline stating that nothing was
 /// executed and nothing was changed, and a panel showing the explanation and the
@@ -877,8 +947,11 @@ const PROPOSAL_NOTE: &str =
 ///
 /// Both pieces of the reply are shown exactly as the model sent them - every
 /// character, line breaks and trailing newlines included - so the full response
-/// is readable in the Mac session itself without the launching terminal. A reply
-/// with no `Task:` line is shown as `Task: none`, never as a missing section.
+/// is readable in the Mac session itself without the launching terminal. `task_line`
+/// says what happened to the `Task:` line: a reply with none is shown as
+/// `Task: none`, and a reply whose visible `Task:` line was refused is shown as
+/// `Task: none accepted` with the rule that refused it, so a refused task is never
+/// reported as an absent one.
 ///
 /// When a `Task:` line is shown, the panel then states separately, in its own
 /// labelled lines ([`suggested_check_texts`]), what a suggested check inside that
@@ -890,23 +963,15 @@ const PROPOSAL_NOTE: &str =
 /// this app made - so a recommendation whose own check passed while skipping the
 /// behaviour the reviewer cared about cannot read here as covering that behaviour.
 /// Split out from [`review_proposal`] so the wording is testable without a window.
-pub fn proposal_texts(explanation: &str, task: Option<&str>) -> (String, String) {
-    let mut panel = String::new();
-    panel.push_str("The explanation, verbatim:\n");
-    panel.push_str(explanation);
-    panel.push_str("\n\nThe proposed task, verbatim:\n");
-    match task {
-        Some(task) => {
-            panel.push_str(&format!("Task: {task}\n"));
-            // The suggested check inside the task line is named apart from what
-            // this app did, in its own lines, so it is never mistaken for a check
-            // run here or for one that covers the change.
-            panel.push_str(&suggested_check_texts());
-        }
-        None => {
-            panel.push_str("Task: none - the reply carried no Task: line.\n");
-        }
-    }
+pub fn proposal_texts(
+    explanation: &str,
+    task: Option<&str>,
+    task_line: TaskLine,
+) -> (String, String) {
+    // One assembly of the before/after wording: the panel is the same verbatim text
+    // the correction box shows and the correction turn resends, with the proposal
+    // note under it.
+    let mut panel = proposal_verbatim(explanation, task, task_line);
     panel.push_str(&format!("\n{PROPOSAL_NOTE}"));
     (
         "The proposal: nothing was executed and nothing was changed.".to_string(),
@@ -938,18 +1003,178 @@ pub fn suggested_check_texts() -> String {
         .to_string()
 }
 
+/// What the proposal window resolved to.
+///
+/// [`ProposalReview::Acknowledged`] and the `None` answer of [`review_proposal`]
+/// carry nothing; the typed correction and the proposal it corrects are only on
+/// [`ProposalReview::Correction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalReview {
+    /// Done was clicked: the reviewer acknowledged the reply. Nothing was acted on.
+    Acknowledged,
+    /// "Correct the proposal" was clicked and a non-blank correction was typed.
+    ///
+    /// `typed` is exactly what was typed, and `proposal` is the proposal verbatim
+    /// the correction box showed above the box - assembled once, by
+    /// [`review_proposal`], and handed back so the caller resends and names that
+    /// same text instead of assembling a second copy of it. The caller still owes
+    /// the reviewer a fresh send-consent window before any request carries it.
+    Correction {
+        /// The typed correction, exactly as typed.
+        typed: String,
+        /// The proposal being corrected, verbatim, exactly as the box showed it.
+        proposal: String,
+    },
+}
+
+/// The button the proposal window uses to ask for a correction. The wording names
+/// the action by this exact title, and the window builds its button from the same
+/// constant. The title carries no "send": the click only opens the correction
+/// box, so it cannot read as the send itself.
+const PROPOSAL_CORRECTION_BUTTON: &str = "Correct the proposal";
+
+/// The button the correction box acts on. Same account as the clarification
+/// box's button: the click sends nothing and only opens the send-consent window.
+const CORRECTION_CONTINUE_BUTTON: &str = "Review correction";
+
+/// The reply text of a proposal, exactly as the proposal window shows it: the
+/// explanation verbatim and the `Task:` line verbatim, or - when no task was
+/// accepted - the stated none, told apart by `task_line`: `Task: none` for a reply
+/// that carried no `Task:` line, and `Task: none accepted` for one whose visible
+/// `Task:` line the rules refused. This is the "before" the correction turn resends
+/// and the consent window names, so what leaves the machine is exactly what the
+/// reviewer read here, and a refused task is never resent or named as an absent one.
+///
+/// Pure formatting: nothing is read, written or sent.
+pub fn proposal_verbatim(explanation: &str, task: Option<&str>, task_line: TaskLine) -> String {
+    let mut text = String::from("The explanation, verbatim:\n");
+    text.push_str(explanation);
+    text.push_str("\n\nThe proposed task, verbatim:\n");
+    text.push_str(&task_section(task, task_line));
+    text
+}
+
+/// The words the correction box uses: a short headline saying the proposal is
+/// shown above the box, and a body that says the proposal being corrected is
+/// shown verbatim in the read-only panel above, that the correction is typed in
+/// the editable box below it, that nothing is sent from this box, and that the
+/// send only happens in the send-consent window naming everything leaving the
+/// machine - the proposal and the typed correction included.
+pub fn proposal_correction_texts() -> (String, String) {
+    (
+        "Correct this proposal: it is shown above the correction box.".to_string(),
+        format!(
+            "The proposal you are correcting is shown verbatim in the read-only panel above: \
+             every character the model sent, unchanged. Type your correction in the editable box \
+             below it.\n\n\
+             {CORRECTION_CONTINUE_BUTTON} sends nothing: no request is made here. It opens the \
+             send-consent window naming the exact URL, the model, the direction, the hit lines, \
+             the proposal being corrected and your typed correction, and only an explicit Send \
+             there makes the follow-up request. Cancel or Escape ends the run: the follow-up \
+             request is not made, your correction stays on this machine, and whatever this run \
+             already saved is kept.",
+        ),
+    )
+}
+
+/// The correction box: the proposal verbatim in a read-only scrollable view on
+/// top, the editable correction box below it, both inside one container view, so
+/// a single window carries the before and the typed correction together. The
+/// same panel the clarification window uses.
+fn correction_panel(
+    mtm: &MainThreadMarker,
+    proposal: &str,
+    typed: &str,
+) -> (Retained<NSView>, Retained<NSTextView>) {
+    clarification_panel(mtm, proposal, typed)
+}
+
+/// Type the correction of a shown proposal in a native macOS window, blocking
+/// the calling main thread, and return the typed correction when it is
+/// confirmed.
+///
+/// The proposal is shown verbatim above the editable box, so the reviewer reads
+/// the exact before next to the typed after. `Some(correction)` comes only from
+/// an explicit Review correction click with a non-blank correction, exactly as
+/// typed. Cancel, Escape, the window close and a blank correction all keep the
+/// box open with the edits, and Cancel or Escape in the box returns `None`, so
+/// the caller ends the run without sending anything.
+///
+/// Nothing is sent from this box: the send itself happens only in the
+/// send-consent window the caller opens next. Nothing is read or written here.
+fn review_correction_box(mtm: &MainThreadMarker, proposal: &str) -> Option<String> {
+    let (message, informative) = proposal_correction_texts();
+    let mut typed = String::new();
+
+    loop {
+        let (panel, correction_text) = correction_panel(mtm, proposal, &typed);
+        let alert = NSAlert::new(*mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&NSString::from_str(&message));
+        alert.setInformativeText(&NSString::from_str(&informative));
+        alert.setAccessoryView(Some(&panel));
+
+        // Cancel first, so it is the default button and the Escape target; the
+        // continue click needs its own explicit click.
+        let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let _continue: Retained<NSButton> =
+            alert.addButtonWithTitle(&NSString::from_str(CORRECTION_CONTINUE_BUTTON));
+
+        alert.layout();
+        focus_editor(&alert.window(), &correction_text);
+
+        if alert.runModal() != NSAlertSecondButtonReturn {
+            return None;
+        }
+
+        // Read the correction back before deciding, so a blank attempt still
+        // carries what was typed into the next iteration.
+        typed = task_text(&correction_text);
+        match fix_note_from_typed(&typed) {
+            Some(correction) => return Some(correction),
+            None => show_keep_editing(
+                mtm,
+                "No correction sent",
+                &format!(
+                    "Nothing was sent. An empty or blank correction keeps this box open.\n\n\
+                     {CORRECTION_CONTINUE_BUTTON} only opens the send-consent window; nothing \
+                     leaves this machine until you approve that send.\n\nYour edits were kept."
+                ),
+            ),
+        }
+    }
+}
+
 /// Read the discovery reply in full in a native macOS window, blocking the
 /// calling main thread.
+///
+/// The proposal verbatim is assembled once here and used for both the correction
+/// box and the [`ProposalReview::Correction`] answer, so the text the reviewer reads
+/// in the box is exactly the text the caller resends and names in the next consent
+/// window.
 ///
 /// The window is read-only: the explanation and the `Task:` line (from
 /// [`proposal_texts`]) are shown in a scrollable non-editable text view, so the
 /// reviewer reads the full response here rather than only in the terminal that
-/// launched the run. The only buttons are Cancel (first, the Escape target) and
-/// Done; `Some(())` comes only from an explicit Done click, and Cancel, Escape,
-/// closing the window and running off the main thread all return `None`. Nothing
-/// is read, written or executed here, and the window's own wording states that
-/// the proposal itself changed nothing and nothing was executed.
-pub fn review_proposal(explanation: &str, task: Option<&str>) -> Option<()> {
+/// launched the run. `task_line` says what happened to the `Task:` line, so a
+/// reply whose visible `Task:` line was refused is not reported as one that carried
+/// no such line: the panel says `Task: none accepted` and names the rule that
+/// refused it, and the correction box resends that same account. The buttons are
+/// Cancel (first, the Escape target), Done and "Correct the proposal". An explicit
+/// Done click returns
+/// [`ProposalReview::Acknowledged`]; "Correct the proposal" opens the correction
+/// box with this proposal verbatim above the editable box, and a non-blank typed
+/// correction returns [`ProposalReview::Correction`] - nothing is sent from
+/// either window, and the caller still owes the reviewer a fresh send-consent
+/// window before any request carries the correction. Cancel, Escape, closing
+/// either window and running off the main thread all return `None`, so the run
+/// ends. Nothing is read, written or executed here, and the window's own wording
+/// states that the proposal itself changed nothing and nothing was executed.
+pub fn review_proposal(
+    explanation: &str,
+    task: Option<&str>,
+    task_line: TaskLine,
+) -> Option<ProposalReview> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
     let app = NSApplication::sharedApplication(mtm);
@@ -957,7 +1182,7 @@ pub fn review_proposal(explanation: &str, task: Option<&str>) -> Option<()> {
     // even when the launching terminal is hidden.
     prepare_application(&app);
 
-    let (message, panel) = proposal_texts(explanation, task);
+    let (message, panel) = proposal_texts(explanation, task, task_line);
     // The same read-only scrollable view the other windows use: plain text, not
     // editable, so the reply is shown exactly as the model sent it and long
     // replies scroll instead of growing the window off the screen.
@@ -968,18 +1193,29 @@ pub fn review_proposal(explanation: &str, task: Option<&str>) -> Option<()> {
     alert.setMessageText(&NSString::from_str(&message));
     alert.setAccessoryView(Some(&scroll_view));
 
-    // Cancel is the cancel button and the Escape target; Done is the only way to
-    // acknowledge the reply. No key equivalent is rebound, so Return activates
-    // nothing and the window stays open.
+    // Cancel is the cancel button and the Escape target; Done acknowledges the
+    // reply; "Correct the proposal" opens the correction box. No key equivalent
+    // is rebound, so Return activates nothing and the window stays open.
     let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
     let _done: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Done"));
+    let _correct: Retained<NSButton> =
+        alert.addButtonWithTitle(&NSString::from_str(PROPOSAL_CORRECTION_BUTTON));
 
     alert.layout();
     raise(&alert.window());
 
-    // Only the explicit Done click acknowledges; everything else returns None.
-    if alert.runModal() == NSAlertSecondButtonReturn {
-        Some(())
+    // Only the explicit Done click acknowledges and only the explicit correction
+    // click with a typed correction corrects; everything else ends the run.
+    let response = alert.runModal();
+    if response == NSAlertSecondButtonReturn {
+        Some(ProposalReview::Acknowledged)
+    } else if response == NSAlertThirdButtonReturn {
+        // Assembled once: the box shows it, and the answer carries the same text.
+        let shown = proposal_verbatim(explanation, task, task_line);
+        review_correction_box(&mtm, &shown).map(|typed| ProposalReview::Correction {
+            typed,
+            proposal: shown,
+        })
     } else {
         None
     }
