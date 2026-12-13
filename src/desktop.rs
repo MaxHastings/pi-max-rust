@@ -185,7 +185,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if state.review.is_some() || state.preview.is_some() {
             return Err("Finish the current review first.".into());
         }
-        let check = check::Check::prepare(field("root")?.into(), &home)?;
+        let check = check::Check::prepare(field("root")?.into(), &home, field("suite")?)?;
         let details = check.consent();
         if op == "check_preview" {
             state.check_preview = Some(details.clone());

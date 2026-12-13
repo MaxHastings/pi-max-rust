@@ -66,11 +66,14 @@ prompt limit still applies. Sending that request and applying the
 resulting change each require separate approval. Task turns clear
 with the conversation.
 
-## Local Rust library tests
+## Local Cargo tests
 
-For a **trusted** Cargo project, choose Library tests or Test project on
-an applied edit. Review the folder and fixed command. Run library tests
-starts one local `cargo test --offline --locked --all-features --lib`.
+For a **trusted** Cargo project, choose Cargo tests or Test project on
+an applied edit. Library only is selected each time. It runs
+`cargo test --offline --locked --all-features --lib`. Project tests omits
+`--lib` so Cargo can also run integration tests and documentation tests
+for the default packages. Review the folder and exact command before
+starting either check. Changing the selection prepares a new preview.
 The model has no execution tool. This runs current disk contents, including
 build scripts, dependencies and tests. Files can change during a run.
 A successful exit alone cannot establish test coverage or verify the app.

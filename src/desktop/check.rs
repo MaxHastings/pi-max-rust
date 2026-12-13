@@ -1,4 +1,4 @@
-//! One local action from the native consent sheet. No shell, free-form
+//! Fixed Cargo actions from the native consent sheet. No shell, free-form
 //! arguments, inherited environment, shared target directory or fallback.
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -11,10 +11,33 @@ use std::time::Duration;
 
 const DEVELOPER: &str = "/Applications/Xcode.app/Contents/Developer";
 const REGISTRY: &str = "index.crates.io-1949cf8c6b5b557f";
-const ARGS: &[&str] = &["test", "--offline", "--locked", "--all-features", "--lib"];
+#[derive(Clone, Copy)]
+enum Suite {
+    Library,
+    Project,
+}
+
+impl Suite {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "library" => Ok(Self::Library),
+            "project" => Ok(Self::Project),
+            _ => Err("Choose a supported Cargo check.".into()),
+        }
+    }
+
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Library => &["test", "--offline", "--locked", "--all-features", "--lib"],
+            Self::Project => &["test", "--offline", "--locked", "--all-features"],
+        }
+    }
+}
+
 const MAX_OUTPUT: usize = 32768;
 
 pub(super) struct Check {
+    suite: Suite,
     root: PathBuf,
     toolchain: PathBuf,
     registry: PathBuf,
@@ -38,7 +61,8 @@ fn directory(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 impl Check {
-    pub(super) fn prepare(root: PathBuf, home: &Path) -> Result<Self, String> {
+    pub(super) fn prepare(root: PathBuf, home: &Path, suite: &str) -> Result<Self, String> {
+        let suite = Suite::parse(suite)?;
         let root = directory(root)?;
         if home.starts_with(&root)
             || !root.starts_with(home)
@@ -59,6 +83,7 @@ impl Check {
         }
         directory(DEVELOPER.into())?;
         Ok(Self {
+            suite,
             root,
             toolchain,
             registry,
@@ -67,7 +92,11 @@ impl Check {
     }
 
     pub(super) fn consent(&self) -> Value {
-        json!({"root":self.root,"command": format!("cargo {}",ARGS.join(" ")),
+        let suite = match self.suite {
+            Suite::Library => "library",
+            Suite::Project => "project",
+        };
+        json!({"root":self.root,"suite":suite,"command": format!("cargo {}",self.suite.args().join(" ")),
                "identity":format!("{}:{}",self.identity.0,self.identity.1),
                "toolchain":self.toolchain,"registry":self.registry})
     }
@@ -116,7 +145,7 @@ impl Check {
             .arg("-p")
             .arg(policy)
             .arg(bin.join("cargo"))
-            .args(ARGS)
+            .args(self.suite.args())
             .current_dir(self.root)
             .env_clear()
             .env("HOME", &scratch)
@@ -250,6 +279,7 @@ mod tests {
     #[test]
     fn approval_covers_every_execution_field() {
         let fixture = || Check {
+            suite: Suite::Library,
             root: "project".into(),
             toolchain: "rust".into(),
             registry: "registry".into(),
@@ -260,7 +290,31 @@ mod tests {
             details["command"],
             "cargo test --offline --locked --all-features --lib"
         );
-        for key in ["root", "command", "identity", "toolchain", "registry"] {
+        assert!(Suite::parse("test --workspace").is_err());
+        let project = Check {
+            suite: Suite::parse("project").unwrap(),
+            ..fixture()
+        };
+        let other = project.consent();
+        assert_eq!(
+            other["command"],
+            "cargo test --offline --locked --all-features"
+        );
+        assert_eq!(other["suite"], "project");
+        assert!(
+            matches!(Run::start(project, &details), Err(message) if message.contains("changed"))
+        );
+        assert!(
+            matches!(Run::start(fixture(), &other), Err(message) if message.contains("changed"))
+        );
+        for key in [
+            "root",
+            "suite",
+            "command",
+            "identity",
+            "toolchain",
+            "registry",
+        ] {
             let mut altered = details.clone();
             altered[key] = json!("other");
             assert!(

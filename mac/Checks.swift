@@ -17,22 +17,35 @@ struct CheckSheet: View {
     @State private var stop = false
     @State private var completed: Date?
 
+    @State private var selection: Fields?
+    private var details: Fields { selection ?? request.details }
+    private var suite: Binding<String> {
+        Binding(get: { details["suite"] ?? "library" }, set: { choice in
+            let preview = call(["op": "check_preview", "root": request.details["root"] ?? "", "suite": choice])
+            if let error = preview["error"] {
+                result = ["status": error]
+            } else {
+                selection = preview
+            }
+        })
+    }
+
     private func close(output: String? = nil) {
         let status = result["status"] ?? ""
         // Only a confirmed Cargo exit has a bounded status independent of
         // project output. Setup and polling errors can contain private paths.
         let progress: String?
-        if let completed, let command = request.details["command"] {
+        if let completed, let command = details["command"] {
             let applied = request.appliedProgress.map { $0 + "\n\n" } ?? ""
             progress = applied + "Local check · \(completed.formatted())\n\(command)\n\(status)\nThis records the run only. Coverage and current files are unverified."
         } else {
             progress = nil
         }
-        finish(status, output, progress)
+        finish((details["command"] ?? "") + "\n" + status, output, progress)
     }
 
     private func start() {
-        var input = request.details
+        var input = details
         input["op"] = "check_start"
         let started = call(input)
         if let error = started["error"] {
@@ -59,14 +72,24 @@ struct CheckSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Local library tests").font(.title2.bold())
-            Text(verbatim: request.details["root"] ?? "").textSelection(.enabled)
-            Text(verbatim: request.details["command"] ?? "").font(.body.monospaced()).textSelection(.enabled)
+            Text("Local Cargo tests").font(.title2.bold())
+            if result.isEmpty && !running {
+                Picker("Tests", selection: suite) {
+                    Text("Library only").tag("library")
+                    Text("Project tests").tag("project")
+                }.pickerStyle(.segmented)
+                Text(details["suite"] == "project"
+                    ? "Cargo selects the default packages and test targets. This may run integration tests and documentation tests."
+                    : "Only library unit tests. Integration and documentation tests are excluded.")
+                    .foregroundStyle(.secondary)
+            }
+            Text(verbatim: details["root"] ?? "").textSelection(.enabled)
+            Text(verbatim: details["command"] ?? "").font(.body.monospaced()).textSelection(.enabled)
             Divider()
             if result.isEmpty && !running {
                 Text("Only run trusted projects. Cargo can execute build scripts, dependencies and tests from the current project, including changes since review.").bold()
                 Text("The macOS sandbox allows reading the whole project including hidden files, system tools, Xcode, stable Rust and cached crates.io packages. It blocks network access and project writes.")
-                Text(verbatim: [request.details["toolchain"], request.details["registry"]].compactMap { $0 }.joined(separator: "\n"))
+                Text(verbatim: [details["toolchain"], details["registry"]].compactMap { $0 }.joined(separator: "\n"))
                     .font(.caption).textSelection(.enabled)
                 Text("Each run leaves a private temporary folder with build files that may contain source or other project data and use substantial space. No automatic cleanup. Nothing goes to Qwen.")
                 Text("Stopping Cargo or quitting may leave helper processes running.").foregroundStyle(.secondary)
@@ -74,7 +97,7 @@ struct CheckSheet: View {
                 HStack {
                     Spacer()
                     Button("Cancel") { _ = call(["op": "cancel"]); dismiss() }
-                    Button("Run library tests", action: start).buttonStyle(.borderedProminent)
+                    Button(details["suite"] == "project" ? "Run project tests" : "Run library tests", action: start).buttonStyle(.borderedProminent)
                 }
             } else {
                 HStack {
@@ -112,6 +135,6 @@ struct CheckSheet: View {
                     }
                 }
             }
-        }.frame(width: 660, height: 490).padding(24).interactiveDismissDisabled()
+        }.frame(width: 660, height: 560).padding(24).interactiveDismissDisabled()
     }
 }

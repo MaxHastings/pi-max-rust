@@ -390,7 +390,7 @@ private struct Workspace: View {
     }
 
     private func reviewTests(_ turn: Turn? = nil) {
-        let details = call(["op": "check_preview", "root": root])
+        let details = call(["op": "check_preview", "root": root, "suite": "library"])
         if let problem = details["error"] { error = problem; return }
         error = ""
         check = CheckRequest(details: details, file: turn?.appliedFile, appliedProgress: turn?.progress)
@@ -726,7 +726,7 @@ private struct Workspace: View {
                     }
                     HStack {
                         Button("Create task…") { investigation = InvestigationDraft(text: "", task: true) }
-                        Button("Library tests…") { reviewTests() }
+                        Button("Cargo tests…") { reviewTests() }
                     }
                     planSection
                 }
@@ -785,9 +785,9 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $check) { request in
-            CheckSheet(request: request) { status, output, progress in
+            CheckSheet(request: request) { message, output, progress in
                 check = nil
-                turns.append(Turn(label: "Local check", message: (request.details["command"] ?? "") + "\n" + status, progress: progress))
+                turns.append(Turn(label: "Local check", message: message, progress: progress))
                 if let output { correct(request.file ?? "", output: output) }
             }
         }
