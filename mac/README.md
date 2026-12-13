@@ -59,7 +59,9 @@ may still be wrong. If no draft is available, Retry task reopens the description
 the scope again and review before sharing. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
-Draft edit fills in the file and request without investigation excerpts.
+Draft edit fills in the file and your original task without investigation
+excerpts. Qwen’s proposed approach appears separately as untrusted
+background in the request. Use Remove suggestion to leave it out.
 When Qwen cites supporting lines it inspected in other files, **Draft with
 suggested excerpts** also attaches up to two earlier lookup results from
 this task. Each includes the returned rows for the cited file in that lookup.
