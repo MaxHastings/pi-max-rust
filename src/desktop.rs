@@ -26,7 +26,7 @@ struct Session {
     catalog: Option<investigation::catalog::Catalog>,
     last_task: Option<investigation::TaskRecord>,
     reconsider: Option<String>,
-    edit: Option<edit::Edit>,
+    edit: Option<(edit::Edit, Option<String>)>,
     review: Option<edit::Review>,
     fresh: bool,
     conversation: Option<String>,
@@ -342,7 +342,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "back" {
         return Ok(json!({}));
     }
-    let edit = state.edit.take();
+    let (edit, lookup_scope) = match state.edit.take() {
+        Some((edit, scope)) => (Some(edit), scope),
+        None => (None, None),
+    };
     let review = state.review.take();
     if op == "apply" && preview.is_none() {
         let (result, applied) = review.ok_or("No pending file change.")?.apply(input)?;
@@ -387,6 +390,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .as_ref()
             .map(|names| names.id())
             .or(reconsider.as_deref())
+            .or(lookup_scope.as_deref())
             .unwrap_or_default();
         if !snapshot
             .as_ref()
@@ -403,20 +407,21 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let run = Arc::new(());
         state.running = Some(run.clone());
         drop(state);
-        if let Some((snapshot, mut rows)) = snapshot {
-            let result = snapshot.investigate(&prompt, &mut rows, |next, update, deciding| {
-                {
-                    let mut current = session()?;
-                    if !current.update(&run, update) {
-                        return Err("Stopped.".into());
-                    }
-                    next.clone_into(&mut current.investigation_request);
+        let scoped_request = |next: &str, update: &str, deciding: bool| {
+            {
+                let mut current = session()?;
+                if !current.update(&run, update) {
+                    return Err("Stopped.".into());
                 }
-                chat::stream::stream(URL, MODEL, token, next, deciding, |_| {
-                    session().is_ok_and(|current| current.owns(&run))
-                })
-                .map_err(|e| e.to_string())
-            });
+                current.investigation_request = next.to_owned();
+            }
+            chat::stream::stream(URL, MODEL, token, next, deciding, |_| {
+                session().is_ok_and(|current| current.owns(&run))
+            })
+            .map_err(|e| e.to_string())
+        };
+        if let Some((snapshot, mut rows)) = snapshot {
+            let result = snapshot.investigate(&prompt, &mut rows, scoped_request);
             let mut state = session()?;
             if !state.owns(&run) {
                 return Err("Stopped.".into());
@@ -437,16 +442,44 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             }
             return Ok(reply);
         }
-        let structured = edit.is_some() || reconsider.is_some() || catalog.is_some();
-        let response = chat::stream::stream(URL, MODEL, token, &prompt, structured, |piece| {
-            session().is_ok_and(|mut current| current.update(&run, piece))
-        });
+        let mut activity = String::new();
+        let response = if lookup_scope.is_some() {
+            edit.as_ref()
+                .ok_or("Missing edit.".to_owned())
+                .and_then(|target| target.lookup_file())
+                .and_then(|file| {
+                    investigation::edit_with_context(file, &prompt, &mut activity, scoped_request)
+                })
+        } else {
+            let structured = edit.is_some() || reconsider.is_some() || catalog.is_some();
+            chat::stream::stream(URL, MODEL, token, &prompt, structured, |piece| {
+                session().is_ok_and(|mut current| current.update(&run, piece))
+            })
+            .map_err(|e| e.to_string())
+        };
         let mut state = session()?;
         if !state.owns(&run) {
             return Err("Stopped.".into());
         }
+        let evidence = std::mem::take(&mut state.investigation_request);
         state.stop();
-        let reply = response.map_err(|e| e.to_string())?;
+        if let Some(target) = edit {
+            let mut result = match response.and_then(|reply| target.review(&reply)) {
+                Ok(review) => {
+                    let fields = review.fields();
+                    state.review = Some(review);
+                    state.conversation = None;
+                    fields
+                }
+                Err(error) => json!({"error":error}),
+            };
+            if lookup_scope.is_some() {
+                result["activity"] = json!(activity);
+                result["evidence"] = json!(evidence);
+            }
+            return Ok(result);
+        }
+        let reply = response?;
         if let Some(mut names) = catalog {
             let result = names.suggest(&reply)?;
             state.catalog = Some(names);
@@ -460,13 +493,6 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 .ok_or("Task evidence expired.")?;
             let mut result = task.evidence.reconsider(&prompt, &reply)?;
             result["taskEvidence"] = json!(id);
-            state.conversation = None;
-            return Ok(result);
-        }
-        if let Some(target) = edit {
-            let review = target.review(&reply)?;
-            let result = review.fields();
-            state.review = Some(review);
             state.conversation = None;
             return Ok(result);
         }
@@ -506,8 +532,18 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
             return Err("Edit request exceeds 16,000 UTF-16 units. Choose a focus line, remove attachments or shorten the request.".into());
         }
-        let result = state.preview(prompt)?;
-        state.edit = Some(target);
+        let (result, scope) = if input["lookups"] == "yes" {
+            let (name, source) = target.lookup_file()?;
+            let (id, initial) = investigation::editor_prompt(&prompt)?;
+            let mut details = state.preview(initial)?;
+            details["scope"] = json!(id);
+            details["source"] = json!(source);
+            details["file"] = json!(name);
+            (details, Some(id))
+        } else {
+            (state.preview(prompt)?, None)
+        };
+        state.edit = Some((target, scope));
         return Ok(result);
     }
     if op == "context" {

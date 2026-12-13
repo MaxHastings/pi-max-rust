@@ -244,6 +244,13 @@ impl Edit {
             .map_err(|e| e.to_string())
     }
 
+    pub(super) fn lookup_file(&self) -> Result<(String, String), String> {
+        if self.window.start() == &1 && *self.window.end() == self.original.lines().count() {
+            return Err("All lines are already included. Turn off file lookups.".into());
+        }
+        Ok((self.file.clone(), self.original.clone()))
+    }
+
     pub(super) fn prompt(&self) -> String {
         self.request(None)
     }

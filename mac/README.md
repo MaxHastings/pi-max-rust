@@ -264,6 +264,21 @@ editable correction. Review it before sending. Checks are advisory and
 Native repeats the check for each new proposal. Review the warning before
 choosing whether to apply a file with a parse error.
 
+For a focused edit with missing context, **Review optional lookups across
+this file** lets Qwen search or read anywhere in the selected file. Inspect
+**Entire file** and **First request** before choosing **Allow file lookups
+and send**. Any lines in that snapshot may be shared, including private
+material. Other files stay out of reach. Existing attachments are still
+part of the request. There are up to three lookups and four requests of
+16,000 bytes each. Requests can repeat prior results. No new requests
+start after 90 seconds. Only the original focused range is editable.
+
+The timeline shows lookup activity. Expand the latest request to inspect
+the prepared evidence. Canceling before sending shares nothing. Stopping
+cannot recall a request already sent. A correction is a single separately
+reviewed request without the lookup results or permission for more reads.
+Applying a change still requires review of the exact replacement.
+
 When available, Qwen’s explanation appears alongside the proposed diff.
 It is a model claim. Compare it with the actual change and the separate
 local syntax result. Requesting a correction leaves the previous explanation

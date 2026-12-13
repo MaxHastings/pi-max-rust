@@ -1,0 +1,77 @@
+import SwiftUI
+
+struct RequestReview: View {
+    let action: String
+    let request: Fields
+    let prompt: String
+    let cancel: () -> Void
+    var inspect: (() -> Void)? = nil
+    let send: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Review \(action) request").font(.title2.bold())
+            Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
+            Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
+            Group {
+                switch action {
+                case "Revise": Text("Resends the original instruction, any selected plan from that request, attached model suggestion, output and investigation excerpts, reviewed source lines, previous replacement and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
+                case "Edit": Text("Sends the instruction, numbered source and any selected plan, suggestion, output or excerpts shown below. A proposal starts a new conversation. Writing requires separate approval.")
+                case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
+                case "Clarification with plan": Text("Sends the saved plan, revised goal, any attached output and earlier lookup excerpts. Evidence may be stale. No new searches or changes.")
+                case "Clarification": Text("Sends the revised goal, any attached output and earlier lookup excerpts. These may be stale. No new lookups, project reads or changes.")
+                case "Explanation": Text("Resends the investigation question and evidence in this preview for one answer. No new lookups, file reads, or access to the original snapshot.")
+                case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
+                case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
+                case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
+                default: Text("Starts a new thread with Direction and top-level names only. No saved plan or earlier messages.")
+                }
+            }.font(.callout)
+            ScrollView {
+                Text(verbatim: prompt).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding()
+            }.background(.background)
+            if inspect != nil {
+                Text("Need project evidence? Inspect sources prepares a separate task for review without sending this request.").font(.callout)
+            }
+            HStack {
+                if let inspect { Button("Inspect sources…", action: inspect) }
+                Spacer()
+                Button(action == "Revise" ? "Back to change" : action.hasPrefix("Clarification") ? "Back" : "Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Send", action: send).buttonStyle(.borderedProminent)
+            }
+        }.padding(24).frame(width: 710, height: 510)
+    }
+}
+
+struct FileLookupReview: View {
+    let request: Fields
+    let prompt: String
+    let source: String
+    let cancel: () -> Void
+    let send: () -> Void
+    @State private var showFile = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Review edit with file lookups").font(.title2.bold())
+            Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
+            Text(verbatim: request["file"] ?? "").font(.headline).textSelection(.enabled)
+            Text("Qwen may request any lines from this entire file, including private data. Check the snapshot before sharing. Only the original focused range can be changed, with separate approval.").bold()
+            Text("Up to 3 lookups and 4 HTTP requests with your Strata credential. Each request may repeat the first prompt and lookup results, up to 16,000 bytes. No new requests after 90 seconds. No commands.")
+            Picker("Review", selection: $showFile) {
+                Text("First request").tag(false)
+                Text("Entire file").tag(true)
+            }.pickerStyle(.segmented)
+            ScrollView {
+                Text(verbatim: showFile ? source : prompt).font(.callout.monospaced()).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.background(.background).id(showFile)
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Allow file lookups and send", action: send).buttonStyle(.borderedProminent)
+            }
+        }.padding(22).frame(width: 740, height: 570).interactiveDismissDisabled()
+    }
+}

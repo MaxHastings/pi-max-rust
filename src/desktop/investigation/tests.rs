@@ -10,13 +10,16 @@ fn follow_up_keeps_only_completed_unchanged_rows_and_can_extend_them() {
     let snap = Snapshot::read(&root, ".", "txt", None).unwrap();
     let mut prior = Evidence::default();
     for _ in 0..2 {
-        snap.lookup(&[json!("find"), json!("hit")], &mut prior)
-            .unwrap();
+        Snapshot::lookup(&snap.files, &[json!("find"), json!("hit")], &mut prior).unwrap();
     }
     prior.completed = prior.excerpts.len();
     prior.excerpts[2].recommended = true;
-    snap.lookup(&[json!("read"), json!(1), json!(2)], &mut prior)
-        .unwrap();
+    Snapshot::lookup(
+        &snap.files,
+        &[json!("read"), json!(1), json!(2)],
+        &mut prior,
+    )
+    .unwrap();
     let record = snap.into_record(prior);
     // Even a change outside a cited line invalidates the file's excerpts.
     fs::write(root.join("b.txt"), "hit B\nlater\n").unwrap();
@@ -506,9 +509,12 @@ fn adding_a_folder_keeps_old_bytes_and_requires_a_new_consent() {
         assert!(Snapshot::read(&root, "CHILD", "rs", Some(&combined)).is_err());
     }
     let mut evidence = Evidence::default();
-    let (hits, _) = combined
-        .lookup(&[json!("find"), json!("needle")], &mut evidence)
-        .unwrap();
+    let (hits, _) = Snapshot::lookup(
+        &combined.files,
+        &[json!("find"), json!("needle")],
+        &mut evidence,
+    )
+    .unwrap();
     assert_eq!(evidence.excerpts.len(), 2);
     assert!(!evidence.excerpts[0].text.contains("second"));
     assert!(!evidence.excerpts[1].text.contains("first"));
@@ -537,7 +543,8 @@ fn contiguous_reads_use_the_byte_budget_and_report_truncation() {
     .unwrap();
     let snap = Snapshot::read(&root, ".", "txt", None).unwrap();
     let read = |start| {
-        snap.lookup(
+        Snapshot::lookup(
+            &snap.files,
             &[json!("read"), json!(1), json!(start)],
             &mut Evidence::default(),
         )
@@ -672,5 +679,69 @@ fn timeline_matches_live_results_without_search_terms_or_previous_matches() {
     assert!(live.contains("Read b.rs from line 1 · 1 line"));
     for hidden in ["private", "missing", "No matching lines."] {
         assert!(!live.contains(hidden));
+    }
+}
+
+#[test]
+fn editor_can_consult_a_frozen_file_without_extending_the_edit_window() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("code.rs");
+    let original = format!(
+        "const SCORE: u8 = 7;\n{}fn score() {{}}\n",
+        "// filler\n".repeat(88)
+    );
+    fs::write(&path, &original).unwrap();
+    let open =
+        || super::super::edit::Edit::open(root.path(), "code.rs", "use score", "", "90").unwrap();
+    let target = open();
+    let (scope, initial) = editor_prompt(&target.prompt()).unwrap();
+    assert_ne!(scope, editor_prompt(&target.prompt()).unwrap().0);
+    assert!(!initial.contains("const SCORE"));
+    let mut activity = String::new();
+    let mut calls = 0;
+    let reply = edit_with_context(
+        target.lookup_file().unwrap(),
+        &initial,
+        &mut activity,
+        |prompt, _, structured| {
+            calls += 1;
+            assert!(structured);
+            if calls == 1 {
+                assert_eq!(prompt, initial);
+                fs::write(&path, "external work").unwrap();
+                return Ok(json!({"lookup":["find","const SCORE"]}).to_string());
+            }
+            assert!(prompt.contains("const SCORE: u8 = 7;"));
+            assert!(!prompt.contains("external work"));
+            Ok(json!({"first":90,"last":90,"lines":["fn score() -> u8 { SCORE }"]}).to_string())
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert!(activity.contains("code.rs · 1 line") && !activity.contains("const SCORE"));
+    assert!(target.review(&reply).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "external work");
+    fs::write(&path, &original).unwrap();
+    assert!(open().review(r#"{"first":1,"last":1,"lines":[]}"#).is_err());
+    let review = open().review(&reply).unwrap();
+    let correction = review
+        .revision(review.fields()["review"].as_str().unwrap(), "retry")
+        .unwrap();
+    assert!(!correction.contains("const SCORE") && !correction.contains("Background lookup"));
+}
+
+#[test]
+fn editor_rejects_unapproved_files_and_excess_lookups() {
+    let file = || ("a".to_owned(), "line".to_owned());
+    assert!(editor_prompt(&"🌱".repeat(4000)).is_err());
+    for (index, expected) in [(0, 1), (2, 1), (1, EDIT_LOOKUPS + 1)] {
+        let mut calls = 0;
+        let result = edit_with_context(file(), "edit", &mut String::new(), |prompt, _, _| {
+            calls += 1;
+            assert!(prompt.len() <= MAX_PROMPT);
+            Ok(json!({"lookup":["read",index,1]}).to_string())
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, expected);
     }
 }

@@ -49,50 +49,6 @@ private struct Turn: Identifiable {
     var explanation: String?
 }
 
-struct RequestReview: View {
-    let action: String
-    let request: Fields
-    let prompt: String
-    let cancel: () -> Void
-    var inspect: (() -> Void)? = nil
-    let send: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Review \(action) request").font(.title2.bold())
-            Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
-            Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
-            Group {
-                switch action {
-                case "Revise": Text("Resends the original instruction, any selected plan from that request, attached model suggestion, output and investigation excerpts, reviewed source lines, previous replacement and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
-                case "Edit": Text("Sends the instruction, numbered source and any selected plan, suggestion, output or excerpts shown below. A proposal starts a new conversation. Writing requires separate approval.")
-                case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
-                case "Clarification with plan": Text("Sends the saved plan, revised goal, any attached output and earlier lookup excerpts. Evidence may be stale. No new searches or changes.")
-                case "Clarification": Text("Sends the revised goal, any attached output and earlier lookup excerpts. These may be stale. No new lookups, project reads or changes.")
-                case "Explanation": Text("Resends the investigation question and evidence in this preview for one answer. No new lookups, file reads, or access to the original snapshot.")
-                case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
-                case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
-                case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
-                default: Text("Starts a new thread with Direction and top-level names only. No saved plan or earlier messages.")
-                }
-            }.font(.callout)
-            ScrollView {
-                Text(verbatim: prompt).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding()
-            }.background(.background)
-            if inspect != nil {
-                Text("Need project evidence? Inspect sources prepares a separate task for review without sending this request.").font(.callout)
-            }
-            HStack {
-                if let inspect { Button("Inspect sources…", action: inspect) }
-                Spacer()
-                Button(action == "Revise" ? "Back to change" : action.hasPrefix("Clarification") ? "Back" : "Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Send", action: send).buttonStyle(.borderedProminent)
-            }
-        }.padding(24).frame(width: 710, height: 510)
-    }
-}
-
 private struct ChangeReview: Identifiable {
     let id = UUID()
     let fields: Fields
@@ -197,6 +153,7 @@ private struct Workspace: View {
     @State private var editingPlan: PlanDraft?
     private var planText: String { plan["text"] ?? "" }
     @State private var editingFile = false
+    @State private var fileLookups = false
     @State private var target = ""
     @State private var focus = ""
     @State private var comparingFile = false
@@ -209,6 +166,7 @@ private struct Workspace: View {
 
     private func clearEdit() {
         editingFile = false
+        fileLookups = false
         checkOutput = ""
         selectedExcerpts.removeAll()
         taskSuggestion = ""
@@ -410,9 +368,11 @@ private struct Workspace: View {
         let references = label == "Edit"
             ? excerpts.filter { selectedExcerpts.contains($0.id) }.map(\.result.text).joined(separator: "\n")
             : ""
-        let result = call(["op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
+        let lookups = label == "Edit" && !focus.isEmpty && fileLookups
+        let result = call(["lookups": lookups ? "yes" : "no", "op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
                            "answer": answer, "file": target, "focus": focus, "output": checkOutput, "references": references, "suggestion": label == "Edit" ? taskSuggestion : "", "planRevision": planForRequest ?? ""])
         if let message = result["error"] { error = message; return }
+        fileLookups = false
         action = withPlan ? "Ask with plan" : label
         error = ""
         request = result
@@ -476,6 +436,7 @@ private struct Workspace: View {
             polling.cancel()
             guard activeTurn == id else { return }
             if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
+            if let activity = result["activity"] { turns[index].activity = activity }
             if let key = result["taskEvidence"] { turns[index].taskEvidence = key }
             if let failure = result["error"] {
                 if action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
@@ -510,9 +471,6 @@ private struct Workspace: View {
                 turns[index].instruction = result["change"]
                 if let suffix = result["suffix"], let query = result["query"] {
                     turns[index].suggestion = EvidenceSelection(suffix: suffix, query: query)
-                }
-                if let activity = result["activity"] {
-                    turns[index].activity = activity
                 }
                 canReply = scope.isEmpty
                 newQuestion = false
@@ -628,7 +586,7 @@ private struct Workspace: View {
                                 }
                                 if !turn.failure.isEmpty {
                                     Text(verbatim: turn.failure).foregroundStyle(.red)
-                                    if !turn.shared.isEmpty {
+                                    if !turn.shared.isEmpty && turn.label != "Edit" {
                                         Button(turn.label == "Task" ? "Explain evidence…" : "Retry answer…") { explain(turn) }
                                             .disabled(busy || editingFile || (!answer.isEmpty && answer != turn.message))
                                         Text("Review the existing evidence before sending. No new searches.").font(.caption).foregroundStyle(.secondary)
@@ -701,6 +659,9 @@ private struct Workspace: View {
                 HStack {
                     TextField("Focus line", text: $focus).accessibilityLabel("Focus line").frame(width: 105)
                     Text(focus.isEmpty ? "Entire file. Enter a line number to share less." : "Editable range · this line and up to 40 lines on each side.")
+                }
+                if !focus.isEmpty {
+                    Toggle("Review optional lookups across this file", isOn: $fileLookups)
                 }
                 if taskPlanRevision != nil {
                     Toggle("Include the task’s saved plan in this request and corrections", isOn: $includePlan)
@@ -891,7 +852,13 @@ private struct Workspace: View {
                         investigation = InvestigationDraft(text: goal, task: true, planRevision: request["scopedPlan"])
                     }
                 }
-                RequestReview(action: action, request: request, prompt: prompt, cancel: cancel, inspect: inspect) { send(prompt) }
+                if let source = request["source"], let scope = request["scope"] {
+                    FileLookupReview(request: request, prompt: prompt, source: source, cancel: cancel) {
+                        send(prompt, scope: scope)
+                    }
+                } else {
+                    RequestReview(action: action, request: request, prompt: prompt, cancel: cancel, inspect: inspect) { send(prompt) }
+                }
             }
         }
     }
