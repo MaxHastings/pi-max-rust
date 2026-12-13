@@ -16,7 +16,7 @@ private enum Source: String, CaseIterable {
     var help: String {
         switch self {
         case .folder: "List one folder without opening files. Skips links, hidden entries and target. Leave blank for the project root."
-        case .locate: "Search files under 1 MiB in this folder and its subfolders, matching case. Skips links, hidden entries and target. Type . for the whole project. Only paths and line numbers appear."
+        case .locate: "Search files under 1 MiB in this folder and its subfolders. Skips links, hidden entries and target. Type . for the whole project. Only paths and line numbers appear."
         case .outline: "Read one Markdown or Rust file under 1 MiB for headings or declaration names."
         case .find: "Read one text file under 1 MiB. Show up to 10 lines containing this exact text, matching case."
         case .lines: "Read one text file under 1 MiB. Show 1 to 10 consecutive lines, numbered from 1."
@@ -33,6 +33,7 @@ struct EvidenceEditor: View {
     @State private var folder = ""
     @State private var query = ""
     @State private var suffix = ""
+    @State private var matchCase = false
     @State private var searching = false
     @State private var locations: [String] = []
     @State private var selectedLine = ""
@@ -57,7 +58,7 @@ struct EvidenceEditor: View {
 
     private func read() {
         let input = ["op": source.rawValue, "root": root, "query": query,
-                     "file": usesFolder ? folder : file, "suffix": suffix]
+                     "file": usesFolder ? folder : file, "suffix": suffix, "matchCase": String(matchCase)]
         reset()
         searching = true
         Task {
@@ -109,6 +110,11 @@ struct EvidenceEditor: View {
                 Button(readLabel, action: read)
                     .disabled((!usesFolder && file.isEmpty) || (needsQuery && query.isEmpty)
                               || (source == .locate && (folder.isEmpty || suffix.isEmpty)))
+            }
+            if source == .locate {
+                Toggle("Match case", isOn: $matchCase)
+                    .onChange(of: matchCase) { reset() }
+                    .help("When off, A–Z and a–z match. The extension always matches exactly.")
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
             if searching { ProgressView("Reading locally…") }

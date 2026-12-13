@@ -70,6 +70,7 @@ pub(super) fn locate(
     folder: &str,
     suffix: &str,
     query: &str,
+    match_case: bool,
 ) -> Result<String, String> {
     let suffix = suffix.trim_start_matches('.');
     if suffix.is_empty() || !suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
@@ -83,9 +84,16 @@ pub(super) fn locate(
     }
     let folder = if folder == "." { "" } else { folder };
     let dir = directory(root, folder)?;
+    let folded = query.to_ascii_lowercase();
     let hits = crate::search_files(
         &dir,
-        query,
+        |line| {
+            if match_case {
+                line.contains(query)
+            } else {
+                line.to_ascii_lowercase().contains(&folded)
+            }
+        },
         |path| {
             path.extension().and_then(|s| s.to_str()) == Some(suffix)
                 && path
@@ -220,17 +228,25 @@ mod tests {
         }
         std::os::unix::fs::symlink(r.join("other.rs"), r.join("a/sub/link.rs")).unwrap();
         std::os::unix::fs::symlink(r.join("a/sub"), r.join("alias")).unwrap();
-        assert_eq!(locate(r, "a", ".rs", "marker").unwrap(), "a/sub/part.rs:2");
         assert_eq!(
-            locate(r, ".", "rs", "marker").unwrap(),
+            locate(r, "a", ".rs", "marker", true).unwrap(),
+            "a/sub/part.rs:2"
+        );
+        assert_eq!(
+            locate(r, ".", "rs", "marker", true).unwrap(),
             "a/sub/part.rs:2\nother.rs:2"
         );
         for path in ["alias", "../outside", "", "a/target"] {
-            assert!(locate(r, path, "rs", "marker").is_err());
+            assert!(locate(r, path, "rs", "marker", true).is_err());
         }
-        assert!(locate(r, "a", "*", "marker").is_err());
-        assert!(locate(r, "a", "rs", "").is_err());
-        assert!(locate(r, "a", "rs", "MARKER").is_err());
+        assert!(locate(r, "a", "*", "marker", true).is_err());
+        assert!(locate(r, "a", "rs", "", true).is_err());
+        assert!(locate(r, "a", "rs", "MARKER", true).is_err());
+        assert_eq!(
+            locate(r, "a", "rs", "MaRkEr", false).unwrap(),
+            "a/sub/part.rs:2"
+        );
+        assert!(locate(r, "a", "RS", "marker", false).is_err());
     }
 
     #[test]

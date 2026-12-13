@@ -663,14 +663,19 @@ pub struct SearchMatch {
 /// (`symlink_metadata`), so a link resolving outside the root is simply not
 /// read. Files at or over the search ceiling are skipped too.
 pub fn search_workspace_text(workspace_root: &Path, needle: &str) -> io::Result<Vec<SearchMatch>> {
-    search_files(workspace_root, needle, |_| true, str::to_owned)
+    search_files(
+        workspace_root,
+        |line| line.contains(needle),
+        |_| true,
+        str::to_owned,
+    )
 }
 
 // Filter paths before opening them. Location-only searches need not retain
 // source lines after the match has been identified.
 fn search_files(
     workspace_root: &Path,
-    needle: &str,
+    matches_line: impl Fn(&str) -> bool,
     eligible: impl Fn(&Path) -> bool,
     keep: impl Fn(&str) -> String,
 ) -> io::Result<Vec<SearchMatch>> {
@@ -713,7 +718,7 @@ fn search_files(
                 .to_string_lossy()
                 .replace('\\', "/");
             for (index, line) in text.lines().enumerate() {
-                if line.contains(needle) {
+                if matches_line(line) {
                     matches.push(SearchMatch {
                         relative_path: relative.clone(),
                         line_number: index + 1,

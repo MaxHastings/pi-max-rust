@@ -171,9 +171,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if op == "locate" {
         drop(state);
-        return Ok(
-            json!({"locations":evidence::locate(&root,field("file")?,field("suffix")?,field("query")?)?}),
-        );
+        let locations = evidence::locate(
+            &root,
+            field("file")?,
+            field("suffix")?,
+            field("query")?,
+            field("matchCase")? == "true",
+        )?;
+        return Ok(json!({"locations":locations}));
     }
     if op == "folder" {
         return Ok(json!({"text":evidence::folder(&root,field("file")?)?}));

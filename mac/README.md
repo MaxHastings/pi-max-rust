@@ -68,7 +68,8 @@ target. Choose Outline for Markdown headings or Rust declarations. The
 parser skips macro-generated items and never runs project code.
 
 Find in folder searches visible files under a folder you name. Specify one
-extension and a case-sensitive search term. Type a dot for the entire project.
+exact extension and a literal search term. A–Z match a–z by default. Turn
+on Match case for exact capitalization. Type a dot for the entire project.
 Search locally reads matching file types recursively and returns locations
 only. It skips links, hidden entries, target, files at or above 1 MiB and files
 it cannot read as UTF-8. At 200 hits, narrow your search. The displayed
