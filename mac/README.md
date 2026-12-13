@@ -357,6 +357,16 @@ This keeps the proposed side of the displayed changes and their context,
 within the existing scope. Other proposed lines stay intact. Attachments
 are still included. Check the numbered lines before sending.
 The final diff always compares all changes with the original on disk.
+
+After a correction, **Earlier feedback** shows which notes led to each
+revision of this edit. A failed or stopped reply adds no revision.
+**Include earlier feedback** adds those notes in order to the next
+request. It starts off for each new proposal. Review the exact request
+before sending. Notes can contain private text, including diagnostics
+you added to them. The history excludes separately attached check
+excerpts and previous model replies. The current correction takes
+priority. Omit earlier feedback if it is stale or the request is too long.
+
 Back to change keeps your note without
 sending. Send retires the displayed proposal, even if the next request fails.
 If sending fails or you stop the reply, the retired diff and your note
@@ -517,7 +527,11 @@ discarded proposal grants no write or retry permission.
 You can include the original edit requests by decision, add Qwen’s
 unverified explanations for applied edits and remember the latest write
 for comparison. Requests can contain sensitive details. Logs, source,
-correction notes and requests stay out of the default draft. Edit the
+correction notes and requests stay out of the default draft.
+**Include earlier feedback** adds the correction notes for each revised
+decision to the editable draft. This is separate from sending notes for
+a correction. Review the text before saving, especially any pasted
+details. Feedback alone does not establish whether a check passed. Edit the
 draft to explain your decision and note what remains uncertain. Nothing
 is saved until you choose Save plan or Replace plan.
 

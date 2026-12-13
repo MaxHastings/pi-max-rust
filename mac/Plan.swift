@@ -4,6 +4,7 @@ struct PlanDraft: Identifiable {
     let id = UUID()
     let text: String
     var originalRequest: String?
+    var feedback: String?
     var explanation: String?
     var changeId: String?
     var file: String?
@@ -16,6 +17,7 @@ struct PlanEditor: View {
     @Binding var plan: Fields
     @State var planDraft: String
     var originalRequest: String?
+    var feedback: String?
     var explanation: String?
     var changeId: String?
     var file: String?
@@ -88,6 +90,11 @@ struct PlanEditor: View {
                     Button("Include original edit request") {
                         planDraft += "\nRequested change\n" + originalRequest
                     }.disabled(planDraft.contains(originalRequest))
+                }
+                if let feedback {
+                    Button("Include earlier feedback") {
+                        planDraft += "\n\nEarlier feedback on proposals (may be stale)\n" + feedback
+                    }.disabled(planDraft.contains(feedback))
                 }
                 if let explanation {
                     Button("Include Qwen’s explanation") {

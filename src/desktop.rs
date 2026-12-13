@@ -28,6 +28,7 @@ struct Session {
     reconsider: Option<String>,
     edit: Option<edit::Edit>,
     lookup_scope: Option<String>,
+    revision_note: Option<String>,
     review: Option<edit::Review>,
     fresh: bool,
     conversation: Option<String>,
@@ -382,26 +383,34 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let snapshot = state.investigation.take();
     let preview = state.preview.take();
     let lookup_scope = state.lookup_scope.take();
+    let revision_note = state.revision_note.take();
     // A correction preview keeps the current review until Send. Going back
     // discards the outbound prompt without granting any write authority.
     if op == "revise" {
         let review = state.review.as_mut().ok_or("No pending file change.")?;
-        review.limit_to_diff(input["diffOnly"] == "yes");
+        review.revision_options(
+            input["diffOnly"] == "yes",
+            input["includeFeedback"] == "yes",
+        );
+        let note = field("note")?;
         let prompt = review.revision(
             field("review")?,
-            field("note")?,
+            note,
             field("checkExcerpt").unwrap_or_default(),
         )?;
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
-            return Err("Correction exceeds 16,000 UTF-16 units. Limit the correction to the diff, shorten the note or remove attachments in a new edit. The current proposal is still available.".into());
+            return Err("Correction exceeds 16,000 UTF-16 units. Limit the correction to the diff, omit earlier feedback, shorten the note or remove attachments in a new edit. The current proposal is still available.".into());
         }
-        if input["lookups"] == "yes" {
+        let details = if input["lookups"] == "yes" {
             let file = review.correction_file()?;
             let mut details = state.preview_lookup(&prompt, file, false)?;
             details["revision"] = json!("yes");
-            return Ok(details);
-        }
-        return state.preview(prompt);
+            details
+        } else {
+            state.preview(prompt)?
+        };
+        state.revision_note = Some(note.to_owned());
+        return Ok(details);
     }
     if op == "back" {
         return Ok(json!({}));
@@ -438,9 +447,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         // Keep correction context through errors and Stop, never its write authority.
         let correction = review.is_some();
         let mut edit = if let Some(mut prior) = review {
-            let target = prior.retire();
+            let target = revision_note.map(|note| prior.retire(note));
             state.review = Some(prior);
-            Some(target)
+            Some(target.ok_or("Review a new correction first.")?)
         } else {
             edit
         };
@@ -897,9 +906,14 @@ mod tests {
         let preview = dispatch(&revise).unwrap();
         assert_eq!(preview["revision"], "yes");
         assert!(preview["readEdits"].is_null());
+        assert_eq!(
+            SESSION.lock().unwrap().revision_note.as_deref(),
+            Some("fix")
+        );
         assert!(preview["source"].as_str().unwrap().starts_with("candidate"));
         assert!(!preview["prompt"].as_str().unwrap().contains("hidden"));
         dispatch(&json!({"op":"back"})).unwrap();
+        assert!(SESSION.lock().unwrap().revision_note.is_none());
         revise["lookups"] = json!("no");
         let plain = dispatch(&revise).unwrap();
         assert!(plain["scope"].is_null() && plain["source"].is_null());

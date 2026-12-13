@@ -801,7 +801,7 @@ fn only_returned_read_lines_can_expand_a_proposal_and_its_corrections() {
         .unwrap();
     assert!(note.contains("63|other\n"));
     assert!(!note.contains("search_only") && !note.contains("42|gap"));
-    let next = review.retire();
+    let next = review.retire("again".into());
     assert!(next
         .clone()
         .review(r#"{"first":64,"last":64,"lines":["outside"]}"#)
@@ -1024,14 +1024,14 @@ fn correction_lookups_see_shifted_proposal_lines_without_expanding_edits() {
     let id = review.fields()["review"].as_str().unwrap().to_owned();
     let full = review.revision(&id, "fix", "").unwrap();
     assert!(full.contains("48|filler") && full.contains("54|filler"));
-    review.limit_to_diff(true);
+    review.revision_options(true, false);
     let prompt = review.revision(&id, "fix", "diagnostic").unwrap();
     assert!(!prompt.contains("distant evidence"));
     assert!(prompt.contains("2|inserted") && !prompt.contains("48|filler"));
     let (_, initial) = editor_prompt(&prompt, false).unwrap();
     let snapshot = review.correction_file().unwrap();
     assert_eq!(snapshot.1.lines().nth(62), Some("distant evidence"));
-    let next = review.retire();
+    let next = review.retire("fix".into());
     assert_eq!(snapshot, next.lookup_file().unwrap());
     let mut calls = 0;
     let reply = edit_with_context(

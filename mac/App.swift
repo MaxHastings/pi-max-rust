@@ -46,6 +46,7 @@ private struct Turn: Identifiable {
     var changeId: String?
     var progress: String?
     var originalRequest: String?
+    var feedback: String?
     var explanation: String?
     var proposalChecks: [String] = []
     var proposalLabel: String?
@@ -78,7 +79,8 @@ private struct ReviewEditor: View {
     @State private var checkStatus = ""
     @State private var checkWarning: String?
 
-    @State private var full = false
+    @State private var section = "diff"
+    @State private var includeFeedback = false
     let failure: String?
     let previousCorrection: Turn?
     @State var checkExcerpt: String
@@ -113,6 +115,7 @@ private struct ReviewEditor: View {
     private func previewCorrection(lookups: Bool) {
         let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no",
                            "review": fields["review"] ?? "", "note": note,
+                           "includeFeedback": includeFeedback ? "yes" : "no",
                            "checkExcerpt": checkExcerpt, "lookups": lookups ? "yes" : "no"])
         if let error = result["error"] { problem = error } else { outbound = result }
     }
@@ -157,16 +160,25 @@ private struct ReviewEditor: View {
                     reviewText("Qwen’s explanation", explanation)
                 }
             }.frame(height: 86)
-            Picker("Show", selection: $full) {
-                Text("Changes").tag(false)
-                Text("Proposed file").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().frame(width: 260)
-            ScrollView([.vertical, .horizontal]) {
-                Text(verbatim: fields[full ? "proposed" : "diff"] ?? "")
-                    .font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                    .fixedSize().padding()
-            }.defaultScrollAnchor(.topLeading, for: .alignment)
-                .frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
+            Picker("Show", selection: $section) {
+                Text("Changes").tag("diff")
+                Text("Proposed file").tag("proposed")
+                if fields["feedback"] != nil { Text("Earlier feedback").tag("feedback") }
+            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 428)
+            Group {
+                if section == "feedback", let feedback = fields["feedback"] {
+                    ScrollView {
+                        Text(verbatim: feedback).textSelection(.enabled).padding()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(verbatim: fields[section] ?? "")
+                            .font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                            .fixedSize().padding()
+                    }.defaultScrollAnchor(.topLeading, for: .alignment)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
             syntaxCheck
             if !checkStatus.isEmpty {
                 ScrollView {
@@ -189,8 +201,15 @@ private struct ReviewEditor: View {
                 }
             }
             if !note.isEmpty {
-                Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
-                    .onChange(of: diffOnly) { problem = "" }
+                HStack(spacing: 18) {
+                    Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
+                        .onChange(of: diffOnly) { problem = "" }
+                    if fields["feedback"] != nil {
+                        Toggle("Include earlier feedback", isOn: $includeFeedback)
+                            .help("Send the notes shown in Earlier feedback. Prior check attachments stay out.")
+                            .onChange(of: includeFeedback) { problem = "" }
+                    }
+                }
             }
             if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
             if let failure {
@@ -405,6 +424,7 @@ private struct Workspace: View {
     private func decide(_ review: ChangeReview, apply: Bool, warning: String?) {
         guard change?.id == review.id else { return }
         change = nil
+        turns[review.index].feedback = review.fields["feedback"]
         if apply {
             var input = review.fields
             input["op"] = "apply"
@@ -437,6 +457,7 @@ private struct Workspace: View {
         var receipts: Set<UUID> = []
         var entries = ["Session · Decisions and completed local checks. Each proposal lists only its own checks. Earlier drafts are omitted."]
         var requests: [String] = []
+        var feedback: [String] = []
         var explanations: [String] = []
         var decisionCount = 0
         for turn in turns where turn.sessionEntry {
@@ -448,6 +469,7 @@ private struct Workspace: View {
                 let heading = decision + " · " + label
                 entries.append((turn.isWrite ? heading : decision) + "\n" + progress)
                 requests.append(heading + "\n" + (turn.originalRequest ?? "Request unavailable"))
+                if let notes = turn.feedback { feedback.append(heading + "\n" + notes) }
                 if turn.isWrite, let explanation = turn.explanation {
                     explanations.append(heading + "\n" + explanation)
                 }
@@ -459,6 +481,7 @@ private struct Workspace: View {
         else if !planText.isEmpty { entries.append("Previous plan\n" + planText) }
         editingPlan = PlanDraft(text: entries.joined(separator: "\n\n"),
                                 originalRequest: requests.isEmpty ? nil : requests.joined(separator: "\n\n"),
+                                feedback: feedback.isEmpty ? nil : feedback.joined(separator: "\n\n"),
                                 explanation: explanations.isEmpty ? nil : explanations.joined(separator: "\n\n"),
                                 changeId: latest?.changeId, file: latest?.appliedFile,
                                 checkedCopy: latest?.proposalChecks.isEmpty == false, receiptIDs: receipts)
@@ -482,7 +505,7 @@ private struct Workspace: View {
             }
             if !planText.isEmpty { entries.append(planText) }
             editingPlan = PlanDraft(text: entries.joined(separator: "\n\n"), originalRequest: turn.originalRequest,
-                                    explanation: applied?.explanation, changeId: turn.changeId, file: turn.appliedFile,
+                                    feedback: turn.feedback ?? applied?.feedback, explanation: applied?.explanation, changeId: turn.changeId, file: turn.appliedFile,
                                     checkedCopy: applied?.proposalChecks.isEmpty == false, receiptIDs: receipts)
         }.disabled(busy)
     }
@@ -1031,7 +1054,7 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $editingPlan) { draft in
-            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, explanation: draft.explanation, changeId: draft.changeId, file: draft.file, checkedCopy: draft.checkedCopy) {
+            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, feedback: draft.feedback, explanation: draft.explanation, changeId: draft.changeId, file: draft.file, checkedCopy: draft.checkedCopy) {
                 reviewedReceipts.formUnion(draft.receiptIDs)
             }
         }
