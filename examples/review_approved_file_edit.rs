@@ -59,9 +59,13 @@
 //!
 //! Outcomes are carried in the exit code and reported in one native window after
 //! the decision: a saved change reads back equal to the proposal and exits with
-//! success; a refused write or a mismatched readback exits with failure; a cancel
-//! ends with `file bytes unchanged` and exits with success, proving the reviewed
-//! change was never applied. A run blocked before proposing says no edit request was
+//! success, and its window headlines the scope - only the file write is saved
+//! and verified, not the task - and shows the exact approved task text,
+//! including the reviewer's edits, in a read-only view to read and copy, kept
+//! separate from the status text and never executed; a refused write or a
+//! mismatched readback exits with failure; a cancel ends with `file bytes
+//! unchanged` and exits with success, proving the reviewed change was never
+//! applied. A run blocked before proposing says no edit request was
 //! sent, not that nothing at all was sent: the discovery turn already done sent this
 //! file's original contents as its reviewed excerpt. The two endings that never reach an
 //! edit - a cancelled draft and a reply proposing no task - are reported the same way,
@@ -82,7 +86,9 @@ use std::process::ExitCode;
 
 use pi_max::chat::complete;
 use pi_max::proposal::{discover, propose_file_edit, revise_file_edit, Intent};
-use pi_max::review::{review_direction_for_file, stale_direction_texts, StaleWhileDeciding};
+use pi_max::review::{
+    review_direction_for_file, review_verified_outcome, stale_direction_texts, StaleWhileDeciding,
+};
 use pi_max::{
     apply_workspace_change, pin_workspace_file, read_project_goal, read_workspace_file,
     review_draft_for_file, review_file_change_with_fix, review_outcome, save_project_goal,
@@ -404,14 +410,14 @@ fn run() -> Result<(), String> {
                         match report_after(&project, &relative, args[2].as_str(), &proposed) {
                             Readback::Verified => {
                                 println!("The change was applied.");
-                                review_outcome(
-                                    &target,
-                                    "Saved and verified",
-                                    &format!(
-                                        "The change to {} was written, and the re-read equals the approved proposal.",
-                                        pinned.resolved().display()
-                                    ),
-                                );
+                                // The window headlines the scope - only the file write is
+                                // verified, not the task - and shows the exact approved
+                                // task text, including the reviewer's edits, verbatim in
+                                // a read-only view to read and copy. The status stays
+                                // separate from that task text, nothing here is executed,
+                                // and no step is suggested as safe, so the window never
+                                // overstates the run.
+                                review_verified_outcome(&target, &request);
                             }
                             Readback::Mismatched => {
                                 review_outcome(

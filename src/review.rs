@@ -722,6 +722,80 @@ fn outcome_texts(target: &ChangeTarget<'_>, message: &str, detail: &str) -> (Str
     (format!("{message}: {}", target.label), detail.to_string())
 }
 
+/// The headline and body of the window shown when the write landed and its
+/// readback was checked, split out from the caller so the wording can be checked
+/// without a window.
+///
+/// The headline states the scope at a glance: only the file write is saved and
+/// verified, not the task as a whole. The body is one short account of the two
+/// facts the outcome actually knows: what matched - the re-read of the file
+/// equals the approved proposal - and whether anything else ran, which is no
+/// test and no command. It assumes nothing about the approved task's own steps:
+/// a task may have none, so no leftover work is asserted either way. The body
+/// also points once to the approved task text shown below the status in the
+/// read-only view (see [`review_verified_outcome`]), so the reviewer can read and
+/// copy the exact approved check from the window itself.
+///
+/// No completion of the task is claimed: the wording never says the task is done
+/// or finished, never claims a step this outcome did not check, and never
+/// suggests which commands are safe. The status text carries none of the task
+/// itself, so it stays distinct from the task view below it.
+pub fn verified_outcome_texts(target: &ChangeTarget<'_>) -> (String, String) {
+    (
+        "Saved and verified: only the file write".to_string(),
+        format!(
+            "The re-read of {resolved} matched the approved proposal, so this write is saved. \
+             No test or command was run. The approved task, including your edits, is shown \
+             below unchanged to read and copy.",
+            resolved = target.resolved.display()
+        ),
+    )
+}
+
+/// Show the verified outcome window with the approved task text, blocking the
+/// calling main thread.
+///
+/// The status and the task text stay distinct: the headline and body from
+/// [`verified_outcome_texts`] are the alert's own message and state what was
+/// verified, while the approved task appears below them in a scrollable
+/// read-only text view - exactly the text that was approved, including the
+/// reviewer's edits, with no substitutions - so it can be read and copied even
+/// when it is long. The view is read-only and selectable; nothing in the window
+/// runs a command, reads or writes a file, or suggests which of the remaining
+/// steps are safe: the window only reports what the caller already verified.
+///
+/// Exactly one window is shown per call, with a single OK button that only
+/// dismisses it; off the main thread nothing is shown.
+pub fn review_verified_outcome(target: &ChangeTarget<'_>, approved_task: &str) {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = match MainThreadMarker::new() {
+        Some(mtm) => mtm,
+        None => return,
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here, so the outcome is
+    // visible even when the launching terminal is hidden.
+    prepare_application(&app);
+
+    let (message, detail) = verified_outcome_texts(target);
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setInformativeText(&NSString::from_str(&detail));
+    // The approved task is shown below the status, verbatim and unchanged, in
+    // the same read-only scrollable view used for diffs, so long task text
+    // stays readable and copyable without being mixed into the status text.
+    let scroll_view = diff_view(&mtm, approved_task);
+    alert.setAccessoryView(Some(&scroll_view));
+
+    // One final acknowledgement: the decision behind this window is already made.
+    let _ok: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("OK"));
+
+    alert.layout();
+    raise(&alert.window());
+    alert.runModal();
+}
+
 /// Show one native outcome window after a decision, blocking the calling main
 /// thread.
 ///
@@ -1363,6 +1437,86 @@ mod tests {
         for text in [&unverified, &refused, &refused_unread] {
             assert!(text.0.chars().count() <= 60, "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_verified_outcome_is_brief_and_claims_only_what_matched() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, detail) = verified_outcome_texts(&target);
+        // The scope is stated in the headline itself, so it is clear at a glance
+        // that only the file write is verified and the task as a whole is not.
+        assert_eq!(message, "Saved and verified: only the file write");
+        assert!(message.chars().count() <= 60, "{message}");
+        // The resolved path stays in the body only, so the headline stays short.
+        assert_eq!(
+            message.matches("/tmp/demo/project/notes.txt").count(),
+            0,
+            "{message}"
+        );
+        // What matched: the re-read equals the approved proposal, and the
+        // resolved path says which file matched, named exactly once.
+        assert!(
+            detail.contains("re-read of /tmp/demo/project/notes.txt matched the approved proposal"),
+            "{detail}"
+        );
+        assert_eq!(
+            detail.matches("/tmp/demo/project/notes.txt").count(),
+            1,
+            "{detail}"
+        );
+        // Whether tests or commands ran: none did, stated once and plainly.
+        assert!(detail.contains("No test or command was run"), "{detail}");
+        assert_eq!(
+            detail.matches("No test or command was run").count(),
+            1,
+            "{detail}"
+        );
+        // The reviewer can recover the exact approved check from the window: the
+        // body points once to the task text shown below the status, verbatim.
+        assert!(detail.contains("including your edits"), "{detail}");
+        assert!(
+            detail.contains("shown below unchanged to read and copy"),
+            "{detail}"
+        );
+        // The approved task's own steps are not assumed either way: a task may
+        // have none, so neither leftover work nor a finished task is claimed,
+        // and nothing suggests which commands are safe.
+        assert!(!detail.contains("other steps"), "{detail}");
+        assert!(!detail.contains("remain to be done"), "{detail}");
+        assert!(
+            !detail.contains("task is complete")
+                && !detail.contains("task is done")
+                && !detail.contains("task completed")
+                && !detail.contains("all steps")
+                && !detail.contains("safe"),
+            "{detail}"
+        );
+        // The status text carries none of the task itself: the approved task is
+        // shown verbatim in its own read-only view, so status and task text
+        // cannot be read as one another.
+        let task = "  fix the loop\t\n\nthen re-run the suite\n";
+        assert!(!detail.contains(task.trim_end()), "{detail}");
+        // Brief: the previous body spent over 400 characters to say what one
+        // sentence says here, and the match and the save are each stated once.
+        assert!(detail.chars().count() <= 220, "{detail}");
+        assert_eq!(detail.matches("saved").count(), 1, "{detail}");
+        assert_eq!(detail.matches("approved proposal").count(), 1, "{detail}");
+
+        // A deeply nested path lengthens the body but not the account: the same
+        // three sentences, still in the range the other outcome bodies keep to.
+        let nested = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/2024/notes/approved/notes.txt"),
+        };
+        let (_, nested_detail) = verified_outcome_texts(&nested);
+        assert!(nested_detail.chars().count() <= 250, "{nested_detail}");
+        assert!(
+            nested_detail.contains("matched the approved proposal"),
+            "{nested_detail}"
+        );
     }
 
     #[test]
