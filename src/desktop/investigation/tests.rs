@@ -734,12 +734,22 @@ fn editor_can_consult_a_frozen_file_without_extending_the_edit_window() {
 fn editor_rejects_unapproved_files_and_excess_lookups() {
     let file = || ("a".to_owned(), "line".to_owned());
     assert!(editor_prompt(&"🌱".repeat(4000)).is_err());
-    for (index, expected) in [(0, 1), (2, 1), (1, EDIT_LOOKUPS + 1)] {
+    for (lookup, expected) in [
+        (json!(["read", 2, 1]), 1),
+        (json!(["read", 1, 1]), 1),
+        (json!(["read", "other.rs"]), 1),
+        (json!(["read", 0]), 1),
+        (json!(["read", 1]), EDIT_LOOKUPS + 1),
+    ] {
         let mut calls = 0;
         let result = edit_with_context(file(), "edit", &mut String::new(), |prompt, _, _| {
             calls += 1;
             assert!(prompt.len() <= MAX_PROMPT);
-            Ok(json!({"lookup":["read",index,1]}).to_string())
+            if calls > 1 {
+                assert!(prompt.contains(r#"Background lookup 1: ["read",1]"#));
+                assert!(prompt.contains(r#"[1,"line"]"#));
+            }
+            Ok(json!({"lookup":lookup}).to_string())
         });
         assert!(result.is_err());
         assert_eq!(calls, expected);
