@@ -146,12 +146,14 @@ private struct ChangeReview: Identifiable {
 
 private struct ReviewEditor: View {
     let fields: Fields
+    let checked: (String) -> Void
     let decide: (Bool) -> Void
     let revise: (String, String) -> Void
     @State private var full = false
     @State private var note = ""
     @State private var problem = ""
     @State private var outbound: Fields?
+    @State private var report: Fields = [:]
 
     var body: some View {
         if let outbound, let prompt = outbound["prompt"] {
@@ -161,6 +163,32 @@ private struct ReviewEditor: View {
             }) { revise(prompt, note) }.interactiveDismissDisabled()
         } else {
             editor
+        }
+    }
+
+    @ViewBuilder private var syntaxCheck: some View {
+        if let language = fields["language"], !language.isEmpty {
+            if let status = report["status"] {
+                HStack {
+                    Text(verbatim: status).font(.callout).textSelection(.enabled)
+                        .foregroundStyle(report["diagnostic"] == nil ? Color.primary : Color.orange)
+                    Spacer()
+                    if let diagnostic = report["diagnostic"] {
+                        Button("Use diagnostic") {
+                            note += (note.isEmpty ? "" : "\n") + "Please correct the syntax. " + diagnostic
+                        }.disabled(note.contains(diagnostic))
+                    }
+                }
+            } else {
+                HStack {
+                    Button("Check syntax") {
+                        report = call(["op": "syntax", "review": fields["review"] ?? ""])
+                        if let status = report["status"] { checked(status) }
+                        problem = report["error"] ?? ""
+                    }
+                    Text("Parse both \(language) snapshots locally. No build or tests.").font(.callout)
+                }
+            }
         }
     }
 
@@ -178,6 +206,7 @@ private struct ReviewEditor: View {
                     .fixedSize().padding()
             }.defaultScrollAnchor(.topLeading, for: .alignment)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
+            syntaxCheck
             TextField("What should change in this proposal?", text: $note, axis: .vertical)
                 .lineLimit(1...3).accessibilityLabel("Correction")
                 .onChange(of: note) { problem = "" }
@@ -544,7 +573,9 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0) }) { prompt, note in
+            ReviewEditor(fields: review.fields, checked: { status in
+                turns[review.index].response += "\nLocal syntax check · " + status
+            }, decide: { decide(review, apply: $0) }) { prompt, note in
                 guard change?.id == review.id else { return }
                 change = nil
                 turns[review.index].response += "\nRevision requested. This proposal cannot be applied."

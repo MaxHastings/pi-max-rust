@@ -90,6 +90,13 @@ impl Edit {
 }
 
 impl Review {
+    pub(super) fn syntax(&self, id: &str) -> Result<Value, String> {
+        if id != self.id.to_string() {
+            return Err("Choose the current proposal.".into());
+        }
+        super::syntax::check(&self.target.file, &self.target.original, &self.proposed)
+    }
+
     pub(super) fn revision(&self, id: &str, note: &str) -> Result<String, String> {
         if id != self.id.to_string() || note.trim().is_empty() {
             return Err("Choose the current change and explain what needs correcting.".into());
@@ -112,6 +119,7 @@ impl Review {
     pub(super) fn fields(&self) -> Value {
         json!({
             "review": self.id.to_string(),
+            "language": super::syntax::language(&self.target.file).unwrap_or_default(),
             "path": self.target.pin.resolved(),
             "diff": self.diff,
             "proposed": self.proposed,

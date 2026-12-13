@@ -4,6 +4,7 @@ mod edit;
 mod evidence;
 mod outline;
 mod plan;
+mod syntax;
 use crate::{chat, inspect_project, proposal, read_project_goal, save_project_goal, Intent};
 use serde_json::{json, Value};
 use std::{
@@ -161,6 +162,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let preview = state.preview.take();
     // A correction preview keeps the current review until Send. Going back
     // discards the outbound prompt without granting any write authority.
+    if op == "syntax" {
+        return state
+            .review
+            .as_ref()
+            .ok_or("No pending file change.")?
+            .syntax(field("review")?);
+    }
     if op == "revise" {
         let prompt = state
             .review

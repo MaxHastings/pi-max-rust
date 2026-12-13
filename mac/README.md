@@ -26,8 +26,14 @@ sending. Send retires the displayed proposal, even if the next request fails.
 Each revision needs a fresh review. Larger files may fit the initial request
 but exceed the limit when the prior proposal is included.
 
-Discard change writes nothing. Apply
-reviewed change authorizes only this replacement at the displayed location.
+For Rust and JSON, Check syntax parses the original and proposed snapshots
+in memory using syn or serde_json. It reads no other files and runs no code.
+A parser result does not establish successful compilation, type checking,
+macro expansion or test behavior. Use diagnostic adds a parse failure to the
+editable correction. Review it before sending. Checks are advisory and
+each revision starts unchecked.
+
+Discard change writes nothing. Apply reviewed change authorizes only this replacement at the displayed location.
 Rust checks the file identity and original bytes again, replaces the file
 and checks the saved text. No commands or tests run. The existing replacement
 routine preserves mode bits but can lose extended metadata. Use disposable
