@@ -506,7 +506,7 @@ fn adding_a_folder_keeps_old_bytes_and_requires_a_new_consent() {
         assert!(Snapshot::read(&root, "CHILD", "rs", Some(&combined)).is_err());
     }
     let mut evidence = Evidence::default();
-    let hits = combined
+    let (hits, _) = combined
         .lookup(&[json!("find"), json!("needle")], &mut evidence)
         .unwrap();
     assert_eq!(evidence.excerpts.len(), 2);
@@ -543,13 +543,14 @@ fn contiguous_reads_use_the_byte_budget_and_report_truncation() {
         )
         .unwrap()
     };
-    let out = read(10);
+    let (out, summary) = read(10);
+    assert!(summary.ends_with("Result truncated"));
     assert_eq!(out.matches("document.txt").count(), 1);
     assert!(out.contains("[50,"));
     assert!(out.ends_with("Result truncated.\n"));
     assert!(out.len() <= LOOKUP_BYTES + "Result truncated.\n".len());
     assert_eq!(
-        read(250),
+        read(250).0,
         "File 1 \"document.txt\"\n[250,\"quoted \\\"text\\\" 🦀\"]\n"
     );
 }
@@ -633,4 +634,43 @@ fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
         fs::write(root.join(format!("{i}.rs")), "new").unwrap();
     }
     assert!(Snapshot::read(&root, ".", "rs", None).is_err());
+}
+
+#[test]
+fn timeline_matches_live_results_without_search_terms_or_previous_matches() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "private\nprivate again\n").unwrap();
+    fs::write(root.join("b.rs"), "private No matching lines.\n").unwrap();
+    let snap = Snapshot::read(&root, ".", "rs", None).unwrap();
+    let mut live = String::new();
+    let mut replies = [
+        json!({"lookup":["find","private"]}),
+        json!({"lookup":["find","missing"]}),
+        json!({"lookup":["read",2,1]}),
+        json!({"finish":true}),
+    ]
+    .into_iter();
+    let result = snap
+        .investigate(
+            "start\nQuestion: test",
+            &mut Evidence::default(),
+            |prompt, update, deciding| {
+                live.push_str(update);
+                if !deciding {
+                    assert!(prompt.contains(r#"Lookup 1: ["find","private"]"#));
+                    assert!(prompt.contains("private again"));
+                    return Ok("done".into());
+                }
+                Ok(replies.next().unwrap().to_string())
+            },
+        )
+        .unwrap();
+    assert_eq!(result["activity"], live);
+    assert!(live.contains("Search · a.rs · 2 lines · b.rs · 1 line"));
+    assert!(live.contains("Search · No lines returned"));
+    assert!(live.contains("Read b.rs from line 1 · 1 line"));
+    for hidden in ["private", "missing", "No matching lines."] {
+        assert!(!live.contains(hidden));
+    }
 }

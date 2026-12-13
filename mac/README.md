@@ -71,7 +71,9 @@ Rust answers from memory without command or write access. At most five
 lookups precede a final explanation, with at most 16,000 bytes of prompt
 text per request. Each request can repeat prior results. No new requests
 start after 90 seconds. Stop reply cannot recall a request already in
-flight. Lookups appear as they happen. Expand Latest investigation
+flight. Live and completed activity show the relative paths and counts of
+lines prepared for each request. Truncated results may omit files. Search
+phrases and source lines stay out of this summary. Expand Latest investigation
 request to see the evidence prepared for the most recent call, including
 after a stop or failure. Delivery of an interrupted call is uncertain. Results can
 be incomplete and citations can be wrong. The next question starts fresh.

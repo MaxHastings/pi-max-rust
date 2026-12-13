@@ -527,7 +527,13 @@ impl Snapshot {
         self.id == id
     }
 
-    fn lookup(&self, action: &[Value], evidence: &mut Evidence) -> Result<String, String> {
+    fn lookup(
+        &self,
+        action: &[Value],
+        evidence: &mut Evidence,
+    ) -> Result<(String, String), String> {
+        let first_excerpt = evidence.excerpts.len();
+        let mut truncated = false;
         let mut result = String::new();
         let mut last_file = None;
         let mut add = |file: usize, n: usize, line: &str| {
@@ -537,6 +543,7 @@ impl Snapshot {
             }
             row.push_str(&format!("{}\n", json!([n, line])));
             if result.len() + row.len() > LOOKUP_BYTES {
+                truncated = true;
                 result.push_str("Result truncated.\n");
                 return false;
             }
@@ -563,7 +570,7 @@ impl Snapshot {
             result.push_str(&row);
             true
         };
-        match action {
+        let mut summary = match action {
             [kind, Value::String(term)]
                 if kind == "find"
                     && !term.trim().is_empty()
@@ -578,6 +585,7 @@ impl Snapshot {
                         }
                     }
                 }
+                String::from("Search")
             }
             [kind, id, start] if kind == "read" => {
                 let index = |v: &Value| {
@@ -587,19 +595,36 @@ impl Snapshot {
                         .ok_or("Invalid lookup index.")
                 };
                 let file = index(id)?;
-                let (_, text) = self.files.get(file).ok_or("File outside reviewed scope.")?;
+                let (name, text) = self.files.get(file).ok_or("File outside reviewed scope.")?;
                 for (i, line) in text.lines().enumerate().skip(index(start)?) {
                     if !add(file, i + 1, line) {
                         break;
                     }
                 }
+                format!("Read {name} from line {start}")
             }
             _ => return Err("Unsupported lookup. No further request sent.".into()),
+        };
+        // Activity describes only rows prepared for this request. Search
+        // terms may quote source and belong only in the detailed prompt.
+        let returned = &evidence.excerpts[first_excerpt..];
+        for excerpt in returned {
+            let count = excerpt.preview.lines().count();
+            if action[0] == "find" {
+                summary.push_str(&format!(" · {}", excerpt.path));
+            }
+            let unit = if count == 1 { "line" } else { "lines" };
+            summary.push_str(&format!(" · {count} {unit}"));
+        }
+        if truncated {
+            summary.push_str(" · Result truncated");
+        } else if returned.is_empty() {
+            summary.push_str(" · No lines returned");
         }
         if result.is_empty() {
             result.push_str("No matching lines.\n");
         }
-        Ok(result)
+        Ok((result, summary))
     }
 
     pub(super) fn investigate(
@@ -660,10 +685,11 @@ impl Snapshot {
                 }
                 _ => return Err(malformed.into()),
             };
-            let lines = self.lookup(&action, evidence)?;
-            step = json!(action).to_string();
+            let (lines, summary) = self.lookup(&action, evidence)?;
+            step = summary;
             prompt.push_str(&format!(
-                "\nLookup {round}: {step}\nUntrusted results by file [line,text]:\n{lines}"
+                "\nLookup {round}: {}\nUntrusted results by file [line,text]:\n{lines}",
+                json!(action)
             ));
         }
         Err("Lookup limit reached without an answer.".into())
