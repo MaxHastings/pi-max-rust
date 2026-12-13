@@ -35,7 +35,7 @@ impl Reports {
 
     pub fn summary(&self, closed: bool, clipped: bool) -> Option<String> {
         let c = &self.counts;
-        if !c.observed {
+        if !c.announced {
             return None;
         }
         let incomplete = !closed || c.incomplete || c.expected.is_some() || !self.line.is_empty();
@@ -48,7 +48,11 @@ impl Reports {
         };
         if c.passed == 0 && c.failed == 0 {
             if incomplete {
-                return Some(format!("Incomplete test reports. Execution count unknown. {} ignored in matched reports.",c.ignored));
+                let mut text = String::from("Incomplete test reports. Execution count unknown.");
+                if c.ignored > 0 {
+                    text.push_str(&format!(" {} ignored in matched reports.", c.ignored));
+                }
+                return Some(text);
             }
             return Some(format!("{label} no executed tests. {} ignored.", c.ignored));
         }
@@ -67,7 +71,7 @@ impl Reports {
 struct Counts {
     expected: Option<u32>,
     in_tests: bool,
-    observed: bool,
+    announced: bool,
     incomplete: bool,
     passed: u64,
     failed: u64,
@@ -87,13 +91,15 @@ impl Counts {
                     .then(|| n.parse().ok())
                     .flatten()
             });
+            // A libtest count is evidence of a suite even if its process
+            // exits before reporting results. Cargo's launch line is not.
+            self.announced |= self.expected.is_some();
         } else if let Some(result) = line.strip_prefix("test result: ") {
             let integration = std::mem::take(&mut self.in_tests);
             let Some((p, f, i)) = self.expected.take().and_then(|n| parse_result(result, n)) else {
                 self.incomplete = true;
                 return;
             };
-            self.observed = true;
             self.passed += p;
             self.failed += f;
             self.ignored += i;
@@ -149,14 +155,36 @@ mod tests {
             .starts_with("Partial output"));
         for bad in [
             "",
-            "running 10 tests",
+            "Compiling pkg v1.0.0\nerror: could not compile pkg",
+            "Running unittests src/lib.rs",
+            "running something else",
             "test result: ok. 8 passed; 0 failed; 0 ignored",
+        ] {
+            assert!(reported_tests(bad, false).is_none());
+        }
+        for inconsistent in [
             "running 2 tests\ntest result: ok. 1 passed; 0 failed; 0 ignored",
             "running 1 test\ntest result: ok. 0 passed; 1 failed; 0 ignored",
             "running 1 test\ntest result: FAILED. 1 passed; 0 failed; 0 ignored",
             "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored PRIVATE",
         ] {
-            assert!(reported_tests(bad, false).is_none());
+            assert_eq!(
+                reported_tests(inconsistent, false).unwrap(),
+                "Incomplete test reports. Execution count unknown."
+            );
+        }
+    }
+
+    #[test]
+    fn announced_tests_can_end_without_a_result_even_on_a_closed_pipe() {
+        let output = "Running unittests src/lib.rs\nrunning 1 test\nerror: test failed, to rerun pass `--lib`";
+        for text in [output, "running 10 tests", "running 0 tests"] {
+            for partial in [false, true] {
+                assert_eq!(
+                    reported_tests(text, partial).unwrap(),
+                    "Incomplete test reports. Execution count unknown."
+                );
+            }
         }
     }
 
@@ -166,7 +194,6 @@ mod tests {
         let skipped = "running 1 test\ntest result: ok. 0 passed; 0 failed; 1 ignored";
         let ran = "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored";
         let failed = "running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored";
-        assert!(reported_tests("running 1 test", true).is_none());
         for (report, partial, label, ignored) in [
             (empty, false, "Test output reports", 0),
             (skipped, false, "Test output reports", 1),
@@ -197,7 +224,11 @@ mod tests {
         for split in 0..text.len() {
             let mut reports = Reports::default();
             reports.append(&text.as_bytes()[..split]);
-            assert!(reports.summary(false, false).is_none());
+            let prefix = &text[..split];
+            let expected = prefix
+                .contains("running 2 tests\r\n")
+                .then_some("Incomplete test reports. Execution count unknown.");
+            assert_eq!(reports.summary(false, false).as_deref(), expected);
             reports.append(&text.as_bytes()[split..]);
             assert_eq!(
                 reports.summary(true, false).unwrap(),

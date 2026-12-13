@@ -264,8 +264,11 @@ including earlier suites that scroll out of the buffer. It identifies
 integration runs from Cargo’s tests/ heading. Each suite needs a matching
 test count and result. Native labels partial counts when reports disagree,
 when it skips a line over 4 KiB or invalid UTF-8, or when output is
-unfinished. An incomplete report with only empty or ignored suites
-leaves the execution count unknown. Project code can print arbitrary
+unfinished. If the test harness announces a count but exits before a
+complete result, Native shows an unknown execution count or labels
+earlier totals as partial. A compiler failure before the first test
+count shows no test summary. Only complete reports can establish that
+a suite ran zero tests. Project code can print arbitrary
 text. Only the process exit determines Cargo status. After failure,
 Prepare correction starts with the last 16 lines. **Add earlier lines**
 prepends up to 16 more at a time, keeping your edits. Known project and build
