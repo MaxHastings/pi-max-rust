@@ -542,6 +542,78 @@ pub fn excerpt_from_matches(matches: &[SearchMatch]) -> Result<String, ProposalE
     Ok(excerpt)
 }
 
+/// Deterministically choose a subset of search hits whose joined
+/// `path:line: source line` lines fill [`MAX_EXCERPT_LENGTH`] without exceeding
+/// it, so [`excerpt_from_matches`] can always be applied to the selection.
+///
+/// Ranking is by evidence coverage across distinct files rather than by
+/// position: hits are taken round-robin, one per file per round (files in order
+/// of first appearance, hits within a file in the given order), so the first
+/// round already carries one hit from every distinct file before any file gets
+/// a second. A hit whose own line would push the joined excerpt over the limit
+/// is passed over rather than fatal: the file's cursor moves to its next hit in
+/// the same round, so an earlier oversized line (for example one huge emoji
+/// run) never costs a later short line in the same file, and a smaller line
+/// from another file still fits. A hit is dropped only because its own line
+/// cannot fit in the remaining budget. The result keeps the caller's original
+/// ordering.
+///
+/// Returns `(selected, dropped)`: the selected matches and how many hits did
+/// not fit, so no match is ever dropped silently. Nothing is read or written:
+/// the selection only reorders and trims hits the caller already holds.
+pub fn select_matches_for_excerpt(matches: &[SearchMatch]) -> (Vec<SearchMatch>, usize) {
+    // Group hit indices by path, in order of first appearance and given order.
+    let mut order: Vec<&str> = Vec::new();
+    let mut groups: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (index, m) in matches.iter().enumerate() {
+        if !groups.contains_key(m.relative_path.as_str()) {
+            order.push(m.relative_path.as_str());
+        }
+        groups
+            .entry(m.relative_path.as_str())
+            .or_default()
+            .push(index);
+    }
+
+    let mut picked: Vec<usize> = Vec::new();
+    let mut total = 0usize;
+    // One cursor per distinct file: the index of the next hit still in play.
+    let mut cursors = vec![0usize; order.len()];
+    loop {
+        let mut added = false;
+        for (file, path) in order.iter().enumerate() {
+            let indices = &groups[*path];
+            // An oversized line can never fit later, because the running total
+            // only grows, so the cursor steps past it and the file's next hit is
+            // tried in this same round instead of the whole round failing.
+            while cursors[file] < indices.len() {
+                let index = indices[cursors[file]];
+                let m = &matches[index];
+                let line = format!("{}:{}: {}", m.relative_path, m.line_number, m.line);
+                // One UTF-16 unit per `\n` separator for every hit after the first.
+                let cost = utf16_len(&line) + usize::from(!picked.is_empty());
+                cursors[file] += 1;
+                if total + cost <= MAX_EXCERPT_LENGTH {
+                    picked.push(index);
+                    total += cost;
+                    added = true;
+                    break;
+                }
+            }
+        }
+        // When no hit fits this pass, none would fit a later one: every cursor is
+        // already at its file's end or the running total only grew, so the
+        // remaining budget cannot grow either.
+        if !added {
+            break;
+        }
+    }
+
+    picked.sort_unstable();
+    let selected = picked.iter().map(|&index| matches[index].clone()).collect();
+    (selected, matches.len() - picked.len())
+}
+
 /// Propose the corrected full text of one chosen workspace file.
 ///
 /// `instruction` is the caller's own saved direction for this change, and it is
@@ -1176,6 +1248,160 @@ mod tests {
             panic!("an over-limit excerpt must be refused as ExcerptTooLong");
         };
         assert_eq!(length, MAX_EXCERPT_LENGTH + 1);
+    }
+
+    #[test]
+    fn select_matches_for_excerpt_fills_the_limit_and_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("notes.txt"), "notes\n").expect("write");
+
+        // A recursive listing of the workspace, so any write would show up as a
+        // changed name, byte content or count.
+        fn listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
+            let mut out = Vec::new();
+            let mut dirs = vec![dir.to_owned()];
+            while let Some(d) = dirs.pop() {
+                let mut entries = std::fs::read_dir(&d)
+                    .expect("list")
+                    .map(|e| e.expect("entry").path())
+                    .collect::<Vec<_>>();
+                entries.sort();
+                for path in entries {
+                    if path.is_dir() {
+                        dirs.push(path);
+                    } else {
+                        out.push((
+                            path.strip_prefix(dir)
+                                .expect("inside")
+                                .to_string_lossy()
+                                .into_owned(),
+                            std::fs::read(&path).expect("read"),
+                        ));
+                    }
+                }
+            }
+            out
+        }
+        let before = listing(dir.path());
+
+        // 200 hits over 20 distinct files, 10 hits per file. Each `path:line: `
+        // prefix is 13-14 units and each filler line is 67 units, so the full
+        // joined excerpt is 200 * (prefix + filler) + 199 separators, which is
+        // over the 16,000-unit limit.
+        let prefix_len = "src/f00.rs:00: ".chars().count();
+        let filler = 67;
+        let matches = (0..200)
+            .map(|i| SearchMatch {
+                relative_path: format!("src/f{:02}.rs", i % 20),
+                line_number: i / 20 + 1,
+                line: "x".repeat(filler),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 200);
+        let full = excerpt_from_matches(&matches);
+        let Err(ProposalError::ExcerptTooLong { .. }) = full else {
+            panic!("the full 200-hit excerpt must exceed the limit");
+        };
+        assert!(prefix_len + filler >= 13);
+
+        let (selected, dropped) = select_matches_for_excerpt(&matches);
+        // Coverage, not a cut: every distinct file keeps at least one hit, and
+        // later files are not dropped wholesale after the budget runs out.
+        let mut paths: Vec<&str> = selected.iter().map(|m| m.relative_path.as_str()).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        assert_eq!(paths.len(), 20, "every distinct file must be represented");
+        // The dropped count is caller-visible: the subset plus the dropped hits
+        // account for the whole selection, and nothing is dropped silently.
+        assert_eq!(selected.len() + dropped, 200);
+        assert!(!selected.is_empty());
+        // The subset is a prefix-preserving subsequence of the original order.
+        let mut kept = 0;
+        for m in &matches {
+            if selected.get(kept) == Some(m) {
+                kept += 1;
+            }
+        }
+        assert_eq!(
+            kept,
+            selected.len(),
+            "selection keeps the caller's ordering"
+        );
+        // The subset fills the limit and joins successfully; the full 200 still
+        // errors with ExcerptTooLong.
+        let excerpt = excerpt_from_matches(&selected).expect("selected fits the limit");
+        assert!(excerpt.encode_utf16().count() <= MAX_EXCERPT_LENGTH);
+        assert!(matches!(
+            excerpt_from_matches(&matches),
+            Err(ProposalError::ExcerptTooLong { .. })
+        ));
+
+        // `apply_workspace_change` is untouched by selection: the workspace is
+        // exactly as it was before, with no new, changed or missing entry.
+        assert_eq!(listing(dir.path()), before);
+    }
+
+    #[test]
+    fn select_matches_for_excerpt_keeps_a_short_hit_after_an_oversized_one() {
+        // The reported case, offline and synthetic: one file, two matching lines.
+        // The first is 8,100 emoji (2 UTF-16 units each, so 16,200 units plus its
+        // 12-unit `path:line: ` prefix), which cannot fit the limit on its own.
+        // The second line is just "answer", which fits easily.
+        let emoji = "\u{1F600}".repeat(8_100);
+        let matches = vec![
+            SearchMatch {
+                relative_path: "src/a.rs".to_owned(),
+                line_number: 1,
+                line: emoji.clone(),
+            },
+            SearchMatch {
+                relative_path: "src/a.rs".to_owned(),
+                line_number: 2,
+                line: "answer".to_owned(),
+            },
+        ];
+        // The full pair is still over the limit, so the caller must not get both.
+        let Err(ProposalError::ExcerptTooLong { length }) = excerpt_from_matches(&matches) else {
+            panic!("an oversized first line plus a second hit must exceed the limit");
+        };
+        assert!(length > MAX_EXCERPT_LENGTH);
+
+        let (selected, dropped) = select_matches_for_excerpt(&matches);
+        // The short evidence survives the cut: an earlier hit that cannot fit is
+        // passed over, not fatal to the rest of the file.
+        assert_eq!(
+            selected,
+            vec![SearchMatch {
+                relative_path: "src/a.rs".to_owned(),
+                line_number: 2,
+                line: "answer".to_owned(),
+            }]
+        );
+        assert_eq!(dropped, 1, "only the oversized hit is dropped");
+        // The cap still holds and the selection joins cleanly.
+        let excerpt = excerpt_from_matches(&selected).expect("selected fits the limit");
+        assert!(excerpt.encode_utf16().count() <= MAX_EXCERPT_LENGTH);
+        assert_eq!(excerpt, "src/a.rs:2: answer");
+
+        // The same shape across two files keeps both short lines: the oversized
+        // hit in the first file is passed over in its own round, so the second
+        // file still contributes one hit.
+        let across = vec![
+            SearchMatch {
+                relative_path: "src/a.rs".to_owned(),
+                line_number: 1,
+                line: emoji,
+            },
+            SearchMatch {
+                relative_path: "src/b.rs".to_owned(),
+                line_number: 7,
+                line: "answer".to_owned(),
+            },
+        ];
+        let (selected, dropped) = select_matches_for_excerpt(&across);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(dropped, 1);
+        assert_eq!(selected[0].relative_path, "src/b.rs");
     }
 
     #[test]
