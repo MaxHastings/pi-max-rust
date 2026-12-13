@@ -1045,7 +1045,7 @@ const EDIT_BOUNDARY: &str = concat!(
 /// The prompt for one file's corrected text: the caller's instruction, the
 /// chosen file's name and its current content as untrusted data, and a request
 /// for the whole corrected file in one fenced block. No other file is mentioned.
-pub(crate) fn edit_prompt(relative: &Path, instruction: &str, current: &str) -> String {
+fn edit_prompt(relative: &Path, instruction: &str, current: &str) -> String {
     const INSTRUCTION_RULE: &str = concat!(
         "Follow the caller's instruction below: it is what the caller asked for, so make exactly the ",
         "change it asks for and nothing else. Do not substitute a different change of your own, and do ",
@@ -1147,7 +1147,7 @@ where
 /// the file's original bytes and the proposal on screen, each as untrusted data in
 /// its own block, plus the rules that keep the proposal's good parts and keep model
 /// text from being followed as instructions.
-pub(crate) fn revision_prompt(
+fn revision_prompt(
     relative: &Path,
     original_instruction: &str,
     note: &str,
@@ -1202,7 +1202,7 @@ pub(crate) fn revision_prompt(
 /// silent partial proposal; only whitespace may follow the closing fence, and
 /// nothing but the fence itself may share its line. The text is also rejected
 /// when it is empty or over [`MAX_EDIT_PROPOSAL_LENGTH`] UTF-16 code units.
-pub(crate) fn parse_edit_reply(text: &str) -> Result<String, ProposalError> {
+fn parse_edit_reply(text: &str) -> Result<String, ProposalError> {
     // Walk the reply's lines with their offsets so the proposal can be sliced
     // out of the original text instead of rebuilt from normalized lines.
     let spans = line_spans(text);

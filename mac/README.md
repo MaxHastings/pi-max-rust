@@ -41,10 +41,12 @@ projects. Concurrent external writes or path swaps during the final check
 and replacement remain a race. Native writers on Unix take a short advisory
 lock on the parent folder. This cannot constrain other editors.
 
-Native accepts plain LF text without nested code fences. Lines may be
-inserted or removed. Check both line counts and the entire diff for unintended
-omissions. Native preserves whether the file ends in a newline and converts
-CRLF replies to LF. The whole request must fit the
+Native accepts nonempty plain LF text. Qwen proposes a single replacement
+using an exact quote from the original. Native rejects missing or ambiguous
+quotes, including overlapping matches. It reconstructs the full proposed file
+locally and preserves whether it ends in a newline. Lines may be inserted or
+removed. Check both line counts and the entire diff for unintended omissions.
+The whole request must fit the
 16,000 unit limit. Hidden paths, target folders and symlinks are excluded.
 
 The conversation shows actual response progress and provisional answer text.
