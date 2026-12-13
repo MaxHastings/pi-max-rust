@@ -23,8 +23,9 @@ to let Qwen investigate and suggest a change. No command or edit is approved.
 Build from plan includes the saved plan as untrusted background on each
 investigation request. Check the full first request before sharing.
 A long plan can reduce the number of lookups or leave too little room for
-evidence. Build and Maintain omit it. Clarifications, fresh task retries
-and edit requests do not automatically attach the plan.
+evidence. Build and Maintain omit it. A retry or clarification starts with
+the plan revision used for that task.
+You can switch it off before previewing. Edit requests omit the plan.
 
 ## Getting file suggestions
 
@@ -96,7 +97,10 @@ separately reviewed explanation request using the existing evidence only.
 If the latest task with usable excerpts needs a different goal, choose
 **Clarify task** on that turn. If the task failed after receiving evidence,
 **Retry proposal** can reuse only rows from completed requests, even if the
-last reply was malformed. It omits the saved plan and any unfinished lookup.
+last reply was malformed. Unfinished lookups stay out of the request. If the original task used
+a plan, review the same plan again or deselect it. If the plan has changed,
+Native refuses to substitute the new version. Omit the plan or reopen
+the project and start from the current version.
 Edit the goal and any attached output, then
 review the request. Send makes one request with the earlier lookup rows.
 It skips the previous proposal, unread file contents and new searches.

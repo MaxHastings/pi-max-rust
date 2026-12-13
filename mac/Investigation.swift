@@ -13,10 +13,12 @@ struct InvestigationSheet: View {
     let root: String
     let task: Bool
     let reuse: String?
-    let planRevision: String?
+    let priorPlan: String?
+    @State private var includePlan = true
+    private var planRevision: String? { includePlan ? priorPlan : nil }
     @State var question: String
     @State var output: String
-    let begin: (String, String, String, String) -> Void
+    let begin: (String, String, String, String, String?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var folder = ""
     @State private var suffix = ""
@@ -157,20 +159,23 @@ struct InvestigationSheet: View {
             sourceNames(prompt, id)
         } else if let reuse {
             if let prompt = review["prompt"] {
-                RequestReview(action: "Clarification", request: review, prompt: prompt,
-                              cancel: forget, send: { begin(prompt, reuse, question, output) })
+                RequestReview(action: planRevision == nil ? "Clarification" : "Clarification with plan", request: review, prompt: prompt,
+                              cancel: forget, send: { begin(prompt, reuse, question, output, planRevision) })
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Clarify task").font(.title2.bold())
                     Text(verbatim: root).textSelection(.enabled)
                     Text("Revise the goal using only the earlier task’s returned lines. Start a new task for fresh or additional source.")
+                    if priorPlan != nil {
+                        Toggle("Include the same saved plan in this request", isOn: $includePlan)
+                    }
                     taskFields
                     if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                     HStack {
                         Spacer()
                         Button("Cancel") { forget(); dismiss() }
                         Button("Review clarification") {
-                            review = call(["op":"clarify_task", "scope":reuse, "answer":question, "output":output])
+                            review = call(["op":"clarify_task", "root":root, "planRevision":planRevision ?? "", "scope":reuse, "answer":question, "output":output])
                             error = review["error"] ?? ""
                         }.buttonStyle(.borderedProminent)
                     }
@@ -185,8 +190,10 @@ struct InvestigationSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(task ? "Create task" : "Investigate").font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
-            if planRevision != nil {
-                Text("Includes the saved plan as background on every lookup. Clarifications and edit requests omit the plan.").bold()
+            if priorPlan != nil && review["prompt"] == nil {
+                Toggle("Include this saved plan in file suggestions and lookups", isOn: $includePlan)
+            } else if planRevision != nil {
+                Text("Includes the saved plan on every lookup. Edit requests omit it.").bold()
             }
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
@@ -215,7 +222,7 @@ struct InvestigationSheet: View {
                     Button("Start over", action: forget)
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
-                    Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output) }.buttonStyle(.borderedProminent)
+                    Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output, planRevision) }.buttonStyle(.borderedProminent)
                 }
             } else {
                 if task && !adding {

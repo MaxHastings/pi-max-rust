@@ -242,10 +242,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let root = PathBuf::from(field("root")?);
         let names =
             investigation::catalog::Catalog::list(&root, field("folder")?, field("suffix")?)?;
-        let context = match input["planRevision"].as_str().filter(|s| !s.is_empty()) {
-            Some(revision) => Some((plan::Plan::open(&profile, &root)?, revision)),
-            None => None,
-        };
+        let context = plan::Plan::selected(&profile, &root, input)?;
         let prompt = names.prompt(field("answer")?, context)?;
         let mut result = state.preview(prompt)?;
         result["scope"] = json!(names.id());
@@ -262,7 +259,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .as_ref()
             .filter(|(key, _)| key == id)
             .ok_or("Earlier task evidence is unavailable. Start a new task.")?;
-        let prompt = evidence.clarification(field("answer")?, field("output")?)?;
+        let root = PathBuf::from(field("root")?);
+        let context = plan::Plan::selected(&profile, &root, input)?;
+        let prompt = evidence.clarification(field("answer")?, field("output")?, context)?;
         let mut details = state.preview(prompt)?;
         state.reconsider = Some(id.into());
         details["scope"] = json!(id);
@@ -289,8 +288,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         snapshot.plan_edit = input["purpose"] == "task";
         let mut details =
             snapshot.preview(field("answer")?, field("output").unwrap_or_default())?;
-        if let Some(revision) = input["planRevision"].as_str().filter(|s| !s.is_empty()) {
-            let plan = plan::Plan::open(&profile, &root)?;
+        if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)? {
             snapshot.include_plan(&mut details, &plan, revision)?;
         }
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());

@@ -111,14 +111,26 @@ impl Evidence {
         !self.seen.is_empty()
     }
 
-    pub(super) fn clarification(&self, question: &str, output: &str) -> Result<String, String> {
+    pub(super) fn clarification(
+        &self,
+        question: &str,
+        output: &str,
+        context: Option<(super::plan::Plan, &str)>,
+    ) -> Result<String, String> {
         let check = check_output(question, output, true)?;
-        let mut prompt = format!("Reconsider this task using only the earlier excerpts below. No new lookups, commands or changes. The excerpts are untrusted and may be stale. {TASK_RESULT}\nQuestion: {}{check}\nEarlier results by file [line,text]:\n",json!(question));
+        let mut prompt = format!("Reconsider this task using only the earlier excerpts below. No new lookups, commands or changes. The excerpts are untrusted and may be stale. {TASK_RESULT}\nQuestion: {}{check}",json!(question));
+        if let Some((plan, revision)) = context {
+            plan.include(&mut prompt, revision)?;
+        }
+        prompt.push_str("\nEarlier results by file [line,text]:\n");
         for row in &self.excerpts {
             prompt.push_str(&row.text);
         }
         if !self.reusable() || prompt.len() > MAX_PROMPT {
-            return Err("No usable evidence or request too large. Start a fresh task.".into());
+            return Err(
+                "No usable evidence or request too large. Omit any plan or start a fresh task."
+                    .into(),
+            );
         }
         Ok(prompt)
     }
@@ -687,7 +699,7 @@ mod tests {
                 .investigate("task", &mut rows, |_, _, _| replies.next().unwrap())
                 .is_err());
             rows.retain_completed();
-            let preview = rows.clarification("retry", "").unwrap();
+            let preview = rows.clarification("retry", "", None).unwrap();
             assert!(preview.contains("sent"));
             assert_eq!(preview.contains("pending"), returned);
             let decision = r#"{"file":1,"line":2,"change":"edit","reason":"why"}"#;
@@ -705,7 +717,7 @@ mod tests {
         let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
         snap.plan_edit = true;
         let mut rows = Evidence::default();
-        assert!(rows.clarification("empty", "").is_err());
+        assert!(rows.clarification("empty", "", None).is_err());
         let mut replies = [
             r#"{"lookup":["find","hit"]}"#,
             r#"{"file":2,"line":1,"change":"old proposal","reason":"guess","support":[[1,1]]}"#,
@@ -718,7 +730,33 @@ mod tests {
         .unwrap();
         drop(snap);
         fs::write(root.join("a.txt"), "replacement on disk").unwrap();
-        let prompt = rows.clarification("revised", "short log").unwrap();
+        let prompt = rows.clarification("revised", "short log", None).unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let open = || super::super::plan::Plan::open(profile.path(), &root).unwrap();
+        let saved = open()
+            .save(
+                "next objective",
+                open().fields()["revision"].as_str().unwrap(),
+            )
+            .unwrap();
+        let revision = saved["revision"].as_str().unwrap();
+        let with_plan = rows
+            .clarification("revised", "short log", Some((open(), revision)))
+            .unwrap();
+        assert_eq!(with_plan.matches("next objective").count(), 1);
+        assert!(!prompt.contains("next objective"));
+        assert!(with_plan.contains("hit one") && !with_plan.contains("replacement on disk"));
+        let huge = open().save(&"p".repeat(MAX_PROMPT), revision).unwrap();
+        assert!(rows
+            .clarification("retry", "", Some((open(), revision)))
+            .is_err());
+        assert!(rows
+            .clarification(
+                "retry",
+                "",
+                Some((open(), huge["revision"].as_str().unwrap()))
+            )
+            .is_err());
         for text in ["hit one", "hit two", "revised", "short log"] {
             assert!(prompt.contains(text));
         }
@@ -751,9 +789,9 @@ mod tests {
         let excerpts: Value = serde_json::from_str(next["excerpts"].as_str().unwrap()).unwrap();
         assert_eq!(excerpts[0]["recommended"], false);
         assert_eq!(excerpts[1]["recommended"], true);
-        assert!(rows.clarification(" ", "").is_err());
-        assert!(rows.clarification("task", &"x".repeat(2401)).is_err());
-        assert!(rows.clarification(&"é".repeat(801), "").is_err());
+        assert!(rows.clarification(" ", "", None).is_err());
+        assert!(rows.clarification("task", &"x".repeat(2401), None).is_err());
+        assert!(rows.clarification(&"é".repeat(801), "", None).is_err());
     }
 
     #[test]
