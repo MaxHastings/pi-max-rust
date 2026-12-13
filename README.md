@@ -30,6 +30,15 @@ travel in the clear; use it only over an already protected connection. Only a co
 assistant text reply passes the response checks; anything else fails closed as a sanitized error.
 Test it with `cargo test --offline --all-features`.
 
+## Optional native macOS review window
+
+Behind the `macos-review` feature on macOS, `pi_max::review_draft(draft)` opens one native
+`NSAlert` window with a scrollable multiline text editor and blocks until the user chooses.
+The proposal explanation is shown separately from the editable text, and typed whitespace is kept
+exactly, so only Start task can approve. Cancel and Escape are the safe default, an invalid task
+keeps your edits and explains why, and nothing is ever executed by the window. Build it with
+`cargo build --offline --features macos-review` and call it from the main thread.
+
 ## Desktop workflow
 
 You open a local project and optionally enter a project direction. Build, Maintain, and

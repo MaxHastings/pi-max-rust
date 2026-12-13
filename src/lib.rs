@@ -14,6 +14,12 @@ pub mod proposal;
 #[cfg(feature = "chat")]
 pub mod chat;
 
+#[cfg(all(feature = "macos-review", target_os = "macos"))]
+pub mod review;
+
+#[cfg(all(feature = "macos-review", target_os = "macos"))]
+pub use review::review_draft;
+
 pub use proposal::{
     build, build_prompt, create_task, discover, ApprovedTask, Draft, Intent, Proposal,
     ProposalError, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
