@@ -701,13 +701,26 @@ pub fn search_workspace_text(workspace_root: &Path, needle: &str) -> io::Result<
     Ok(matches)
 }
 
-/// One quoted before-line a reply named: the `path:line` location it cited plus
-/// the original text it fenced there.
+/// One quoted before-line a reply named: the `path:line` location it cited, plus
+/// the original and the replacement it fenced there.
 ///
 /// `original` is `None` when the reply fenced no original-and-replacement pair at
 /// this location - no fence at all, a single lone fence, an empty fence, or a
 /// first fence holding more than one non-blank line - so no text is attributed as
 /// the quoted original and there is nothing to compare with the file.
+///
+/// `replacement` is the **single** fenced replacement for that one `path:line`, and
+/// is `None` whenever the span cannot name exactly one: no pair at all, several
+/// blocks, blocks with no before/after distinction, a reversed pair, or a second
+/// block holding more than one non-blank line. `replacement` is only `Some` when
+/// `original` is `Some` too, so a pair is never reported half-attributed.
+///
+/// A location the reply cites **more than once** with conflicting fenced pairs is
+/// `None` for every citation of it: two citations of the same `path:line` naming
+/// different replacements - or one naming a replacement and the other fencing text that
+/// cannot be read as one - leave no unambiguous change, so neither is shown as the
+/// change for that line. Only a repeat that fenced no block at all is a reminder naming
+/// the same line, and it alone leaves the one fenced pair alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedQuote {
     /// The path the reply cited, relative to the workspace root, `/`-separated.
@@ -717,6 +730,9 @@ pub struct NamedQuote {
     /// The single quoted before-line read as the original, or `None` when no
     /// original-and-replacement pair was fenced and nothing can be attributed.
     pub original: Option<String>,
+    /// The single fenced replacement for this `path:line`, or `None` when the
+    /// span holds no pair, several pairs, or repeated conflicting replacements.
+    pub replacement: Option<String>,
 }
 
 /// Collect the quoted before-lines a reply named, from its own text.
@@ -737,6 +753,19 @@ pub struct NamedQuote {
 ///   to be a replacement as an original and nothing in the shape says which.
 /// - A span holding **two or more distinct** blocks yields the first block's single
 ///   non-blank line as [`NamedQuote::original`].
+/// - [`NamedQuote::replacement`] is narrower: only a span holding **exactly two**
+///   distinct blocks yields one. No block, a lone fence, three or more blocks, a
+///   reversed pair, or a second block holding more than one non-blank line all
+///   leave it `None`, so several or conflicting replacements are never collapsed
+///   into one change that the reply never gave.
+/// - A location cited **again later in the reply** with a different fenced pair - or
+///   with a fenced pair that cannot be read as one - leaves every citation of that
+///   location with `None`. The span rule alone cannot see this, because each
+///   citation's span ends at the next citation, so the conflict is resolved across
+///   all citations of the same `path:line` instead. Only a repeat that fenced **no
+///   block at all** - a reminder naming the same line, fencing nothing - is left out;
+///   any fenced text there, a lone fence included, competes and leaves the pair
+///   unresolved.
 /// - A span whose blocks are **all the same text** yields `None`: it carries no
 ///   before/after distinction, so nothing is attributed and a reversed or
 ///   no-op pair is never read as a quoted original that matches.
@@ -766,6 +795,8 @@ pub fn quoted_lines_named_by(reply: &str) -> Vec<NamedQuote> {
     let cited: Vec<Option<(String, usize)>> =
         lines.iter().map(|line| cited_location(line)).collect();
     let mut named = Vec::new();
+    // One flag per named quote, aligned with `named`: its span fenced no block.
+    let mut reminders: Vec<bool> = Vec::new();
     for index in 0..lines.len() {
         let Some((relative_path, line_number)) = cited[index].clone() else {
             continue;
@@ -781,13 +812,70 @@ pub fn quoted_lines_named_by(reply: &str) -> Vec<NamedQuote> {
         // so it is reported with nothing attributed - unverified - instead of being
         // dropped, which would read as the reply having named no quoted before-line.
         let blocks = fenced_blocks(&lines[index + 1..end]);
+        // Whether this citation fenced *anything*. A citation that fenced nothing is the
+        // only repeat that carries no competing change; a lone fence is fenced text, so
+        // it stays a competing candidate even though no pair can be read from it.
+        reminders.push(blocks.is_empty());
         named.push(NamedQuote {
             relative_path,
             line_number,
             original: original_from(&blocks),
+            replacement: replacement_from(&blocks),
         });
     }
+    clear_conflicting_replacements(&mut named, &reminders);
     named
+}
+
+/// Drop every attributed replacement for a `path:line` the reply cites more than
+/// once with conflicting replacements.
+///
+/// Two citations of the same location each bound their own span, so each can carry a
+/// replacement on its own - and a reply that cites `docs/guide.md:1` first with one
+/// replacement and then with another would show two arrows, both looking like the
+/// change for that line. Which one is *the* change is not something the reply said,
+/// so all replacements for a repeatedly cited location are cleared whenever they do
+/// not all agree, `None` counted as one of the values. A location cited twice with
+/// the same replacement is left as it was: the repetition says nothing conflicting.
+///
+/// Only `replacement` is cleared. `original` keeps what its own span attributed, so
+/// the quoted before-line is still reported and still re-checked against the file -
+/// an unclear replacement is never presented as ready, and the review still names the
+/// location rather than dropping it.
+///
+/// **A reminder is not an edit.** A citation that fenced **no block at all** - the
+/// reply only named the location in passing, as a task reminder pointing back at the
+/// same line - carries no competing change, so it is left out of this conflict pass
+/// and can never erase the one real pair the reply fenced for that `path:line`.
+/// Anything the citation *did* fence stays a competing candidate, even when no pair
+/// can be read from it: a lone fence after a complete pair is an alternative text the
+/// reply offered for that line, not a reminder, so it still clears the location and
+/// the reply's choice between them is left unresolved. Only the bare repeat is
+/// ignored, so genuine conflicts, alternatives and partial changes stay untrusted.
+fn clear_conflicting_replacements(named: &mut [NamedQuote], fenced: &[bool]) {
+    let mut seen: HashMap<(String, usize), Vec<Option<String>>> = HashMap::new();
+    for (quote, fenced_no_block) in named.iter().zip(fenced) {
+        if *fenced_no_block {
+            continue;
+        }
+        seen.entry((quote.relative_path.clone(), quote.line_number))
+            .or_default()
+            .push(quote.replacement.clone());
+    }
+    let conflicting: HashSet<(String, usize)> = seen
+        .into_iter()
+        .filter(|(_, replacements)| replacements.len() > 1)
+        .filter(|(_, replacements)| replacements.windows(2).any(|pair| pair[0] != pair[1]))
+        .map(|(location, _)| location)
+        .collect();
+    if conflicting.is_empty() {
+        return;
+    }
+    for quote in named.iter_mut() {
+        if conflicting.contains(&(quote.relative_path.clone(), quote.line_number)) {
+            quote.replacement = None;
+        }
+    }
 }
 
 /// The `path:line` citation a line carries, by shape alone: the first token with
@@ -954,6 +1042,38 @@ fn original_from(blocks: &[FencedBlock]) -> Option<String> {
         return None;
     }
     let non_blank: Vec<&str> = blocks[0]
+        .text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    (non_blank.len() == 1).then(|| non_blank[0].to_string())
+}
+
+/// The single fenced replacement the citation's span carries for its own
+/// `path:line`, or `None` when the span cannot name exactly one.
+///
+/// The span must hold **exactly two** blocks. No block or a lone fence holds no
+/// pair; three or more blocks hold several, and collapsing them would report one
+/// change where the reply offered several. Blocks that are all the same text carry
+/// no before/after distinction, and a reversed pair - the reply's own lead-ins
+/// marking the first block as the replacement - is refused by the same order guard
+/// [`original_from`] uses, so no replacement is attributed where no original can be.
+///
+/// The second block must hold **one** non-blank line. A block carrying more than one
+/// is a partial suggestion - several candidate replacements in one fence - and is
+/// left `None` rather than guessed at.
+///
+/// This is shape-and-wording only. A `Some` here is the reply's own fenced text read
+/// by one narrow rule, not proof the change is complete or safe.
+fn replacement_from(blocks: &[FencedBlock]) -> Option<String> {
+    // Exactly one pair: a lone fence, no fence, or several blocks all refuse.
+    if blocks.len() != 2 {
+        return None;
+    }
+    // The same before-then-after reading as the original, so a replacement is never
+    // attributed where no quoted original is.
+    original_from(blocks)?;
+    let non_blank: Vec<&str> = blocks[1]
         .text
         .lines()
         .filter(|line| !line.trim().is_empty())

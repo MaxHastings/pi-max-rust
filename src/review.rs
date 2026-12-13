@@ -400,7 +400,22 @@ pub fn review_search(needle: &str, matches: &[SearchMatch]) -> Option<()> {
 
 /// What the quoted-line re-check window says: a headline counting the pairs by
 /// outcome and a body listing every pair once as
-/// `<path relative to the project>:<line number>: <outcome>`.
+/// `<path relative to the project>:<line number>: <original> -> <replacement>`
+/// above its outcome.
+///
+/// A location whose span holds no pair, several, or repeated conflicting
+/// replacements is listed the same way with no change at all: the body says **no
+/// complete, unambiguous change was given** for that location. An inline reply, a
+/// duplicated citation and a partial suggestion therefore each read as "nothing
+/// complete here" rather than as a change the reply never gave, and no incomplete
+/// or ambiguous change is ever presented as ready.
+///
+/// Each `path:line` is listed **once**, and counted once in the headline. A reply
+/// that fenced one pair and then named the same location again as a bare reminder -
+/// a task note pointing back at that line - would otherwise show the line twice,
+/// once with its change and once with nothing attributed. The entry that attributed
+/// the pair is the one shown, so the reminder never hides the change and the line is
+/// never double-counted.
 ///
 /// The pairs are the quoted before-lines the reply itself named - the original
 /// it fenced at that `path:line` - never the search hits. A reply that named no
@@ -421,6 +436,9 @@ pub fn review_search(needle: &str, matches: &[SearchMatch]) -> Option<()> {
 /// states that a still-matching line is not proof the proposed change works,
 /// that nothing was sent, and that nothing was changed.
 pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (String, String) {
+    // One entry per `path:line`, so a reply that named the same line again as a bare
+    // reminder is listed once and counted once.
+    let checks = list_each_location_once(checks);
     let mut still = 0usize;
     let mut changed = 0usize;
     let mut differs = 0usize;
@@ -428,7 +446,7 @@ pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (St
     let mut unread = 0usize;
     let mut undisclosed = 0usize;
     let mut nothing_quoted = 0usize;
-    for (_, status) in checks {
+    for (_, status) in &checks {
         match status {
             QuotedLineStatus::StillMatches => still += 1,
             QuotedLineStatus::Mismatched { .. } => changed += 1,
@@ -460,9 +478,11 @@ pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (St
     );
     let mut body = String::from(
         "Each line is a quoted before-line the reply itself named, shown as <path relative to \
-         the project>:<line number>: what the current file holds at that location. The search \
-         hits are not re-checked as quotes. Checked read-only under the existing read caps, and \
-         only where the disclosed search results already named that location.\n",
+         the project>:<line number>: <original> -> <replacement>, with what the current file \
+         holds at that location beneath it. A location with no single fenced pair on it is \
+         shown as having no complete change. The search hits are not re-checked as quotes. \
+         Checked read-only under the existing read caps, and only where the disclosed search \
+         results already named that location.\n",
     );
     for (quote, status) in checks {
         let outcome = match status {
@@ -505,17 +525,57 @@ pub fn quoted_line_check_texts(checks: &[(NamedQuote, QuotedLineStatus)]) -> (St
                     .to_string()
             }
         };
+        // The pair itself: one fenced original and one fenced replacement, exactly as
+        // the reply wrote them. Anything else - no fence, a lone fence, several
+        // blocks, a reversed pair or a fence holding more than one line - is stated
+        // as no complete change rather than folded into a change the reply did not
+        // give.
+        let change = match (&quote.original, &quote.replacement) {
+            (Some(original), Some(replacement)) => format!("{original} -> {replacement}"),
+            _ => "no complete, unambiguous change was given for this location: the reply fenced \
+                  no single original-and-replacement pair here, so nothing is attributed and \
+                  nothing is presented as ready"
+                .to_string(),
+        };
         body.push_str(&format!(
-            "{}:{}: {}\n",
-            quote.relative_path, quote.line_number, outcome
+            "{}:{}: {}\n    {}\n",
+            quote.relative_path, quote.line_number, change, outcome
         ));
     }
     body.push_str(
         "\nA line that still matches only says the quoted original equals the current line \
-         right now: it is not proof the proposed change works. Nothing here was sent and nothing \
-         was changed.",
+         right now: it is not proof the proposed change works. A location listed with no \
+         complete change is not ready: an ambiguous or partial suggestion is never presented \
+         as a change that can be applied. Nothing here was sent and nothing was changed.",
     );
     (headline, body)
+}
+
+/// Collapse repeats of the same `path:line` to one entry, keeping the one that
+/// attributed a pair. A bare repeat - nothing fenced there at all - carries no
+/// competing change, so it neither replaces the real entry nor adds a second line for
+/// the same location; a repeat that did fence something keeps its own outcome.
+/// Order is kept, and an entry is never dropped from the count it was already in.
+fn list_each_location_once(
+    checks: &[(NamedQuote, QuotedLineStatus)],
+) -> Vec<&(NamedQuote, QuotedLineStatus)> {
+    let bare = |pair: &(NamedQuote, QuotedLineStatus)| {
+        pair.0.original.is_none() && pair.0.replacement.is_none()
+    };
+    let mut kept: Vec<&(NamedQuote, QuotedLineStatus)> = Vec::new();
+    for entry in checks {
+        match kept.iter().position(|previous| {
+            previous.0.relative_path == entry.0.relative_path
+                && previous.0.line_number == entry.0.line_number
+        }) {
+            None => kept.push(entry),
+            // A bare reminder never displaces the entry the reply fenced a pair on.
+            Some(_) if bare(entry) => {}
+            // The kept entry is the bare one, so the fenced pair replaces it.
+            Some(index) => kept[index] = entry,
+        }
+    }
+    kept
 }
 
 /// Re-check the quoted before-lines a corrected proposal named against the
@@ -2910,6 +2970,7 @@ mod tests {
                     relative_path: "src/a.rs".to_string(),
                     line_number: 3,
                     original: Some("kept line".to_string()),
+                    replacement: Some("kept line, fixed".to_string()),
                 },
                 QuotedLineStatus::StillMatches,
             ),
@@ -2918,6 +2979,7 @@ mod tests {
                     relative_path: "src/a.rs".to_string(),
                     line_number: 4,
                     original: Some("old text".to_string()),
+                    replacement: None,
                 },
                 QuotedLineStatus::Mismatched {
                     current: "new text".to_string(),
@@ -2928,6 +2990,7 @@ mod tests {
                     relative_path: "src/b.rs".to_string(),
                     line_number: 9,
                     original: Some("was here".to_string()),
+                    replacement: None,
                 },
                 QuotedLineStatus::LineMissing,
             ),
@@ -2936,6 +2999,7 @@ mod tests {
                     relative_path: "big.rs".to_string(),
                     line_number: 1,
                     original: Some("over the cap".to_string()),
+                    replacement: None,
                 },
                 QuotedLineStatus::NotRead,
             ),
@@ -2944,6 +3008,7 @@ mod tests {
                     relative_path: "src/c.rs".to_string(),
                     line_number: 2,
                     original: Some("never disclosed".to_string()),
+                    replacement: None,
                 },
                 QuotedLineStatus::Undisclosed,
             ),
@@ -2952,6 +3017,7 @@ mod tests {
                     relative_path: "src/c.rs".to_string(),
                     line_number: 5,
                     original: None,
+                    replacement: None,
                 },
                 QuotedLineStatus::NothingQuoted,
             ),
@@ -2963,6 +3029,19 @@ mod tests {
         assert!(headline.contains("1 not at the cited line"), "{headline}");
         // Undisclosed and nothing-quoted are unverified, never wrong quotes.
         assert!(headline.contains("3 unverified"), "{headline}");
+        // The complete pair is listed as the change itself, original -> replacement.
+        assert!(
+            body.contains("src/a.rs:3: kept line -> kept line, fixed"),
+            "{body}"
+        );
+        // A pair with no single replacement - a repeated citation, a partial
+        // suggestion, or an inline reply - is stated as no complete change, never
+        // shown as an arrow the reply never gave.
+        assert!(
+            body.contains("no complete, unambiguous change was given"),
+            "{body}"
+        );
+        assert!(!body.contains("src/a.rs:4: old text ->"), "{body}");
         // Every pair is listed once with its location.
         assert!(body.contains("src/a.rs:3:"), "{body}");
         assert!(body.contains("src/a.rs:4:"), "{body}");
@@ -2986,6 +3065,74 @@ mod tests {
         );
         assert!(body.contains("Nothing here was sent"), "{body}");
         assert!(body.contains("nothing was changed"), "{body}");
+    }
+
+    #[test]
+    fn a_reminder_for_the_same_location_does_not_double_the_line() {
+        // The reported failure: one exact fenced pair, then a bare task reminder naming
+        // the same `path:line`. The reminder fenced nothing, so the window must show the
+        // pair once with its change and count that line once - not list the location
+        // twice, once matching and once with nothing attributed.
+        let checks = vec![
+            (
+                NamedQuote {
+                    relative_path: "docs/guide.md".to_string(),
+                    line_number: 1,
+                    original: Some("Shortcut one".to_string()),
+                    replacement: Some("Shortcut one, expanded".to_string()),
+                },
+                QuotedLineStatus::StillMatches,
+            ),
+            (
+                NamedQuote {
+                    relative_path: "docs/guide.md".to_string(),
+                    line_number: 1,
+                    original: None,
+                    replacement: None,
+                },
+                QuotedLineStatus::NothingQuoted,
+            ),
+        ];
+        let (headline, body) = quoted_line_check_texts(&checks);
+        // One line re-checked, one still matching: the reminder is not counted.
+        assert!(
+            headline.contains("Re-checked 1 quoted line(s)"),
+            "{headline}"
+        );
+        assert!(headline.contains("1 still equal the quote"), "{headline}");
+        assert!(headline.contains("0 unverified"), "{headline}");
+        assert!(
+            body.contains("docs/guide.md:1: Shortcut one -> Shortcut one, expanded"),
+            "{body}"
+        );
+        assert_eq!(body.matches("docs/guide.md:1:").count(), 1, "{body}");
+        // The reminder entry is not shown as a second, unverified pair either.
+        assert!(
+            !body.contains("no complete, unambiguous change was given"),
+            "{body}"
+        );
+
+        // A nearby case: two entries for the same location that both fenced a pair stay
+        // two lines of their own, because nothing here merges distinct citations of
+        // different paths or lines.
+        let distinct = vec![(
+            NamedQuote {
+                relative_path: "docs/guide.md".to_string(),
+                line_number: 2,
+                original: None,
+                replacement: None,
+            },
+            QuotedLineStatus::NothingQuoted,
+        )];
+        let (headline_distinct, body_distinct) = quoted_line_check_texts(&distinct);
+        assert!(
+            headline_distinct.contains("Re-checked 1 quoted line(s)"),
+            "{headline_distinct}"
+        );
+        assert!(
+            body_distinct.contains("no complete, unambiguous change was given"),
+            "{body_distinct}"
+        );
     }
 
     #[test]

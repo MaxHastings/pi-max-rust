@@ -18,12 +18,14 @@ fn hit(path: &str, line: usize, text: &str) -> SearchMatch {
     }
 }
 
-/// One quoted before-line a reply named, with its fenced original.
+/// One quoted before-line a reply named, with its fenced original and no
+/// replacement: the shape a partial suggestion or an unrecognizable quote leaves.
 fn quote(path: &str, line: usize, original: &str) -> NamedQuote {
     NamedQuote {
         relative_path: path.to_string(),
         line_number: line,
         original: Some(original.to_string()),
+        replacement: None,
     }
 }
 
@@ -501,4 +503,242 @@ fn a_span_with_no_before_after_distinction_is_never_a_match() {
     assert_eq!(checks[0].1, QuotedLineStatus::NothingQuoted);
     // The file does hold that text, but nothing here attributes it as an original.
     assert_ne!(checks[0].1, QuotedLineStatus::StillMatches);
+}
+
+/// The reported gap: a review carrying only the original could not say what the
+/// reply would actually replace it with. Each named quote now carries the **single**
+/// fenced replacement for its own `path:line`, and an inline reply - the wording sat
+/// in prose - carries no replacement at all, so nothing is attributed there either.
+#[test]
+fn an_inline_reply_carries_no_replacement_while_a_fenced_pair_carries_one() {
+    let inline =
+        "The wording at `docs/guide.md:1` currently reads `Shortcut one` and would become `New`.";
+    let named = quoted_lines_named_by(inline);
+    assert_eq!(named.len(), 1, "{named:?}");
+    // Nothing fenced: no original and no replacement, so the pair stays unverified.
+    assert_eq!(named[0].original, None);
+    assert_eq!(named[0].replacement, None);
+
+    // A nearby case: the same location with one fenced pair carries both halves.
+    let fenced = "The wording at `docs/guide.md:1`:\n```\nShortcut one\n```\n```\nNew\n```";
+    let named_fenced = quoted_lines_named_by(fenced);
+    assert_eq!(named_fenced.len(), 1, "{named_fenced:?}");
+    assert_eq!(named_fenced[0].original.as_deref(), Some("Shortcut one"));
+    assert_eq!(named_fenced[0].replacement.as_deref(), Some("New"));
+}
+
+/// The conflicting case the native window showed: two separate citations of the same
+/// `docs/guide.md:1`, the same original, different replacements. Each citation bounds
+/// its own span, so each alone looks like a complete change - two arrows, two
+/// "matching originals", and no way to say which replacement is *the* change. Every
+/// citation of a repeatedly cited location with disagreeing replacements now carries
+/// `None`, so the window reports no complete change instead. A span holding three
+/// blocks is the same problem inside one citation and is refused the same way.
+#[test]
+fn a_repeatedly_cited_location_with_conflicting_replacements_names_no_change() {
+    let reply = concat!(
+        "First, the wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nFirst replacement\n```\n",
+        "Second, the wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nSecond replacement\n```"
+    );
+    let named = quoted_lines_named_by(reply);
+    assert_eq!(named.len(), 2, "{named:?}");
+    // Both citations attributed the same original from their own span...
+    assert_eq!(named[0].original.as_deref(), Some("Shortcut one"));
+    assert_eq!(named[1].original.as_deref(), Some("Shortcut one"));
+    // ...but neither replacement is reported: the reply gave two for one location.
+    assert_eq!(named[0].replacement, None, "{named:?}");
+    assert_eq!(named[1].replacement, None, "{named:?}");
+
+    // The original still gets a real verdict against the disclosed file, so dropping
+    // the unclear replacement does not drop the location.
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("docs")).expect("docs dir");
+    std::fs::write(dir.path().join("docs/guide.md"), "Shortcut one\n").expect("fixture");
+    let disclosed = vec![hit("docs/guide.md", 1, "Shortcut one")];
+    let checks = verify_quoted_lines(dir.path(), &named, &disclosed);
+    assert_eq!(checks[0].1, QuotedLineStatus::StillMatches);
+    assert_eq!(checks[1].1, QuotedLineStatus::StillMatches);
+
+    // A nearby case: the same location cited twice with the **same** replacement says
+    // nothing conflicting, so the replacement is still reported.
+    let agreeing = concat!(
+        "First, the wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nThe one replacement\n```\n",
+        "Again, the wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nThe one replacement\n```"
+    );
+    let named_agreeing = quoted_lines_named_by(agreeing);
+    assert_eq!(named_agreeing.len(), 2, "{named_agreeing:?}");
+    assert_eq!(
+        named_agreeing[0].replacement.as_deref(),
+        Some("The one replacement")
+    );
+    assert_eq!(
+        named_agreeing[1].replacement.as_deref(),
+        Some("The one replacement")
+    );
+
+    // Three blocks in one citation's span: two conflicting replacements inside one
+    // citation, refused the same way while the original stays attributed.
+    let several = concat!(
+        "Quote of the line to change, notes.txt:2:\n",
+        "```\nthe before line\n```\n",
+        "```\nthe first replacement\n```\n",
+        "```\nthe second replacement\n```"
+    );
+    let named_several = quoted_lines_named_by(several);
+    assert_eq!(named_several.len(), 1, "{named_several:?}");
+    assert_eq!(
+        named_several[0].original.as_deref(),
+        Some("the before line")
+    );
+    assert_eq!(named_several[0].replacement, None);
+}
+
+/// The reported failure: one exact fenced pair, then a bare reminder naming the same
+/// `path:line`. The reminder fenced nothing, so it is not a competing edit - it must
+/// not erase the only replacement, and the pair must still be shown once with its
+/// change. A repeat that fenced a *different* pair stays a genuine conflict.
+#[test]
+fn a_bare_reminder_for_the_same_location_does_not_erase_the_one_fenced_pair() {
+    let reply = concat!(
+        "The wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nShortcut one, expanded\n```\n",
+        "Task reminder: also update `docs/guide.md:1` when you make that change.\n"
+    );
+    let named = quoted_lines_named_by(reply);
+    assert_eq!(named.len(), 2, "{named:?}");
+    // The fenced citation keeps its pair; the reminder attributes nothing.
+    assert_eq!(named[0].original.as_deref(), Some("Shortcut one"));
+    assert_eq!(
+        named[0].replacement.as_deref(),
+        Some("Shortcut one, expanded"),
+        "the bare reminder erased the only replacement: {named:?}"
+    );
+    assert_eq!(named[1].original, None);
+    assert_eq!(named[1].replacement, None);
+
+    // The pair is still checkable, and the file's bytes are untouched.
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("docs")).expect("docs dir");
+    std::fs::write(dir.path().join("docs/guide.md"), "Shortcut one\n").expect("fixture");
+    let disclosed = vec![hit("docs/guide.md", 1, "Shortcut one")];
+    let checks = verify_quoted_lines(dir.path(), &named, &disclosed);
+    assert_eq!(checks[0].1, QuotedLineStatus::StillMatches);
+    assert_eq!(
+        std::fs::read(dir.path().join("docs/guide.md")).expect("read"),
+        b"Shortcut one\n"
+    );
+
+    // A nearby case: the reminder ordering reversed (reminder first) leaves the pair
+    // alone too, and a repeat that fenced a *second, different* pair is still a real
+    // conflict that clears the replacement.
+    let reminder_first = concat!(
+        "Task reminder: also update `docs/guide.md:1`.\n",
+        "The wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nShortcut one, expanded\n```"
+    );
+    let named_first = quoted_lines_named_by(reminder_first);
+    assert_eq!(named_first.len(), 2, "{named_first:?}");
+    // The reminder came first this time and still cleared nothing.
+    assert_eq!(named_first[0].replacement, None);
+    assert_eq!(
+        named_first[1].replacement.as_deref(),
+        Some("Shortcut one, expanded")
+    );
+
+    // A lone fence is fenced text, not a reminder: a complete pair followed by an
+    // alternative fenced replacement for the same line leaves the choice unresolved,
+    // even though no pair can be read from the second span.
+    let alternative = concat!(
+        "The wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nFirst replacement\n```\n",
+        "Or `docs/guide.md:1` this way instead:\n",
+        "```\nSecond replacement\n```"
+    );
+    let named_alternative = quoted_lines_named_by(alternative);
+    assert_eq!(named_alternative.len(), 2, "{named_alternative:?}");
+    // The second span fenced one block: a competing candidate, so neither replacement
+    // is shown as *the* change and the quoted original is still attributed.
+    assert_eq!(
+        named_alternative[0].original.as_deref(),
+        Some("Shortcut one")
+    );
+    assert_eq!(named_alternative[0].replacement, None);
+    assert_eq!(named_alternative[1].replacement, None);
+
+    // A nearby case where the repeat fenced nothing but is worded as a change stays a
+    // reminder: an inline alternative with no fence cannot compete with a fenced pair.
+    let inline_alternative = concat!(
+        "The wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nShortcut one, expanded\n```\n",
+        "Reminder only: also consider `docs/guide.md:1` later if needed.\n"
+    );
+    let named_inline = quoted_lines_named_by(inline_alternative);
+    assert_eq!(named_inline.len(), 2, "{named_inline:?}");
+    // The reminder trails the pair here, so the fenced pair is still named first and
+    // keeps its replacement: an inline alternative with no fence cannot compete.
+    assert_eq!(named_inline[0].original.as_deref(), Some("Shortcut one"));
+    assert_eq!(
+        named_inline[0].replacement.as_deref(),
+        Some("Shortcut one, expanded"),
+        "the inline reminder erased the only replacement: {named_inline:?}"
+    );
+    assert_eq!(named_inline[1].original, None);
+    assert_eq!(named_inline[1].replacement, None);
+
+    let genuine_conflict = concat!(
+        "The wording at `docs/guide.md:1`:\n",
+        "```\nShortcut one\n```\n",
+        "```\nFirst replacement\n```\n",
+        "Task reminder: also try `docs/guide.md:1` this way:\n",
+        "```\nShortcut one\n```\n",
+        "```\nSecond replacement\n```"
+    );
+    let named_conflict = quoted_lines_named_by(genuine_conflict);
+    assert_eq!(named_conflict.len(), 2, "{named_conflict:?}");
+    // Both fenced pairs disagree, so neither is shown as the change.
+    assert_eq!(named_conflict[0].replacement, None);
+    assert_eq!(named_conflict[1].replacement, None);
+    // The quoted original is still attributed and still re-checked.
+    assert_eq!(named_conflict[0].original.as_deref(), Some("Shortcut one"));
+}
+
+/// A partial suggestion: the replacement fence carries more than one line, so there
+/// is no single replacement for that `path:line`. The original is still attributed and
+/// the line is still re-checked, but nothing is reported as the change.
+#[test]
+fn a_partial_suggestion_with_a_multi_line_replacement_names_no_single_replacement() {
+    let reply = concat!(
+        "Quote of the line to change, notes.txt:3:\n",
+        "```\nthe before line\n```\n",
+        "```\npart one\npart two\n```"
+    );
+    let named = quoted_lines_named_by(reply);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].original.as_deref(), Some("the before line"));
+    // Several candidate lines in one fence: no single replacement is attributed.
+    assert_eq!(named[0].replacement, None);
+
+    // The check itself is unchanged: the attributed original still gets a real verdict
+    // against the file, and the file's bytes are untouched.
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("notes.txt"), "one\ntwo\nthe before line\n").expect("fixture");
+    let disclosed = vec![hit("notes.txt", 3, "the before line")];
+    let checks = verify_quoted_lines(dir.path(), &named, &disclosed);
+    assert_eq!(checks[0].1, QuotedLineStatus::StillMatches);
+    assert_eq!(
+        std::fs::read(dir.path().join("notes.txt")).expect("file still readable"),
+        b"one\ntwo\nthe before line\n"
+    );
 }
