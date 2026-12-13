@@ -67,8 +67,10 @@
 //! the terminal. "Correct the proposal" opens a correction box with the proposal
 //! verbatim above the editable box, and a non-blank typed correction opens a fresh
 //! send-consent window naming the URL, model, direction, hit lines, the proposal
-//! being corrected and the typed correction - only an explicit Send there runs one
-//! follow-up turn over the same snapshot with `follow_up`, and the corrected reply
+//! being corrected and the typed correction, with the app-added exact-change shape
+//! ask [`correction_ask_request`] appended after the reviewer's own words and
+//! labelled as app-added so the consent keeps the two apart - only an explicit
+//! Send there runs one follow-up turn over the same snapshot with `follow_up`, and the corrected reply
 //! is read in the same proposal window even when no `Task:` line parsed, shown as
 //! `Task: none` with the explanation verbatim, so the actual before and after stay
 //! readable without retyping the goal or naming source lines; Cancel in either
@@ -180,6 +182,24 @@ use pi_max::{
     review_task_search_consent, save_approved_task, search_workspace_text, verify_quoted_lines,
     ProjectGoal, SearchMatch,
 };
+
+const CORRECTION_ASK_LABEL: &str = "[Added by the app after your correction, not typed by you:] ";
+
+/// The lead [`PROPOSAL_ASK_REQUEST`] opens with: it says no correction was typed,
+/// which would be false for a correction, so only the shape after it is reused.
+const PROPOSAL_ASK_LEAD: &str =
+    "The reviewer asked for the exact change without typing a correction. ";
+
+fn correction_ask_request() -> String {
+    let shape = PROPOSAL_ASK_REQUEST
+        .strip_prefix(PROPOSAL_ASK_LEAD)
+        .unwrap_or(PROPOSAL_ASK_REQUEST);
+    format!("{CORRECTION_ASK_LABEL}{shape}")
+}
+
+fn correction_typed(typed: &str) -> String {
+    format!("{typed}\n\n{}", correction_ask_request())
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -547,13 +567,20 @@ fn read_proposals(
             Some(ProposalReview::Correction { typed, proposal }) => {
                 // The verbatim the box showed is reused as the resend, so it is
                 // assembled once and nothing is printed until the run resolves. The
-                // follow-up and the words naming its pieces are built together from
-                // the preserved exchange, so the consent, the Send line and the stop
-                // line name the same pieces.
+                // exact-change shape ask rides on the typed field *after* the
+                // reviewer's own words, labelled by its own text, so the consent
+                // window keeps the reviewer's exact words and the app-added ask
+                // distinguishable. The follow-up and the words naming its pieces are
+                // built together from the preserved exchange, so the consent, the
+                // Send line and the stop line name the same pieces.
+                let typed_with_ask = correction_typed(&typed);
                 current = match send_follow_up(
                     snapshot,
-                    FollowUp::correcting(&proposal, &typed, clarified_pair(clarification)),
-                    &continuation_pieces("the typed correction", clarification),
+                    FollowUp::correcting(&proposal, &typed_with_ask, clarified_pair(clarification)),
+                    &continuation_pieces(
+                        "the typed correction and the app-added ask",
+                        clarification,
+                    ),
                     config,
                     saved_note,
                 ) {
@@ -1355,6 +1382,53 @@ mod tests {
         assert!(ask_body.contains(PROPOSAL_ASK_REQUEST), "{ask_body}");
         assert!(ask_pieces.contains("the ask text"), "{ask_pieces}");
         assert!(!ask_pieces.contains("typed correction"), "{ask_pieces}");
+    }
+
+    #[test]
+    fn the_correction_carries_the_app_added_ask_and_the_consent_names_both() {
+        let before = pi_max::review::proposal_verbatim(
+            "The replacement was in the explanation.",
+            Some("run the suite with cargo test"),
+            TaskLine::Accepted,
+        );
+        let correction = "Keep the search window's focus.";
+
+        let typed = correction_typed(correction);
+        let ask = correction_ask_request();
+        let follow = FollowUp::correcting(&before, &typed, None);
+
+        assert_eq!(follow.typed, format!("{correction}\n\n{ask}"));
+
+        // The one copy of the instruction: the ask is the app label plus the shape
+        // after the ask-click lead in PROPOSAL_ASK_REQUEST. If that lead moves, the
+        // strip fails here instead of quietly sending a second, false lead.
+        let shape = PROPOSAL_ASK_REQUEST
+            .strip_prefix(PROPOSAL_ASK_LEAD)
+            .expect("the ask-click text leads with its own lead");
+        assert_eq!(ask, format!("{CORRECTION_ASK_LABEL}{shape}"));
+        assert!(
+            ask.contains("each location") && ask.contains("path:line"),
+            "{ask}"
+        );
+        assert!(ask.contains("not typed by you"), "{ask}");
+        assert!(!ask.contains("without typing a correction"), "{ask}");
+
+        // The consent body names the ask, the correction and the proposal verbatim,
+        // with one explicit Send and Cancel sending nothing.
+        let (headline, body) = pi_max::review::send_consent_texts_with_answer(
+            "https://example.invalid",
+            "demo-model",
+            "The direction, verbatim.",
+            &["src".to_string()],
+            &[],
+            0,
+            follow,
+        );
+        assert!(body.contains(&typed), "{body}");
+        assert!(body.contains("whichever parts are yours and whichever the app added"));
+        assert!(body.contains(&before), "{body}");
+        assert!(headline.contains("Send"), "{headline}");
+        assert!(body.contains("Cancel or Escape sends nothing"), "{body}");
     }
 
     /// The local-only case: with no chat configuration the missing setting is named as the

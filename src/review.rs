@@ -815,14 +815,16 @@ pub fn send_consent_texts(
 
 /// The same wording as [`send_consent_texts`], plus the follow-up conversation:
 /// when the request continues the model's question or the proposal the reviewer is
-/// correcting, the model's earlier text and the reviewer's typed answer, typed
-/// correction or ask text - the text the "Ask for the exact change" click adds,
-/// [`PROPOSAL_ASK_REQUEST`] - are named verbatim alongside the direction, the
-/// entry names and the hit lines - the request carries both, so the reviewer
-/// sees every piece of conversation text that would leave the machine before
-/// the send. A follow-up carrying a preserved `clarification` names that earlier
-/// question and the answer already given to it as well, verbatim, because the
-/// request carries them too.
+/// correcting, the model's earlier text and the follow-up message - the answer,
+/// correction or ask text on it, whichever parts the reviewer typed and whichever
+/// parts the app adds - are named verbatim alongside the direction, the entry
+/// names and the hit lines - the request carries both, so the reviewer sees every
+/// piece of conversation text that would leave the machine before the send. The
+/// heading names both origins without claiming the reviewer typed text the app
+/// added, and without crediting the "Ask for the exact change" click for text a
+/// correction brought. A follow-up carrying a preserved `clarification` names that
+/// earlier question and the answer already given to it as well, verbatim, because
+/// the request carries them too.
 pub fn send_consent_texts_with_answer(
     url: &str,
     model: &str,
@@ -846,8 +848,9 @@ pub fn send_consent_texts_with_answer(
 /// The shared send-consent wording builder: `follow_up` is `None` for a
 /// first-turn request and `Some(follow_up)` for a follow-up that resends the
 /// model's earlier text - its question, or the proposal being corrected - together
-/// with the reviewer's typed answer or correction, and with the preserved earlier
-/// question and answer when the follow-up carries one.
+/// with the reviewer's answer, correction or ask text - some of it the reviewer's
+/// own, some of it added by the app - and with the preserved earlier question and
+/// answer when the follow-up carries one.
 fn send_consent_body(
     url: &str,
     model: &str,
@@ -914,9 +917,9 @@ fn send_consent_body(
             "The model's earlier text from the turn you are answering or correcting - its \n\
              question or proposal - sent verbatim again in this request:\n\
              {earlier}\n\n\
-             Your answer, correction or ask text - typed by you, or the text the \
-             \"Ask for the exact change\" click adds - sent verbatim, exactly as it \
-             will be sent:\n\
+             Your message on this follow-up, sent verbatim, exactly as it will be sent - \
+             the answer, correction or ask text on it, whichever parts are yours and \
+             whichever the app added:\n\
              {typed}\n\n",
             earlier = follow_up.earlier,
             typed = follow_up.typed
@@ -1023,8 +1026,8 @@ pub fn send_consent_window_with_answer(
     }
     if follow_up.is_some() {
         informative.push_str(
-            " The model's earlier text and your typed answer, correction or ask text are \
-             listed verbatim in the panel below as well.",
+            " The model's earlier text and your message on this follow-up are listed \
+             verbatim in the panel below as well.",
         );
     }
     // The preserved clarification is named in the body too, so the reviewer knows
@@ -1067,12 +1070,13 @@ pub fn review_send_consent(
 
 /// The same send-consent window for a follow-up turn: `follow_up` carries the
 /// model's earlier text (its question, or the proposal the reviewer is correcting),
-/// the reviewer's typed answer, typed correction or ask text, and the preserved earlier question and
-/// answer when the run already answered one, and every piece is named verbatim in
-/// the listing, so nothing leaves the machine before the reviewer has seen the
-/// URL, the model, the direction, the hit lines, the earlier text, the typed text
-/// and the preserved clarification together - every piece the follow-up request
-/// actually carries.
+/// the follow-up message - the reviewer's answer, correction or ask text, and any
+/// text the app adds around it - and the preserved earlier question and answer when
+/// the run already answered one, and every piece is named verbatim in the listing,
+/// so nothing leaves the machine before the reviewer has seen the URL, the model,
+/// the direction, the hit lines, the earlier text, the follow-up message and the
+/// preserved clarification together - every piece the follow-up request actually
+/// carries.
 pub fn review_send_consent_with_answer(
     url: &str,
     model: &str,
@@ -1287,6 +1291,10 @@ const PROPOSAL_ASK_BUTTON: &str = "Ask for the exact change";
 /// already gave. The ask is plural and per location: a proposal can touch more
 /// than one place, so the request asks for the change at **each** location the
 /// proposal touches, not just one.
+///
+/// Its shape is the shape other continuations can ask for too, so a caller that
+/// appends its own exact-change text keeps this wording and does not paraphrase a
+/// second one.
 ///
 /// It asks for the shape [`crate::quoted_lines_named_by`] reads, because the
 /// check attributes nothing else: prose written inline - the before-line in one
