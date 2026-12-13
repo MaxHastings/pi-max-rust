@@ -11,10 +11,12 @@ struct InvestigationSheet: View {
     @State private var files: [[String]] = []
     @State private var selection = -1
     @State private var reading = false
+    @State private var adding = false
     @State private var error = ""
 
     private func read() {
-        let input = ["op":"snapshot", "root":root, "folder":folder, "suffix":suffix, "answer":question]
+        let input = ["op":"snapshot", "root":root, "folder":folder, "suffix":suffix, "answer":question,
+                     "scope": review["scope"] ?? ""]
         reading = true
         error = ""
         Task {
@@ -29,6 +31,7 @@ struct InvestigationSheet: View {
             selection = -1
             files = items
             review = result
+            adding = false
         }
     }
 
@@ -42,7 +45,7 @@ struct InvestigationSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Investigate").font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
-            if let prompt = review["prompt"], let scope = review["scope"] {
+            if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
                 Text("Up to 6 requests of 16,000 bytes each, including earlier results. No new requests after 90 seconds. No commands or changes. This starts a separate conversation without Direction or the saved plan.")
@@ -60,7 +63,13 @@ struct InvestigationSheet: View {
                     }.background(.background).id(selection)
                 }
                 HStack {
-                    Button("Change scope", action: forget)
+                    Button("Add folder…") {
+                        folder = ""
+                        suffix = ""
+                        error = ""
+                        adding = true
+                    }.disabled(files.count >= 12)
+                    Button("Start over", action: forget)
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
                     Button("Allow and investigate") { begin(prompt, scope) }.buttonStyle(.borderedProminent)
@@ -70,8 +79,11 @@ struct InvestigationSheet: View {
                 ScrollView {
                     Text(verbatim: question).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: 115)
+                if adding {
+                    Text("Keeping \(files.count) files as previously read. Review the combined scope before sharing.").bold()
+                }
                 Text("Choose one folder and file extension. Read locally takes an in-memory snapshot of matching text files directly in that folder. Use . for the project root.")
-                Text("Up to 12 files, 512 KiB total. Skips hidden files and links. No subfolders. Nothing goes to Qwen until you review and allow the scope.").foregroundStyle(.secondary)
+                Text("Across all folders, up to 12 files and 512 KiB total. Skips hidden files and links. No subfolders. Nothing goes to Qwen until you review and allow the scope.").foregroundStyle(.secondary)
                 HStack {
                     TextField("Project folder", text: $folder).accessibilityLabel("Investigation folder")
                     TextField("Extension, e.g. rs", text: $suffix).accessibilityLabel("Investigation extension")
@@ -82,6 +94,7 @@ struct InvestigationSheet: View {
                     if reading { ProgressView().controlSize(.small) }
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
+                    if adding { Button("Back to review") { adding = false; error = "" } }
                     Button("Read locally", action: read).buttonStyle(.borderedProminent)
                         .disabled(folder.isEmpty || suffix.isEmpty)
                 }

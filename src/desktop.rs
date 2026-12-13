@@ -197,6 +197,26 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.check = Some(check::Run::start(check, input)?);
         return Ok(json!({}));
     }
+    if op == "snapshot" {
+        if state.review.is_some() || state.edit.is_some() {
+            return Err("Finish the file review first.".into());
+        }
+        let previous = state.investigation.as_ref();
+        let scope = field("scope")?;
+        if !previous.map_or_else(|| scope.is_empty(), |s| s.matches(scope)) {
+            return Err("Review the scope again.".into());
+        }
+        let snapshot = investigation::Snapshot::read(
+            PathBuf::from(field("root")?).as_path(),
+            field("folder")?,
+            field("suffix")?,
+            previous,
+        )?;
+        let details = snapshot.preview(field("answer")?)?;
+        state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
+        state.investigation = Some(snapshot);
+        return Ok(details);
+    }
     let snapshot = state.investigation.take();
     let preview = state.preview.take();
     // A correction preview keeps the current review until Send. Going back
@@ -226,17 +246,6 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if op == "cancel" {
         return Ok(json!({}));
-    }
-    if op == "snapshot" {
-        let snapshot = investigation::Snapshot::read(
-            PathBuf::from(field("root")?).as_path(),
-            field("folder")?,
-            field("suffix")?,
-        )?;
-        let details = snapshot.preview(field("answer")?)?;
-        state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
-        state.investigation = Some(snapshot);
-        return Ok(details);
     }
     if op == "ask" {
         state.fresh = true;

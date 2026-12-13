@@ -18,10 +18,17 @@ const WINDOW: Duration = Duration::from_secs(90);
 pub(super) struct Snapshot {
     files: Vec<(String, String)>,
     id: String,
+    project: (u64, u64),
+    folders: HashSet<(u64, u64, String)>,
 }
 
 impl Snapshot {
-    pub(super) fn read(root: &Path, folder: &str, extension: &str) -> Result<Self, String> {
+    pub(super) fn read(
+        root: &Path,
+        folder: &str,
+        extension: &str,
+        previous: Option<&Self>,
+    ) -> Result<Self, String> {
         if !root.is_absolute()
             || root.canonicalize().ok().as_deref() != Some(root)
             || !displayable(folder)
@@ -36,10 +43,24 @@ impl Snapshot {
         } else {
             folder
         };
-        let dir = evidence::directory(root, prefix)?;
-        let mut files = Vec::new();
-        let mut remaining = MAX_BYTES;
         let fail = |e: std::io::Error| e.to_string();
+        let meta = root.metadata().map_err(fail)?;
+        let project = (meta.dev(), meta.ino());
+        if previous.is_some_and(|prior| prior.project != project) {
+            return Err("Project changed. Start a new investigation.".into());
+        }
+        let dir = evidence::directory(root, prefix)?;
+        let mut files = previous
+            .map(|prior| prior.files.clone())
+            .unwrap_or_default();
+        let kept = files.len();
+        let mut remaining = MAX_BYTES - files.iter().map(|(_, text)| text.len()).sum::<usize>();
+        // Different spellings can point at the same folder on macOS.
+        let meta = dir.metadata().map_err(fail)?;
+        let mut folders = previous.map(|s| s.folders.clone()).unwrap_or_default();
+        if !folders.insert((meta.dev(), meta.ino(), extension.to_owned())) {
+            return Err("That folder and extension are already included.".into());
+        }
         for (i, entry) in fs::read_dir(&dir).map_err(fail)?.enumerate() {
             if i >= 500 {
                 return Err("Choose a folder with at most 500 entries.".into());
@@ -83,13 +104,15 @@ impl Snapshot {
             remaining -= text.len();
             files.push((name.to_owned(), text));
         }
-        if files.is_empty() {
+        if files.len() == kept {
             return Err("No matching files in that folder.".into());
         }
-        files.sort_unstable();
+        files[kept..].sort_unstable();
         static ID: AtomicU64 = AtomicU64::new(1);
         Ok(Self {
             files,
+            project,
+            folders,
             id: ID.fetch_add(1, Ordering::Relaxed).to_string(),
         })
     }
@@ -282,6 +305,8 @@ mod tests {
                 "fn cache_entry() { hidden_body(); }\nfn unrelated() {}".into(),
             )],
             id: "1".into(),
+            project: (0, 0),
+            folders: HashSet::new(),
         };
         let preview = snap.preview("How is the cache used?").unwrap();
         let prompt = preview["prompt"].as_str().unwrap();
@@ -300,14 +325,14 @@ mod tests {
         fs::hard_link(root.join("other.txt"), root.join("hard.rs")).unwrap();
         symlink(&root, root.join("dir")).unwrap();
         for folder in ["dir", "..", "/", ""] {
-            assert!(Snapshot::read(&root, folder, "rs").is_err());
+            assert!(Snapshot::read(&root, folder, "rs", None).is_err());
         }
-        let snap = Snapshot::read(&root, ".", "rs").unwrap();
+        let snap = Snapshot::read(&root, ".", "rs", None).unwrap();
         assert_eq!(snap.files.len(), 1);
         let details = snap.preview("question").unwrap();
         assert!(snap.matches(details["scope"].as_str().unwrap()));
         fs::write(root.join("a.rs"), "changed").unwrap();
-        let fresh = Snapshot::read(&root, ".", "rs").unwrap();
+        let fresh = Snapshot::read(&root, ".", "rs", None).unwrap();
         assert!(!fresh.matches(details["scope"].as_str().unwrap()));
         let mut round = 0;
         let result = snap
@@ -342,13 +367,46 @@ mod tests {
     }
 
     #[test]
+    fn adding_a_folder_keeps_old_bytes_and_requires_a_new_consent() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let nested = root.join("child");
+        fs::create_dir(&nested).unwrap();
+        fs::write(root.join("first.md"), "needle first").unwrap();
+        fs::write(nested.join("second.rs"), "needle second").unwrap();
+        let original = Snapshot::read(&root, ".", "md", None).unwrap();
+        fs::write(root.join("first.md"), "changed on disk").unwrap();
+        let add =
+            |dir: &Path, folder: &str, ext: &str| Snapshot::read(dir, folder, ext, Some(&original));
+        assert!(add(&nested, ".", "rs").is_err());
+        assert!(add(&root, ".", "md").is_err());
+        let combined = add(&root, "child", "rs").unwrap();
+        assert!(!combined.matches(&original.id));
+        if root.join("CHILD").exists() {
+            assert!(Snapshot::read(&root, "CHILD", "rs", Some(&combined)).is_err());
+        }
+        let hits = combined.lookup(&[json!("find"), json!("needle")]).unwrap();
+        assert!(hits.contains("needle first") && hits.contains("needle second"));
+        assert!(!original.preview("question").unwrap()["files"]
+            .as_str()
+            .unwrap()
+            .contains("second"));
+        fs::write(nested.join("second.rs"), "x".repeat(MAX_BYTES)).unwrap();
+        assert!(add(&root, "child", "rs").is_err());
+        for i in 0..12 {
+            fs::write(nested.join(format!("{i}.txt")), "ok").unwrap();
+        }
+        assert!(add(&root, "child", "txt").is_err());
+    }
+
+    #[test]
     fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
         fs::write(root.join("file.rs"), "x".repeat(MAX_BYTES + 1)).unwrap();
-        assert!(Snapshot::read(&root, ".", "rs").is_err());
+        assert!(Snapshot::read(&root, ".", "rs", None).is_err());
         fs::write(root.join("file.rs"), "line\n".repeat(1000)).unwrap();
-        let snap = Snapshot::read(&root, ".", "rs").unwrap();
+        let snap = Snapshot::read(&root, ".", "rs", None).unwrap();
         for unsupported in [
             "<tool_call>find</tool_call>",
             r#"{"finish":true,"lookup":["read",1,1]}"#,
@@ -394,6 +452,6 @@ mod tests {
         for i in 0..12 {
             fs::write(root.join(format!("{i}.rs")), "new").unwrap();
         }
-        assert!(Snapshot::read(&root, ".", "rs").is_err());
+        assert!(Snapshot::read(&root, ".", "rs", None).is_err());
     }
 }

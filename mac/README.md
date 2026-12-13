@@ -17,8 +17,12 @@ text. Chat, Build and Maintain have no write or command tools.
 Type a new question with Include saved plan off and choose Investigate.
 Choose one project folder and one extension. Read locally takes a snapshot
 of the matching direct children. No network call happens at this stage.
-The folder can contain up to 500 entries. Up to 12 ordinary UTF-8 LF files
-can total 512 KiB. Hidden paths, target, links and nested files are excluded.
+Use Add folder to include another folder or extension from this project.
+Each Read locally keeps earlier snapshots unchanged. Back to review keeps
+the previous scope after a failed addition. Start over drops all snapshots.
+Each folder can contain up to 500 entries. The combined scope is limited
+to 12 ordinary UTF-8 LF files totaling 512 KiB. Hidden paths, target,
+links and nested files are excluded.
 
 Review the first request and choose file names to inspect the snapshots.
 Cancel discards them. Allow and investigate authorizes the configured model
