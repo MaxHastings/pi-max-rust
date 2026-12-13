@@ -397,6 +397,14 @@ scrollable note on opening. It is a local record that may be stale.
 View plan opens it for editing. Once conversation starts, the sidebar
 shows a short preview with the same actions.
 
+After a proposal copy check completes, **Add to plan** on that proposal
+can record its command, time, exit status and reported counts once you
+apply, discard or request a revision. Only checks of that proposal appear
+there. A revision needs its own check. The draft omits output, source and
+correction notes. You can include the original request even after discarding
+a proposal. A check on a copy cannot establish that the working
+project passes. Discarded proposals cannot be restored from a plan.
+
 After a successful write, Add to plan opens a draft with the relative file
 name, line counts and locations from the reviewed diff, the readback result
 and the previous plan. **Write verified** shows the Mac’s local time when

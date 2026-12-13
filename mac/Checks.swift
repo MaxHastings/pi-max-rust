@@ -9,15 +9,15 @@ struct CheckRequest {
 
 struct ProposalCheck: View {
     let review: String
-    let finish: (String, String?) -> Void
+    let finish: (String, String?, String?) -> Void
     @State private var details: Fields?
     @State private var error = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         if let details {
-            CheckSheet(request: CheckRequest(details: details, file: nil, appliedProgress: nil, originalRequest: nil)) { record, excerpt, _, _ in
-                finish(record, excerpt)
+            CheckSheet(request: CheckRequest(details: details, file: nil, appliedProgress: nil, originalRequest: nil)) { record, excerpt, progress, _ in
+                finish(record, excerpt, progress)
             }
         } else {
             VStack(alignment: .leading, spacing: 15) {
@@ -82,7 +82,8 @@ struct CheckSheet: View {
         let progress: String?
         if let completed, let command = details["command"] {
             let applied = request.appliedProgress.map { $0 + "\n\n" } ?? ""
-            progress = applied + "Local check · \(completed.formatted())\n\(command)\n\(status)\nThis records the run only. Coverage and current files are unverified."
+            let label = proposal ? "Proposal copy check" : "Local check"
+            progress = applied + label + " · \(completed.formatted())\n\(command)\n\(status)\nThis records the run only. Coverage and current files are unverified."
         } else {
             progress = nil
         }

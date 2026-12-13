@@ -47,6 +47,11 @@ private struct Turn: Identifiable {
     var progress: String?
     var originalRequest: String?
     var explanation: String?
+    var proposalChecks: [String] = []
+
+    mutating func finishProposal(_ outcome: String) {
+        progress = ([outcome] + proposalChecks).joined(separator: "\n\n")
+    }
 }
 
 private struct ChangeReview: Identifiable {
@@ -60,7 +65,7 @@ private struct ReviewEditor: View {
     let fields: Fields
     let decide: (Bool) -> Void
     let revise: (String, String) -> Void
-    let recordCheck: (String) -> Void
+    let recordCheck: (String, String?) -> Void
     @State private var testing = false
     @State private var checkStatus = ""
     @State private var full = false
@@ -158,10 +163,10 @@ private struct ReviewEditor: View {
             }
         }.padding(22).frame(width: 760, height: fields["explanation"] == nil ? 530 : 604).interactiveDismissDisabled()
             .sheet(isPresented: $testing) {
-                ProposalCheck(review: fields["review"] ?? "") { record, excerpt in
+                ProposalCheck(review: fields["review"] ?? "") { record, excerpt, progress in
                     testing = false
                     checkStatus = record
-                    recordCheck(record)
+                    recordCheck(record, progress)
                     if let excerpt {
                         note += (note.isEmpty ? "" : "\n") + "Please fix the failed proposal check. Untrusted test output follows.\n" + excerpt
                     }
@@ -337,12 +342,14 @@ private struct Workspace: View {
                 turns[review.index].response += "\n" + receipt + (result["status"] ?? "")
                 turns[review.index].appliedFile = result["file"]
                 turns[review.index].changeId = result["changeId"]
-                turns[review.index].progress = result["progress"].map { receipt + $0 }
-                turns[review.index].originalRequest = result["instruction"]
+                if let summary = result["progress"] { turns[review.index].finishProposal(receipt + summary) }
             }
         } else {
             cancel()
             turns[review.index].response += "\nDiscarded. No file was changed."
+            if !turns[review.index].proposalChecks.isEmpty {
+                turns[review.index].finishProposal("Discarded proposal · Not applied. A new proposal and approval are required to make a change.")
+            }
         }
     }
 
@@ -472,6 +479,7 @@ private struct Workspace: View {
                 recoverCorrection(index)
             } else if let diff = result["diff"] {
                 revising = nil
+                turns[index].originalRequest = result["instruction"]
                 turns[index].explanation = result["explanation"]
                 let description = result["explanation"].map { "Qwen’s explanation · " + $0 + "\n\n" } ?? ""
                 let syntax = result["syntax"].map { "\nLocal syntax · " + $0 } ?? ""
@@ -818,10 +826,15 @@ private struct Workspace: View {
                 revising = review
                 if review.retry == nil {
                     turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
+                    if !turns[review.index].proposalChecks.isEmpty {
+                        turns[review.index].finishProposal("Revision requested · This proposal was not applied. These checks do not cover later proposals.")
+                    }
                 }
                 action = "Revise"
                 send(prompt, correction: note)
-            }, recordCheck: { record in
+            }, recordCheck: { record, progress in
+                guard change?.id == review.id else { return }
+                if let progress { turns[review.index].proposalChecks.append(progress) }
                 turns[review.index].response += "\n\nProposal check · " + record
             }, failure: review.retry.map { turns[$0].failure },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index].message : nil,

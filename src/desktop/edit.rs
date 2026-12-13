@@ -402,6 +402,7 @@ impl Review {
     pub(super) fn fields(&self) -> Value {
         let mut fields = json!({
             "review": self.id.to_string(),
+            "instruction": self.target.instruction,
             "path": self.target.pin.resolved(),
             "lines": format!("Lines · {} before · {} after", self.target.original.lines().count(), self.proposed.lines().count()),
             "diff": self.diff,
@@ -426,6 +427,7 @@ impl Review {
         let fields = self.fields();
         for key in [
             "review",
+            "instruction",
             "path",
             "diff",
             "proposed",
@@ -482,7 +484,7 @@ impl Review {
             json!({
                 "changeId": applied.id,
                 "verifiedAt": verified_at,
-                "status": "Applied. File contents match the reviewed change. No tests were run.",
+                "status": "Applied. File contents match the reviewed change. Applying did not run tests.",
                 "progress": format!("Applied a change to {}.\nReviewed diff · {}\nThe saved file matched the reviewed proposal at the time. Applying the edit did not run tests.", applied.file, self.stats),
                 "instruction": edit.instruction,
                 "file": applied.file,
@@ -857,6 +859,7 @@ mod tests {
         };
         for key in [
             "review",
+            "instruction",
             "path",
             "diff",
             "proposed",
@@ -870,6 +873,7 @@ mod tests {
             assert!(r.apply(&input).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), "before\nkeep");
         }
+        assert_eq!(review().fields()["instruction"], "change");
         let old = review();
         let approval = old.fields();
         fs::write(&path, "intervening").unwrap();
