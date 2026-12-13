@@ -76,8 +76,8 @@ impl Proposal {
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
                 .open(root.join(&name))
-                .map_err(|e| e.to_string())?;
-            let meta = input.metadata().map_err(|e| e.to_string())?;
+                .map_err(|e| format!("{name}: {e}"))?;
+            let meta = input.metadata().map_err(|e| format!("{name}: {e}"))?;
             if !meta.is_file() || meta.nlink() != 1 {
                 return Err(format!("Expected an ordinary unlinked file at {name}."));
             }
@@ -170,6 +170,20 @@ mod tests {
         assert!(Proposal::capture(&root, "1", "src/other.txt", "excluded", "after").is_err());
         fs::write(root.join("src/lib.rs"), "new work").unwrap();
         assert!(capture().is_err());
+    }
+
+    #[test]
+    fn unavailable_input_identifies_only_its_relative_path() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        fs::write(root.join("Cargo.toml"), "private contents").unwrap();
+        // Simulate a lockfile disappearing between preflight and opening.
+        let error = Proposal::capture(&root, "1", "Cargo.toml", "private contents", "after")
+            .err()
+            .unwrap();
+        assert!(error.starts_with("Cargo.lock: "));
+        assert!(!error.contains(root.to_str().unwrap()));
+        assert!(!error.contains("private contents"));
     }
 
     #[test]
