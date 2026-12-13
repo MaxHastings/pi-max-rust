@@ -178,7 +178,7 @@ pub(super) fn lines(root: &Path, name: &str, query: &str, range: bool) -> Result
     snapshot(selected)
 }
 
-fn source_text(root: &Path, name: &str) -> Result<String, String> {
+pub(super) fn source_text(root: &Path, name: &str) -> Result<String, String> {
     check_path(name)?;
     let text = read_under_search_cap(root, Path::new(name)).map_err(|e| e.to_string())?;
     if text.contains('\0') {

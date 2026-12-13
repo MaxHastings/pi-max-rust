@@ -1045,7 +1045,7 @@ const EDIT_BOUNDARY: &str = concat!(
 /// The prompt for one file's corrected text: the caller's instruction, the
 /// chosen file's name and its current content as untrusted data, and a request
 /// for the whole corrected file in one fenced block. No other file is mentioned.
-fn edit_prompt(relative: &Path, instruction: &str, current: &str) -> String {
+pub(crate) fn edit_prompt(relative: &Path, instruction: &str, current: &str) -> String {
     const INSTRUCTION_RULE: &str = concat!(
         "Follow the caller's instruction below: it is what the caller asked for, so make exactly the ",
         "change it asks for and nothing else. Do not substitute a different change of your own, and do ",
@@ -1202,7 +1202,7 @@ fn revision_prompt(
 /// silent partial proposal; only whitespace may follow the closing fence, and
 /// nothing but the fence itself may share its line. The text is also rejected
 /// when it is empty or over [`MAX_EDIT_PROPOSAL_LENGTH`] UTF-16 code units.
-fn parse_edit_reply(text: &str) -> Result<String, ProposalError> {
+pub(crate) fn parse_edit_reply(text: &str) -> Result<String, ProposalError> {
     // Walk the reply's lines with their offsets so the proposal can be sliced
     // out of the original text instead of rebuilt from normalized lines.
     let spans = line_spans(text);
@@ -1283,7 +1283,7 @@ fn is_bare_fence_line(line: &str) -> bool {
 /// [`MAX_EDIT_PROPOSAL_LENGTH`] as a check: its content is the proposal's and its
 /// breaks are the file's, so a reply that fit the limit in LF cannot come back as
 /// a larger CRLF proposal.
-fn preserve_formatting(current: &str, proposed: &str) -> Result<String, ProposalError> {
+pub(crate) fn preserve_formatting(current: &str, proposed: &str) -> Result<String, ProposalError> {
     let lines = line_endings(proposed);
     let current_lines = line_endings(current);
     if lines.len() != current_lines.len() {

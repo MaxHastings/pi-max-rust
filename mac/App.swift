@@ -103,6 +103,41 @@ private struct PlanEditor: View {
 
 }
 
+private struct ChangeReview: Identifiable {
+    let id = UUID()
+    let fields: Fields
+    let index: Int
+}
+
+private struct ReviewEditor: View {
+    let fields: Fields
+    let decide: (Bool) -> Void
+    @State private var full = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Review file change").font(.title2.bold())
+            Text(verbatim: fields["path"] ?? "").textSelection(.enabled)
+            Picker("Show", selection: $full) {
+                Text("Changes").tag(false)
+                Text("Proposed file").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 260)
+            ScrollView([.vertical, .horizontal]) {
+                Text(verbatim: fields[full ? "proposed" : "diff"] ?? "")
+                    .font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    .fixedSize().padding()
+            }.defaultScrollAnchor(.topLeading, for: .alignment)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
+            Text("Apply replaces this file in your project. No commands or tests will run.")
+            HStack {
+                Button("Discard change") { decide(false) }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Apply reviewed change") { decide(true) }.buttonStyle(.borderedProminent)
+            }
+        }.padding(22).frame(width: 760, height: 530).interactiveDismissDisabled()
+    }
+}
+
 private struct Workspace: View {
     @AppStorage("lastProject") private var lastProject = ""
     @State private var root = ""
@@ -112,6 +147,9 @@ private struct Workspace: View {
     @State private var plan: Fields = [:]
     @State private var editingPlan: PlanDraft?
     private var planText: String { plan["text"] ?? "" }
+    @State private var editingFile = false
+    @State private var target = ""
+    @State private var change: ChangeReview?
     @State private var request: Fields?
     @State private var activeTurn: UUID?
     private var busy: Bool { activeTurn != nil }
@@ -137,6 +175,8 @@ private struct Workspace: View {
         saved = result["text"] ?? ""
         text = saved
         revision = result["revision"] ?? ""
+        editingFile = false
+        target = ""
         turns = []
         answer = ""
         canReply = false
@@ -181,9 +221,43 @@ private struct Workspace: View {
         }
     }
 
+    private func chooseTarget() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: root)
+        panel.resolvesAliases = false
+        panel.prompt = "Select file"
+        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        guard path.hasPrefix(prefix) else {
+            target = ""
+            error = "Choose a file in this project."
+            return
+        }
+        target = String(path.dropFirst(prefix.count))
+        error = ""
+    }
+
+    private func decide(_ review: ChangeReview, apply: Bool) {
+        guard change?.id == review.id else { return }
+        change = nil
+        if apply {
+            var input = review.fields
+            input["op"] = "apply"
+            let result = call(input)
+            if let failure = result["error"] {
+                turns[review.index].failure = failure
+            } else {
+                turns[review.index].response += "\n" + (result["status"] ?? "")
+            }
+        } else {
+            cancel()
+            turns[review.index].response += "\nDiscarded. No file was changed."
+        }
+    }
+
     private func prepare(_ label: String) {
         let result = call(["op": label.lowercased(), "root": root, "revision": revision,
-                           "answer": answer, "planRevision": plan["revision"] ?? ""])
+                           "answer": answer, "file": target, "planRevision": plan["revision"] ?? ""])
         if let message = result["error"] { error = message; return }
         action = label
         error = ""
@@ -198,7 +272,7 @@ private struct Workspace: View {
     private func stopReply() {
         guard let index = turns.indices.last, turns[index].id == activeTurn,
               call(["op": "stop"])["error"] == nil else { return }
-        if (turns[index].label == "Ask" || turns[index].label == "Reply") && answer.isEmpty {
+        if ["Ask", "Reply", "Edit"].contains(turns[index].label) && answer.isEmpty {
             answer = turns[index].message
         }
         turns[index].response = ""
@@ -208,7 +282,7 @@ private struct Workspace: View {
 
     private func send(_ prompt: String) {
         request = nil
-        let typed = action == "Reply" || action == "Ask"
+        let typed = ["Ask", "Reply", "Edit"].contains(action)
         let message = typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
@@ -235,6 +309,12 @@ private struct Workspace: View {
                 if typed && answer.isEmpty { answer = message }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
+            } else if let diff = result["diff"] {
+                turns[index].response = (result["path"] ?? "") + "\n" + diff
+                canReply = false
+                newQuestion = false
+                editingFile = false
+                change = ChangeReview(fields: result, index: index)
             } else if let reply = result["reply"] {
                 turns[index].response = reply
                 canReply = true
@@ -264,7 +344,7 @@ private struct Workspace: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
                                 Text("Qwen").fontWeight(.semibold)
-                                if !active && !turn.response.isEmpty && plan["path"] != nil {
+                                if !active && turn.label != "Edit" && !turn.response.isEmpty && plan["path"] != nil {
                                     Spacer()
                                     Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
                                 }
@@ -308,32 +388,42 @@ private struct Workspace: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if canReply && !busy {
+            if editingFile && !busy {
+                HStack {
+                    TextField("Project-relative file path", text: $target).accessibilityLabel("Edit file path")
+                    Button("Choose…", action: chooseTarget)
+                    Button("Back to chat") { editingFile = false }
+                }
+                Text("One small text file. Describe a change that keeps the same line count. Review the full request before sending.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if canReply && !busy {
                 Picker("Message", selection: $newQuestion) {
                     Text("Reply").tag(false)
                     Text("New question").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 215)
             }
             TextField(busy ? "Draft a follow-up while Qwen writes…" :
-                        asking ? "Ask about this project…" : "Answer Qwen or correct the proposal…",
+                        editingFile ? "Describe the change…" : asking ? "Ask about this project…" : "Answer Qwen or correct the proposal…",
                       text: $answer, axis: .vertical)
                 .lineLimit(2...6).textFieldStyle(.plain)
-                .accessibilityLabel(asking && !busy ? "Your question" : "Your reply")
+                .accessibilityLabel(editingFile && !busy ? "Edit request" : asking && !busy ? "Your question" : "Your reply")
             HStack {
                 if busy {
                     Button("Stop reply", action: stopReply)
                         .help("Discard this turn locally. The request has already been sent.")
+                } else if editingFile {
+                    Text("File and instruction only").font(.caption).foregroundStyle(.secondary)
                 } else {
                     Button("Project files…") { showingEvidence = true }
+                    Button("Edit file…") { editingFile = true }
                 }
-                Text(busy ? "Your draft stays here." :
-                        asking ? "Only this draft goes to Qwen." : "Includes the current conversation.")
-                    .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if !answer.isEmpty { Button("Clear") { answer = "" } }
-                Button(asking ? "Review question" : "Review reply") { prepare(asking ? "Ask" : "Reply") }
+                Button(editingFile && !busy ? "Review edit request" : asking ? "Review question" : "Review reply") {
+                    prepare(editingFile ? "Edit" : asking ? "Ask" : "Reply")
+                }
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || (editingFile && target.isEmpty) || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -362,7 +452,7 @@ private struct Workspace: View {
                 Spacer(minLength: 0)
                 Text("This Mac remembers your last folder, saved directions and plans. Conversation history clears on project switch or quit.")
                     .font(.caption).foregroundStyle(.secondary)
-            }.disabled(busy || !answer.isEmpty).padding(22).frame(width: 310).background(.bar)
+            }.disabled(busy || editingFile || !answer.isEmpty).padding(22).frame(width: 310).background(.bar)
             Divider()
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
@@ -371,7 +461,7 @@ private struct Workspace: View {
                     Group {
                         Button("Maintain") { prepare("Maintain") }
                         Button("Build") { prepare("Build") }.buttonStyle(.borderedProminent)
-                    }.disabled(busy || dirty || saved.isEmpty || !answer.isEmpty)
+                    }.disabled(busy || editingFile || dirty || saved.isEmpty || !answer.isEmpty)
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if turns.isEmpty {
@@ -388,10 +478,13 @@ private struct Workspace: View {
                     conversation
                 }
                 if !root.isEmpty { composer }
-                Text("Read-only  ·  No commands or changes").foregroundStyle(.secondary).font(.caption)
+                Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" : asking ? "New question  ·  Draft only" : "Reply includes the current conversation").foregroundStyle(.secondary).font(.caption)
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
+        .sheet(item: $change) { review in
+            ReviewEditor(fields: review.fields) { decide(review, apply: $0) }
+        }
         .sheet(isPresented: $showingEvidence) { EvidenceEditor(root: root, answer: $answer) }
         .sheet(item: $editingPlan) { draft in
             PlanEditor(root: root, plan: $plan, planDraft: draft.text)
@@ -404,6 +497,7 @@ private struct Workspace: View {
                     Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
                     Group {
                         switch action {
+                        case "Edit": Text("Sends this instruction and one entire file to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
                         case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
                         case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
                         case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")

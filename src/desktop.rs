@@ -1,5 +1,6 @@
 //! Single-window Mac bridge. Only Send consumes the immutable preview.
 //! The endpoint and model are pinned at packaging time. No token in the bundle.
+mod edit;
 mod evidence;
 mod outline;
 mod plan;
@@ -15,6 +16,8 @@ use std::{
 #[derive(Default)]
 struct Session {
     preview: Option<String>,
+    edit: Option<edit::Edit>,
+    review: Option<edit::Review>,
     fresh: bool,
     conversation: Option<String>,
     running: Option<Arc<()>>,
@@ -156,6 +159,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("A request is in progress.".into());
     }
     let preview = state.preview.take();
+    let edit = state.edit.take();
+    let review = state.review.take();
+    if op == "apply" {
+        return review.ok_or("No pending file change.")?.apply(input);
+    }
     if op == "cancel" {
         return Ok(json!({}));
     }
@@ -176,6 +184,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let prompt = preview
             .filter(|p| Some(p.as_str()) == input["prompt"].as_str())
             .ok_or("Review a new request first.")?;
+        if let Some(target) = &edit {
+            target.check()?;
+        }
         let config = fs::read_to_string(home.join(".config/opencode/strata-remote/serve-web.sh"))
             .map_err(|_| "Cannot open local Strata configuration.")?;
         let token = key(&config).ok_or("No unique Strata key found.")?;
@@ -191,12 +202,25 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         state.stop();
         let reply = response.map_err(|e| e.to_string())?;
+        if let Some(target) = edit {
+            let review = target.review(&reply)?;
+            let result = review.fields();
+            state.review = Some(review);
+            state.conversation = None;
+            return Ok(result);
+        }
         state.finish(prompt, &reply);
         return Ok(json!({"reply":reply}));
     }
     let root = PathBuf::from(field("root")?);
     if !root.is_absolute() || !root.is_dir() {
         return Err("Open an available project folder.".into());
+    }
+    if op == "edit" {
+        let target = edit::Edit::open(&root, field("file")?, field("answer")?)?;
+        let result = state.preview(target.prompt())?;
+        state.edit = Some(target);
+        return Ok(result);
     }
     if op == "context" {
         drop(state);

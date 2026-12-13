@@ -10,7 +10,27 @@ Save a project direction to request suggestions. Build and
 Maintain prepare read-only requests using only that direction and the immediate
 entry names from Rust project inspection. Review the full prompt, destination
 and model. Cancel discards it. Send makes one request. Responses are untrusted
-text. The app has no command runner or project editing tools.
+text. Chat, Build and Maintain have no write or command tools.
+
+## Reviewing a single file edit
+
+Choose Edit file and select an existing small project file. Enter the change
+you want. Review edit request shows the full file, relative name and instruction
+to send, without Direction, saved plan or previous messages. A successful edit
+proposal ends the prior reply context. Send does not authorize a write.
+
+Review the diff and Proposed file. Discard change writes nothing. Apply
+reviewed change authorizes only this replacement at the displayed location.
+Rust checks the file identity and original bytes again, replaces the file
+and checks the saved text. No commands or tests run. The existing replacement
+routine preserves mode bits but can lose extended metadata. Use disposable
+projects. Concurrent external writes or path swaps during the final check
+and replacement remain a race. Native writers on Unix take a short advisory
+lock on the parent folder. This cannot constrain other editors.
+
+This first flow accepts plain LF text without nested code fences. It keeps
+the original line count and final newline. The whole request must fit the
+16,000 unit limit. Hidden paths, target folders and symlinks are excluded.
 
 The conversation shows actual response progress and provisional answer text.
 Scroll up to pause following, then use Jump to latest to catch up. You can type
