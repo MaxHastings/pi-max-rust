@@ -349,7 +349,7 @@ pub fn inspect_project(workspace_path: &Path) -> io::Result<Vec<OsString>> {
 /// excerpt code unit, plus one sentinel byte that makes input filling the
 /// ceiling detectably too large. This bounds how much bytes are pulled into
 /// memory; it is not a statement about how much text may be sent to a model.
-const MAX_PREVIEW_BYTES: usize = MAX_EXCERPT_LENGTH * 3 + 1;
+pub const MAX_PREVIEW_BYTES: usize = MAX_EXCERPT_LENGTH * 3 + 1;
 
 /// Read one UTF-8 file inside `workspace_root` and return its text.
 ///
@@ -414,6 +414,19 @@ fn resolve_workspace_file(workspace_root: &Path, relative: &Path) -> io::Result<
 /// the handle's metadata is rechecked after open, the size is bounded to
 /// `MAX_PREVIEW_BYTES`, and the bytes must be valid UTF-8.
 fn read_regular_utf8(path: &Path) -> io::Result<String> {
+    read_bounded_utf8(
+        path,
+        MAX_PREVIEW_BYTES as u64,
+        "workspace file exceeds the preview size limit",
+    )
+}
+
+/// Open, verify and read a regular file under a byte ceiling: the handle's
+/// metadata is rechecked after open, the size is bounded to `cap`, and the
+/// bytes must be valid UTF-8. Only `read_workspace_file` and
+/// `search_workspace_text` read through this; previews and writes stay capped
+/// at `MAX_PREVIEW_BYTES`.
+fn read_bounded_utf8(path: &Path, cap: u64, too_large_message: &str) -> io::Result<String> {
     let file = File::open(path)?;
     // Recheck the handle in case the path changed between the check and open.
     let meta = file.metadata()?;
@@ -423,16 +436,22 @@ fn read_regular_utf8(path: &Path) -> io::Result<String> {
             "workspace file is not a regular file",
         ));
     }
-    if meta.len() > MAX_PREVIEW_BYTES as u64 {
-        return Err(too_large_error());
+    if meta.len() >= cap {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            too_large_message,
+        ));
     }
     // Bounded read: even if the file grows during the read, at most
-    // MAX_PREVIEW_BYTES are consumed.
+    // `cap` bytes are consumed.
     let mut buf = Vec::new();
-    let mut limited = file.take(MAX_PREVIEW_BYTES as u64);
+    let mut limited = file.take(cap);
     limited.read_to_end(&mut buf)?;
-    if buf.len() >= MAX_PREVIEW_BYTES {
-        return Err(too_large_error());
+    if buf.len() >= cap as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            too_large_message,
+        ));
     }
     String::from_utf8(buf)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file is not valid UTF-8"))
@@ -555,6 +574,106 @@ pub fn apply_workspace_change(
         let _ = handle.sync_all();
     }
     Ok(())
+}
+
+/// Hard cap on how many matches [`search_workspace_text`] returns.
+/// Search is capped so a needle matching everywhere cannot pull the whole
+/// project into memory or the UI.
+pub const MAX_SEARCH_MATCHES: usize = 200;
+
+/// Hard byte ceiling for one file scanned by [`search_workspace_text`]:
+/// local source files may legitimately be much larger than the preview
+/// ceiling (`MAX_PREVIEW_BYTES`), and a headline in a large source file must
+/// still be findable, so search reads up to this cap instead. Files at or over
+/// the cap are skipped, and the search itself remains bounded and read-only;
+/// the preview ceiling is unchanged for previews, model excerpts and writes.
+pub const MAX_SEARCH_FILE_BYTES: usize = 1_048_576;
+
+/// One line of one workspace file that contains the search needle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchMatch {
+    /// The match's path relative to the workspace root, `/`-separated.
+    pub relative_path: String,
+    /// 1-based line number within the file.
+    pub line_number: usize,
+    /// The full line's text.
+    pub line: String,
+}
+
+/// Search every UTF-8 file under `workspace_root` for `needle` (substring,
+/// case-sensitive) and return at most [`MAX_SEARCH_MATCHES`] matches sorted by
+/// relative path and line number.
+///
+/// Read-only: nothing is created, modified or deleted. `.git` and `target`
+/// directories are never entered. Per file, the same rules as
+/// [`read_workspace_file`] apply: regular files only (the handle is rechecked
+/// after open) and non-UTF-8 files are refused. Unlike the preview reader, the
+/// byte ceiling is `MAX_SEARCH_FILE_BYTES` rather than `MAX_PREVIEW_BYTES`, so
+/// large local source files are searched while previews, model excerpts and
+/// writes stay capped at the preview ceiling. Files that fail the checks are
+/// skipped rather than raising an error, and symlinks are never followed
+/// (`symlink_metadata`), so a link resolving outside the root is simply not
+/// read. Files at or over the search ceiling are skipped too.
+pub fn search_workspace_text(workspace_root: &Path, needle: &str) -> io::Result<Vec<SearchMatch>> {
+    let root = fs::canonicalize(workspace_root)?;
+    let mut matches = Vec::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if is_hidden_entry(&name) {
+                continue;
+            }
+            let path = entry.path();
+            // Never follow symlinks, so a link resolving outside the root is
+            // skipped instead of read.
+            let meta = fs::symlink_metadata(&path)?;
+            if !meta.is_file() {
+                if meta.is_dir() {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            // Skip files at or over the search ceiling: search is bounded at
+            // MAX_SEARCH_FILE_BYTES rather than the preview ceiling.
+            if meta.len() >= MAX_SEARCH_FILE_BYTES as u64 {
+                continue;
+            }
+            // Skip non-UTF-8 files: the same UTF-8 rule, without an error.
+            let Ok(text) = read_bounded_utf8(
+                &path,
+                MAX_SEARCH_FILE_BYTES as u64,
+                "file exceeds the search size limit",
+            ) else {
+                continue;
+            };
+            let relative = path
+                .strip_prefix(&root)
+                .map_err(|_| io::Error::other("path is not under the root"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (index, line) in text.lines().enumerate() {
+                if line.contains(needle) {
+                    matches.push(SearchMatch {
+                        relative_path: relative.clone(),
+                        line_number: index + 1,
+                        line: line.to_string(),
+                    });
+                    if matches.len() >= MAX_SEARCH_MATCHES {
+                        matches.sort_by(|a, b| {
+                            (&a.relative_path, a.line_number)
+                                .cmp(&(&b.relative_path, b.line_number))
+                        });
+                        return Ok(matches);
+                    }
+                }
+            }
+        }
+    }
+    matches
+        .sort_by(|a, b| (&a.relative_path, a.line_number).cmp(&(&b.relative_path, b.line_number)));
+    Ok(matches)
 }
 
 fn changed_since_preview_error() -> io::Error {
