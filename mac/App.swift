@@ -355,7 +355,7 @@ private struct Workspace: View {
         if turn != nil && turn?.changeId == nil { error = "Missing applied change."; return }
         let details = call(["op": "check_preview", "root": root, "suite": "library",
                             "changeId": turn?.changeId ?? ""])
-        if let problem = details["error"] { error = problem; return }
+        if let problem = details["error"] { error = "No check ran. " + problem; return }
         error = ""
         check = CheckRequest(details: details, file: turn?.appliedFile, appliedProgress: turn?.progress, originalRequest: turn?.originalRequest)
     }

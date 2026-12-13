@@ -118,6 +118,11 @@ both points cannot rule out intervening changes, establish what Cargo
 compiled or verify other files. The comparison uses a local digest kept
 in memory until project switch or quit. No digest is added to the plan.
 
+A refused launch says **No check ran**. If launch cannot be confirmed or
+status is lost after launch, the check may still be running. Closing the
+sheet records the warning in the conversation without offering to save it
+as a test result. Only a confirmed exit can be added to a plan.
+
 Requires a project under your home directory with Cargo.toml and Cargo.lock,
 stable Rust installed via rustup for the host architecture, cached crates.io
 packages, Xcode at its default location and macOS sandbox-exec. There is no

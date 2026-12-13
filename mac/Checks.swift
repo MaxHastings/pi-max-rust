@@ -26,7 +26,7 @@ struct CheckSheet: View {
             let preview = call(["op": "check_preview", "root": request.details["root"] ?? "", "suite": choice,
                                 "changeId": request.details["changeId"] ?? ""])
             if let error = preview["error"] {
-                result = ["status": error]
+                result = ["status": "No check ran. " + error]
             } else {
                 selection = preview
             }
@@ -44,15 +44,19 @@ struct CheckSheet: View {
         } else {
             progress = nil
         }
-        finish((details["command"] ?? "") + "\n" + status, output, progress, keepExcerpt && output != nil)
+        let record = completed == nil ? status : (details["command"] ?? "") + "\n" + status
+        finish(record, output, progress, keepExcerpt && output != nil)
     }
 
     private func start() {
         var input = details
         input["op"] = "check_start"
         let started = call(input)
-        if let error = started["error"] {
-            result = ["status": error]
+        guard started["launch"] == "started" else {
+            let status = started["launch"] == "refused"
+                ? "No check ran."
+                : "Launch unconfirmed. The check may be running."
+            result = ["status": status + " " + (started["error"] ?? "")]
             return
         }
         running = true
@@ -62,7 +66,7 @@ struct CheckSheet: View {
                 let update = call(["op": stop ? "check_stop" : "check_poll"])
                 stop = false
                 if let error = update["error"] {
-                    result = ["status": error]
+                    result = ["status": "Check started, then status was lost. It may still be running. " + error]
                     running = false
                     return
                 }
@@ -91,7 +95,7 @@ struct CheckSheet: View {
             Divider()
             if result.isEmpty && !running {
                 if let file = details["linkedFile"], !file.isEmpty {
-                    Text(verbatim: "Applied edit · " + file + " matches now. Native compares it again before launch and after Cargo exits.")
+                    Text(verbatim: "Applied edit · " + file + " matched at preview. Native compares it again before launch and after Cargo exits.")
                 }
                 Text("Only run trusted projects. Cargo can execute build scripts, dependencies and tests from the current project, including changes since review.").bold()
                 Text("The macOS sandbox allows reading the whole project including hidden files, system tools, Xcode, stable Rust and cached crates.io packages. It blocks network access and project writes.")

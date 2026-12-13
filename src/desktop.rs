@@ -183,6 +183,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         return Ok(progress);
     }
+    if matches!(op, "check_poll" | "check_stop") {
+        return Err("No active local check.".into());
+    }
     let check_preview = state.check_preview.take();
     if matches!(op, "check_preview" | "check_start") {
         if state.review.is_some() || state.preview.is_some() {
@@ -208,7 +211,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Err("Review this check first.".into());
         }
         state.check = Some(check::Run::start(check, input)?);
-        return Ok(json!({}));
+        return Ok(json!({"launch":"started"}));
     }
     if state.reconsider.is_some() && !matches!(op, "send" | "cancel" | "load") {
         return Err("Finish reviewing the clarification first.".into());
@@ -518,6 +521,17 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     Ok(review)
 }
 
+// Only a normal rejection of check_start proves this request did not
+// launch. A panic or a missing bridge response leaves launch unknown.
+fn bridge_response(input: &Value) -> Result<Value, String> {
+    match dispatch(input) {
+        Err(error) if input["op"] == "check_start" => {
+            Ok(json!({"launch":"refused", "error":error}))
+        }
+        other => other,
+    }
+}
+
 // SAFETY: the linked Swift shell passes a live UTF-8 C string for the duration
 // of this call and releases the returned allocation exactly once via pm_free.
 #[no_mangle]
@@ -526,7 +540,7 @@ unsafe extern "C" fn pm_call(ptr: *const c_char) -> *mut c_char {
         let data = unsafe { CStr::from_ptr(ptr) }.to_bytes();
         serde_json::from_slice(data)
             .map_err(|e| e.to_string())
-            .and_then(|request| dispatch(&request))
+            .and_then(|request| bridge_response(&request))
     })
     .unwrap_or_else(|_| Err("Reopen Pi-Max.".into()))
     .unwrap_or_else(|error| json!({"error":error}));
@@ -586,6 +600,16 @@ mod tests {
         assert_eq!(key("STRATA_API_KEY=$(anything)"), None);
         assert_eq!(key("STRATA_API_KEY=a\nSTRATA_API_KEY=b"), None);
     }
+    #[test]
+    fn only_a_rejected_start_reports_a_refused_launch() {
+        // Missing fields stop dispatch before the filesystem or a command.
+        let refusal = bridge_response(&json!({"op":"check_start"})).unwrap();
+        assert_eq!(refusal["launch"], "refused");
+        assert!(refusal["error"].is_string());
+        assert!(bridge_response(&json!({"op":"check_preview"})).is_err());
+        assert!(bridge_response(&json!({"op":"check_poll"})).is_err());
+    }
+
     #[test]
     fn cancelled_or_different_request_cannot_send() {
         {
