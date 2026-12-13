@@ -79,6 +79,16 @@ required-features = ["chat", "macos-review"]
 name = "review_file_edit_fix"
 required-features = ["chat", "macos-review"]
 
+# The search-hits example continues the search flow into discovery: after the
+# results window acknowledges the hits, they are joined into one excerpt with
+# `excerpt_from_matches`, the send-consent window names the saved direction, the
+# entry names and every hit line, and only an explicit Send runs a discovery turn
+# over that same snapshot with those hits as its excerpt, reading nothing from disk
+# after the window opened - Cancel there sends nothing. It needs both.
+[[example]]
+name = "propose_from_search_hits"
+required-features = ["chat", "macos-review"]
+
 # The approved-file-edit example runs discover -> the file-bound draft review and
 # feeds the approved task straight into the file-edit loop with the fix path, so the
 # diff window opens right after Start task with no retyped instruction. It needs both.

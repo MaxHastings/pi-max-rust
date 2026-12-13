@@ -412,6 +412,39 @@ where
     turn(profile, root, intent, excerpt, None, complete)
 }
 
+/// Run one discovery turn over a snapshot the caller already holds, reading
+/// nothing from disk.
+///
+/// [`discover`] reads the saved direction and lists the root itself, so a send
+/// that happens after a reviewer has been reading a consent window can carry a
+/// direction or an entry name the reviewer never saw: the direction file and the
+/// root can both change while the window is open. This turn sends exactly
+/// `goal` and `entries` - the values the caller showed - and nothing else: no
+/// file is read, so a change made meanwhile cannot widen what leaves the machine.
+///
+/// `intent`, `excerpt` and the reply parsing follow [`discover`] exactly, and an
+/// excerpt over [`MAX_EXCERPT_LENGTH`] UTF-16 code units is
+/// [`ProposalError::ExcerptTooLong`] before `complete` runs. Nothing is written.
+pub fn discover_from_snapshot<F>(
+    goal: &ProjectGoal,
+    entries: &[OsString],
+    intent: Intent,
+    excerpt: Option<&str>,
+    complete: F,
+) -> Result<Proposal, ProposalError>
+where
+    F: FnOnce(&str) -> Result<String, ProposalError>,
+{
+    if let Some(text) = excerpt {
+        let length = utf16_len(text);
+        if length > MAX_EXCERPT_LENGTH {
+            return Err(ProposalError::ExcerptTooLong { length });
+        }
+    }
+    let reply = complete(&prompt(goal, entries, intent, excerpt, None))?;
+    Ok(parse_reply(&reply))
+}
+
 /// Continue one discovery turn with the model's question and the caller's
 /// answer, without restarting: the same read-only boundary, evidence rules and
 /// reply parsing apply, and only a `Task:` line in the second reply yields a

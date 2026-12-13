@@ -34,9 +34,9 @@ pub use review::{
 };
 
 pub use proposal::{
-    approve_and_save, build, build_prompt, clarify, create_task, discover, revise_file_edit,
-    save_and_build, save_and_maintain, ApprovedTask, Draft, Intent, Proposal, ProposalError,
-    SavedTask, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
+    approve_and_save, build, build_prompt, clarify, create_task, discover, discover_from_snapshot,
+    revise_file_edit, save_and_build, save_and_maintain, ApprovedTask, Draft, Intent, Proposal,
+    ProposalError, SavedTask, MAX_EXCERPT_LENGTH, MAX_TASK_DRAFT_LENGTH,
 };
 
 use std::collections::HashSet;
