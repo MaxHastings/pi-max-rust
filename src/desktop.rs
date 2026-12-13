@@ -355,10 +355,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             field("answer")?,
             field("output").unwrap_or_default(),
             field("focus").unwrap_or_default(),
-        )?;
+        )?
+        .with_references(field("references").unwrap_or_default())?;
         let prompt = target.prompt();
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
-            return Err("Edit request exceeds 16,000 UTF-16 units. Choose a focus line for a shorter excerpt or reduce the request.".into());
+            return Err("Edit request exceeds 16,000 UTF-16 units. Choose a focus line, remove attachments or shorten the request.".into());
         }
         let result = state.preview(prompt)?;
         state.edit = Some(target);

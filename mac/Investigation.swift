@@ -120,3 +120,80 @@ struct InvestigationSheet: View {
         }.padding(22).frame(width: 735, height: output.isEmpty ? 510 : 590).disabled(reading).interactiveDismissDisabled()
     }
 }
+
+struct LookupResult: Decodable {
+    let path: String
+    let first: Int
+    let text: String
+    let preview: String
+}
+
+struct InvestigationExcerpt: Identifiable {
+    let id = UUID()
+    let result: LookupResult
+    let question: String
+}
+
+struct ExcerptPicker: View {
+    let excerpts: [InvestigationExcerpt]
+    @State var selected: Set<UUID>
+    @State private var current = 0
+    let apply: (Set<UUID>) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Investigation excerpts").font(.title2.bold())
+            Text("Earlier lookup results may be stale. Only the selected results go into the edit request and its corrections. File numbers belong to each investigation. No files are read here.")
+            HStack(alignment: .top, spacing: 16) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(excerpts.indices, id: \.self) { index in
+                            let item = excerpts[index]
+                            Button {
+                                current = index
+                            } label: {
+                                HStack {
+                                    Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "doc.text")
+                                    VStack(alignment: .leading) {
+                                        Text(verbatim: item.result.path).lineLimit(2)
+                                        Text("From line \(item.result.first)").font(.caption)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(index == current ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                            }.buttonStyle(.plain)
+                            .accessibilityLabel("\(item.result.path) from line \(item.result.first)")
+                        }
+                    }
+                }.frame(width: 212)
+                if excerpts.indices.contains(current) {
+                    let item = excerpts[current]
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(verbatim: item.result.path).bold().textSelection(.enabled)
+                        Text(verbatim: item.question).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Button(selected.contains(item.id) ? "Remove excerpt" : "Include excerpt") {
+                            if selected.contains(item.id) { selected.remove(item.id) }
+                            else { selected.insert(item.id) }
+                        }
+                        ScrollView {
+                            Text(verbatim: item.result.preview).font(.callout.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.id(item.id)
+                    }
+                }
+            }
+            HStack {
+                Text("\(selected.count) selected")
+                Button("Clear selection") { selected.removeAll() }.disabled(selected.isEmpty)
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Update draft") {
+                    apply(selected)
+                    dismiss()
+                }.buttonStyle(.borderedProminent)
+            }
+        }.padding(22).frame(width: 700, height: 525)
+    }
+}

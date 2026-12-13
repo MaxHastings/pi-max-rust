@@ -131,6 +131,18 @@ sending. Send retires the displayed proposal, even if the next request fails.
 Each revision needs a fresh review. Larger files may fit the initial request
 but exceed the limit when the prior proposal is included.
 
+To give the editor background from a completed investigation or task,
+choose **Investigation excerpts** in an edit draft. Each selection includes
+the returned lines for one file in one lookup. Review the rows and choose
+**Update draft**. No excerpts are selected by default. These are earlier
+snapshots and may be stale. File numbers are local to each investigation.
+
+Review the resulting request before sending. The selected excerpts also
+accompany corrections. They grant no file access and cannot change the
+edit target or its allowed range. Only the current target is read again.
+Excerpts clear with the conversation and are omitted from the automatic
+write summary.
+
 For Rust and JSON, Check syntax parses the original and proposed snapshots
 in memory using syn or serde_json. It reads no other files and runs no code.
 A parser result does not establish successful compilation, type checking,

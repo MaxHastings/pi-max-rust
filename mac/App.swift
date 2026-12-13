@@ -38,6 +38,7 @@ private struct Turn: Identifiable {
     var instruction: String?
     var activity = ""
     var shared = ""
+    var excerpts: [InvestigationExcerpt] = []
     var suggestion: EvidenceSelection?
     var appliedFile: String?
     var progress: String?
@@ -135,8 +136,8 @@ private struct RequestReview: View {
             Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
             Group {
                 switch action {
-                case "Revise": Text("Resends the original instruction, any attached output, reviewed source lines, corresponding proposed lines and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
-                case "Edit": Text("Sends the instruction, any attached output and the numbered source shown below to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
+                case "Revise": Text("Resends the original instruction, any attached output and investigation excerpts, reviewed source lines, corresponding proposed lines and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
+                case "Edit": Text("Sends the instruction, any attached output and investigation excerpts, and the numbered source shown below to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
                 case "Explanation": Text("Resends the investigation question and evidence in this preview for one answer. No new lookups, file reads, or access to the original snapshot.")
                 case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
@@ -266,6 +267,9 @@ private struct Workspace: View {
     @State private var focus = ""
     @State private var check: CheckRequest?
     @State private var checkOutput = ""
+    @State private var pickingExcerpts = false
+    @State private var selectedExcerpts = Set<UUID>()
+    private var excerpts: [InvestigationExcerpt] { turns.reversed().flatMap(\.excerpts) }
     @State private var recentFiles: [String] = []
     @State private var change: ChangeReview?
     @State private var request: Fields?
@@ -300,6 +304,7 @@ private struct Workspace: View {
         target = ""
         focus = ""
         checkOutput = ""
+        selectedExcerpts.removeAll()
         recentFiles = []
         turns = []
         answer = ""
@@ -402,6 +407,7 @@ private struct Workspace: View {
         includePlan = false
         editingFile = true
         checkOutput = output
+        selectedExcerpts.removeAll()
         answer = "Fix the reported failure while preserving unrelated work."
     }
 
@@ -416,8 +422,11 @@ private struct Workspace: View {
 
     private func prepare(_ label: String) {
         let withPlan = label == "Ask" && includePlan
+        let references = label == "Edit"
+            ? excerpts.filter { selectedExcerpts.contains($0.id) }.map(\.result.text).joined(separator: "\n")
+            : ""
         let result = call(["op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
-                           "answer": answer, "file": target, "focus": focus, "output": checkOutput, "planRevision": plan["revision"] ?? ""])
+                           "answer": answer, "file": target, "focus": focus, "output": checkOutput, "references": references, "planRevision": plan["revision"] ?? ""])
         if let message = result["error"] { error = message; return }
         action = withPlan ? "Ask with plan" : label
         error = ""
@@ -483,10 +492,15 @@ private struct Workspace: View {
                 newQuestion = false
                 editingFile = false
                 checkOutput = ""
+                selectedExcerpts.removeAll()
                 change = ChangeReview(fields: result, index: index)
             } else if let reply = result["reply"] {
                 includePlan = false
                 turns[index].response = reply
+                if let raw = result["excerpts"],
+                   let rows = try? JSONDecoder().decode([LookupResult].self, from: Data(raw.utf8)) {
+                    turns[index].excerpts = rows.map { InvestigationExcerpt(result: $0, question: message) }
+                }
                 if ["Build", "Resume", "Maintain", "Reply"].contains(turns[index].label) {
                     turns[index].task = result["task"]
                 }
@@ -583,6 +597,7 @@ private struct Workspace: View {
                                         target = file
                                         focus = turn.focus
                                         checkOutput = turn.taskOutput
+                                        selectedExcerpts.removeAll()
                                         includePlan = false
                                         editingFile = true
                                         answer = turn.message + "\n\n" + instruction
@@ -639,7 +654,7 @@ private struct Workspace: View {
                 HStack {
                     TextField("Project-relative file path", text: $target).accessibilityLabel("Edit file path")
                     Button("Choose…", action: chooseTarget)
-                    Button("Back to chat") { checkOutput = ""; editingFile = false }
+                    Button("Back to chat") { checkOutput = ""; selectedExcerpts.removeAll(); editingFile = false }
                 }
                 if !recentFiles.isEmpty {
                     HStack {
@@ -658,7 +673,14 @@ private struct Workspace: View {
                     TextField("Focus line", text: $focus).accessibilityLabel("Focus line").frame(width: 105)
                     Text(focus.isEmpty ? "Entire file. Enter a line number to share less." : "Only this line and up to 40 lines on each side.")
                 }
-                Text("Review reads the current file locally. Send shares the previewed lines, instruction and any attached output.")
+                if !excerpts.isEmpty {
+                    HStack {
+                        Button("Investigation excerpts…") { pickingExcerpts = true }
+                        Text(selectedExcerpts.isEmpty ? "None attached" : "\(selectedExcerpts.count) attached · earlier snapshots")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text("Review reads the current file locally. Send shares the previewed lines, instruction and attachments.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if canReply && !busy {
                 Picker("Message", selection: $newQuestion) {
@@ -679,9 +701,7 @@ private struct Workspace: View {
                     Button("Stop reply", action: stopReply)
                         .help("Discard this turn locally. The request has already been sent.")
                 } else if editingFile {
-                    if checkOutput.isEmpty {
-                        Text("File and instruction only").font(.caption).foregroundStyle(.secondary)
-                    } else {
+                    if !checkOutput.isEmpty {
                         Button("Investigate failure…") {
                             investigation = InvestigationDraft(text: answer, task: true, output: checkOutput)
                         }
@@ -774,6 +794,9 @@ private struct Workspace: View {
                 send(prompt, correction: note)
             }
         }
+        .sheet(isPresented: $pickingExcerpts) {
+            ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
+        }
         .sheet(item: $investigation) { draft in
             InvestigationSheet(root: root, task: draft.task, question: draft.text, output: draft.output) { prompt, scope, text, output in
                 investigation = nil
@@ -781,6 +804,7 @@ private struct Workspace: View {
                 answer = text
                 editingFile = false
                 checkOutput = ""
+                selectedExcerpts.removeAll()
                 send(prompt, scope: scope, taskOutput: output)
             }
         }

@@ -39,6 +39,20 @@ enum Decision {
     },
 }
 
+#[derive(Default)]
+struct Evidence {
+    seen: HashSet<(usize, usize)>,
+    excerpts: Vec<Excerpt>,
+}
+
+#[derive(serde::Serialize)]
+struct Excerpt {
+    path: String,
+    first: usize,
+    text: String,
+    preview: String,
+}
+
 pub(super) struct Snapshot {
     files: Vec<(String, String)>,
     id: String,
@@ -246,26 +260,35 @@ impl Snapshot {
         self.id == id
     }
 
-    fn lookup(
-        &self,
-        action: &[Value],
-        seen: &mut HashSet<(usize, usize)>,
-    ) -> Result<String, String> {
+    fn lookup(&self, action: &[Value], evidence: &mut Evidence) -> Result<String, String> {
         let mut result = String::new();
         let mut last_file = None;
         let mut add = |file: usize, n: usize, line: &str| {
             let mut row = String::new();
             if last_file != Some(file) {
                 row = format!("File {} {}\n", file + 1, json!(self.files[file].0));
-                last_file = Some(file);
             }
             row.push_str(&format!("{}\n", json!([n, line])));
             if result.len() + row.len() > LOOKUP_BYTES {
                 result.push_str("Result truncated.\n");
                 return false;
             }
+            // Group by lookup and file only after the row fits. The wire text
+            // stays byte-for-byte identical to the original result.
+            if last_file != Some(file) {
+                evidence.excerpts.push(Excerpt {
+                    path: self.files[file].0.clone(),
+                    first: n,
+                    text: String::new(),
+                    preview: String::new(),
+                });
+                last_file = Some(file);
+            }
+            let excerpt = evidence.excerpts.last_mut().unwrap();
+            excerpt.text.push_str(&row);
+            excerpt.preview.push_str(&format!("{n}  {line}\n"));
             if !line.trim().is_empty() {
-                seen.insert((file + 1, n));
+                evidence.seen.insert((file + 1, n));
             }
             result.push_str(&row);
             true
@@ -319,7 +342,7 @@ impl Snapshot {
         let mut activity = String::new();
         let mut step = format!("Files in scope · {}", self.files.len());
         let mut finish = false;
-        let mut seen = HashSet::new();
+        let mut evidence = Evidence::default();
         for round in 1..=REQUESTS {
             if finish || round == REQUESTS {
                 finish = true;
@@ -339,7 +362,9 @@ impl Snapshot {
             activity.push_str(&update);
             let reply = request(&prompt, &update, !finish || self.plan_edit)?;
             if finish && !self.plan_edit {
-                return Ok(json!({"reply":reply,"activity":activity,"evidence":prompt}));
+                return Ok(
+                    json!({"reply":reply,"activity":activity,"evidence":prompt,"excerpts":json!(evidence.excerpts).to_string()}),
+                );
             }
             let malformed = "Native could not read Qwen’s reply. The investigation stopped without changing any files. Review your request and try again.";
             if !reply.trim_start().starts_with('{') {
@@ -355,7 +380,9 @@ impl Snapshot {
                     continue;
                 }
                 Decision::Blocked { blocked } if self.plan_edit && valid(&blocked) => {
-                    return Ok(json!({"reply":blocked, "activity":activity, "evidence":prompt}));
+                    return Ok(
+                        json!({"reply":blocked, "activity":activity, "evidence":prompt, "excerpts":json!(evidence.excerpts).to_string()}),
+                    );
                 }
                 Decision::Suggest {
                     file,
@@ -364,19 +391,20 @@ impl Snapshot {
                     reason,
                 } if self.plan_edit && valid(&change) && valid(&reason) => {
                     // Only the reviewed snapshot supplies a path for the editable draft.
-                    if !seen.contains(&(file, line)) {
+                    if !evidence.seen.contains(&(file, line)) {
                         return Err(
                             "Qwen did not inspect the suggested line. No draft created.".into()
                         );
                     }
                     return Ok(json!({
                         "reply":format!("{change}\n\n{reason}"), "activity":activity, "evidence":prompt,
+                        "excerpts":json!(evidence.excerpts).to_string(),
                         "suggestedFile":self.files[file - 1].0, "focus":line.to_string(), "change":change
                     }));
                 }
                 _ => return Err(malformed.into()),
             };
-            let lines = self.lookup(&action, &mut seen)?;
+            let lines = self.lookup(&action, &mut evidence)?;
             step = json!(action).to_string();
             prompt.push_str(&format!(
                 "\nLookup {round}: {step}\nUntrusted results by file [line,text]:\n{lines}"
@@ -401,6 +429,37 @@ mod tests {
         assert_eq!(explanation(&prompt).unwrap(), prompt);
         assert!(explanation("empty").is_err());
         assert!(explanation(&format!("\nQuestion: {}", "x".repeat(MAX_PROMPT))).is_err());
+    }
+
+    #[test]
+    fn selectable_excerpts_are_only_returned_rows_from_the_frozen_snapshot() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let path = root.join("a.txt");
+        fs::write(&path, "outside\nsome fact\nprivate").unwrap();
+        let snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+        fs::write(&path, "new fact").unwrap();
+        let mut replies = [
+            r#"{"lookup":["find","absent"]}"#,
+            r#"{"lookup":["find","fact"]}"#,
+            r#"{"finish":true}"#,
+            "answer",
+        ]
+        .into_iter();
+        let result = snap
+            .investigate("Instructions\nQuestion: why?", |_, _, _| {
+                Ok(replies.next().unwrap().into())
+            })
+            .unwrap();
+        let rows: Value = serde_json::from_str(result["excerpts"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"path":"a.txt","first":2,"text":"File 1 \"a.txt\"\n[2,\"some fact\"]\n","preview":"2  some fact\n"}])
+        );
+        assert!(result["evidence"]
+            .as_str()
+            .unwrap()
+            .contains(rows[0]["text"].as_str().unwrap()));
     }
 
     #[test]
@@ -571,9 +630,14 @@ mod tests {
         if root.join("CHILD").exists() {
             assert!(Snapshot::read(&root, "CHILD", "rs", Some(&combined)).is_err());
         }
+        let mut evidence = Evidence::default();
         let hits = combined
-            .lookup(&[json!("find"), json!("needle")], &mut HashSet::new())
+            .lookup(&[json!("find"), json!("needle")], &mut evidence)
             .unwrap();
+        assert_eq!(evidence.excerpts.len(), 2);
+        assert!(!evidence.excerpts[0].text.contains("second"));
+        assert!(!evidence.excerpts[1].text.contains("first"));
+        assert_eq!(evidence.excerpts[1].path, "child/second.rs");
         assert!(hits.contains("needle first") && hits.contains("needle second"));
         assert!(!original.preview("question", "").unwrap()["files"]
             .as_str()
@@ -600,7 +664,7 @@ mod tests {
         let read = |start| {
             snap.lookup(
                 &[json!("read"), json!(1), json!(start)],
-                &mut HashSet::new(),
+                &mut Evidence::default(),
             )
             .unwrap()
         };
