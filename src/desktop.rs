@@ -315,7 +315,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 Err(error) => return Ok(json!({"error":error, "evidence":evidence})),
             }
         }
-        let response = chat::stream::stream(URL, MODEL, token, &prompt, false, |piece| {
+        let response = chat::stream::stream(URL, MODEL, token, &prompt, edit.is_some(), |piece| {
             session().is_ok_and(|mut current| current.update(&run, piece))
         });
         let mut state = session()?;
