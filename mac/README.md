@@ -54,12 +54,12 @@ Describe an outcome in Create task, or choose Use as task on a proposal
 with a recognized final task line. Edit the description and select folders
 as for Investigate. Read locally prepares a preview. Allow and propose
 authorizes the bounded investigation above. Qwen can suggest one file
-by number only after receiving nonblank lines from it. The suggestion
+and focus line by number only after receiving that nonblank line. The suggestion
 may still be wrong. Retry answer produces an explanation only.
 
 Draft edit fills in the file and request for review. Check both before
 continuing. Review edit reads the current file again and prepares a
-separate request containing the full file. The 16,000 UTF-16 unit
+separate request centered on the suggested line. The 16,000 UTF-16 unit
 prompt limit still applies. Sending that request and applying the
 resulting change each require separate approval. Task turns clear
 with the conversation.
@@ -97,13 +97,17 @@ Choose Edit file and select an existing small project file. From excerpts
 offers the last five files whose previews you added to drafts in the current
 project session. Picking one fills the path only. Review reads the current
 file, including lines outside any previous excerpt. Enter the change
-you want. Review edit request shows the full file, relative name and instruction
+you want. A blank Focus line shares the whole file. Enter a number to
+limit disclosure and edits to that line with up to 40 lines on each side.
+Check the current contents even if the location came from a task. Files
+can change since investigation. The local file and result must each fit
+48,000 bytes. Review edit request shows the numbered source, relative name and instruction
 to send, without Direction, saved plan or previous messages. A successful edit
 proposal ends the prior reply context. Send does not authorize a write.
 
 Review the diff and Proposed file. For a correction, type what needs changing
-and choose Review correction. Check the original instruction, original file,
-latest proposal and your correction. Back to change keeps your note without
+and choose Review correction. Check the original instruction, reviewed source,
+corresponding proposed lines and your correction. Back to change keeps your note without
 sending. Send retires the displayed proposal, even if the next request fails.
 Each revision needs a fresh review. Larger files may fit the initial request
 but exceed the limit when the prior proposal is included.

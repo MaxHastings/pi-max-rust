@@ -15,7 +15,7 @@ const REQUESTS: usize = 6;
 const MAX_PROMPT: usize = 16_000;
 const LOOKUP_BYTES: usize = 2200;
 const WINDOW: Duration = Duration::from_secs(90);
-const TASK_RESULT: &str = r#"After inspecting lines, propose one focused change with {"file":number,"change":"short instruction for the editor","reason":"supporting location and a check"}. Only choose a file number whose lines you inspected. If unsupported, return {"blocked":"missing evidence"}."#;
+const TASK_RESULT: &str = r#"After inspecting lines, propose one focused change with {"file":number,"line":number,"change":"short instruction for the editor","reason":"supporting location and a check"}. Choose a nonblank original line you inspected as the center of the edit. If unsupported, return {"blocked":"missing evidence"}."#;
 
 pub(super) struct Snapshot {
     files: Vec<(String, String)>,
@@ -213,7 +213,11 @@ impl Snapshot {
         self.id == id
     }
 
-    fn lookup(&self, action: &[Value], seen: &mut HashSet<usize>) -> Result<String, String> {
+    fn lookup(
+        &self,
+        action: &[Value],
+        seen: &mut HashSet<(usize, usize)>,
+    ) -> Result<String, String> {
         let mut result = String::new();
         let mut last_file = None;
         let mut add = |file: usize, n: usize, line: &str| {
@@ -228,7 +232,7 @@ impl Snapshot {
                 return false;
             }
             if !line.trim().is_empty() {
-                seen.insert(file + 1);
+                seen.insert((file + 1, n));
             }
             result.push_str(&row);
             true
@@ -274,7 +278,7 @@ impl Snapshot {
 
     // A suggestion only populates an editable draft. It is never a path
     // supplied by the model or an approval to reread, share or replace a file.
-    fn suggestion(&self, data: &Value, seen: &HashSet<usize>) -> Result<Value, String> {
+    fn suggestion(&self, data: &Value, seen: &HashSet<(usize, usize)>) -> Result<Value, String> {
         let invalid = "Expected a supported file suggestion or a reason to stop.";
         let fields = data.as_object().ok_or(invalid)?;
         let text = |key: &str| {
@@ -286,18 +290,26 @@ impl Snapshot {
         if fields.len() == 1 {
             return Ok(json!({"reply":text("blocked")?}));
         }
-        if fields.len() != 3 {
+        if fields.len() != 4 {
             return Err(invalid.into());
         }
-        let number = data["file"]
-            .as_u64()
-            .and_then(|i| usize::try_from(i).ok())
-            .filter(|n| seen.contains(n))
-            .ok_or("Qwen did not inspect lines from the suggested file. No draft created.")?;
+        let index = |key: &str| {
+            data[key]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or(invalid)
+        };
+        let number = index("file")?;
+        let line = index("line")?;
+        if !seen.contains(&(number, line)) {
+            return Err("Qwen did not inspect the suggested line. No draft created.".into());
+        }
         let path = &self.files[number - 1].0;
         let change = text("change")?;
         let reason = text("reason")?;
-        Ok(json!({"reply":format!("{change}\n\n{reason}"),"suggestedFile":path,"change":change}))
+        Ok(
+            json!({"reply":format!("{change}\n\n{reason}"),"suggestedFile":path,"focus":line.to_string(),"change":change}),
+        )
     }
 
     pub(super) fn investigate(
@@ -396,13 +408,15 @@ mod tests {
             })
         };
         for file in [json!(0), json!(2), json!("a.txt"), json!("../elsewhere")] {
-            assert!(
-                plan(&json!({"file":file,"change":"edit","reason":"why"}).to_string()).is_err()
-            );
+            assert!(plan(
+                &json!({"file":file,"line":1,"change":"edit","reason":"why"}).to_string()
+            )
+            .is_err());
         }
+        assert!(plan(r#"{"file":1,"line":2,"change":"edit","reason":"why"}"#).is_err());
         let blocked = plan(r#"{"blocked":"Need another folder"}"#).unwrap();
         assert!(blocked.get("suggestedFile").is_none());
-        let valid = plan(r#"{"file":1,"change":"edit","reason":"why"}"#).unwrap();
+        let valid = plan(r#"{"file":1,"line":1,"change":"edit","reason":"why"}"#).unwrap();
         assert_eq!(valid["suggestedFile"], "a.txt");
         assert_eq!(valid["change"], "edit");
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "visible");

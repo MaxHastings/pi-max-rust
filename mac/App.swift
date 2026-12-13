@@ -32,6 +32,7 @@ private struct Turn: Identifiable {
     var response = ""
     var failure = ""
     var task: String?
+    var focus = ""
     var suggestedFile: String?
     var instruction: String?
     var activity = ""
@@ -133,8 +134,8 @@ private struct RequestReview: View {
             Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
             Group {
                 switch action {
-                case "Revise": Text("Resends the original instruction, any attached output, original file, current proposal and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
-                case "Edit": Text("Sends the instruction, any attached output and one entire file to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
+                case "Revise": Text("Resends the original instruction, any attached output, reviewed source lines, corresponding proposed lines and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
+                case "Edit": Text("Sends the instruction, any attached output and the numbered source shown below to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
                 case "Explanation": Text("Resends the investigation question and evidence in this preview for one answer. No new lookups, file reads, or access to the original snapshot.")
                 case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
@@ -261,6 +262,7 @@ private struct Workspace: View {
     private var planText: String { plan["text"] ?? "" }
     @State private var editingFile = false
     @State private var target = ""
+    @State private var focus = ""
     @State private var check: CheckRequest?
     @State private var checkOutput = ""
     @State private var recentFiles: [String] = []
@@ -295,6 +297,7 @@ private struct Workspace: View {
         editingFile = false
         includePlan = false
         target = ""
+        focus = ""
         checkOutput = ""
         recentFiles = []
         turns = []
@@ -387,6 +390,7 @@ private struct Workspace: View {
 
     private func correct(_ file: String, output: String) {
         target = file
+        focus = ""
         includePlan = false
         editingFile = true
         checkOutput = output
@@ -405,7 +409,7 @@ private struct Workspace: View {
     private func prepare(_ label: String) {
         let withPlan = label == "Ask" && includePlan
         let result = call(["op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
-                           "answer": answer, "file": target, "output": checkOutput, "planRevision": plan["revision"] ?? ""])
+                           "answer": answer, "file": target, "focus": focus, "output": checkOutput, "planRevision": plan["revision"] ?? ""])
         if let message = result["error"] { error = message; return }
         action = withPlan ? "Ask with plan" : label
         error = ""
@@ -478,6 +482,7 @@ private struct Workspace: View {
                 if ["Build", "Resume", "Maintain", "Reply"].contains(turns[index].label) {
                     turns[index].task = result["task"]
                 }
+                turns[index].focus = result["focus"] ?? ""
                 turns[index].suggestedFile = result["suggestedFile"]
                 turns[index].instruction = result["change"]
                 if let suffix = result["suffix"], let query = result["query"] {
@@ -562,9 +567,10 @@ private struct Workspace: View {
                                     }
                                 }
                                 if let file = turn.suggestedFile, let instruction = turn.instruction {
-                                    Text(verbatim: "Suggested file · " + file).textSelection(.enabled)
+                                    Text(verbatim: "Suggested file · " + file + " · line " + turn.focus).textSelection(.enabled)
                                     Button("Draft edit…") {
                                         target = file
+                                        focus = turn.focus
                                         includePlan = false
                                         editingFile = true
                                         answer = turn.message + "\n\n" + instruction
@@ -630,7 +636,11 @@ private struct Workspace: View {
                         }
                     }
                 }
-                Text("Review reads the current file. Send shares the entire file, your instruction and any attached output, even if you previously shared only an excerpt.")
+                HStack {
+                    TextField("Focus line", text: $focus).accessibilityLabel("Focus line").frame(width: 105)
+                    Text(focus.isEmpty ? "Entire file. Enter a line number to share less." : "Only this line and up to 40 lines on each side.")
+                }
+                Text("Review reads the current file locally. Send shares the previewed lines, instruction and any attached output.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if canReply && !busy {
                 Picker("Message", selection: $newQuestion) {
@@ -661,7 +671,7 @@ private struct Workspace: View {
                     if asking && !includePlan && !answer.isEmpty {
                         Button("Investigate…") { investigation = InvestigationDraft(text: answer, task: false) }
                     }
-                    Button("Edit file…") { includePlan = false; target = ""; editingFile = true }
+                    Button("Edit file…") { includePlan = false; target = ""; focus = ""; editingFile = true }
                 }
                 Spacer()
                 if !answer.isEmpty { Button("Clear") { answer = "" } }

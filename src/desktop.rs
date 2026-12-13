@@ -354,8 +354,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             field("file")?,
             field("answer")?,
             field("output").unwrap_or_default(),
+            field("focus").unwrap_or_default(),
         )?;
-        let result = state.preview(target.prompt())?;
+        let prompt = target.prompt();
+        if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
+            return Err("Edit request exceeds 16,000 UTF-16 units. Choose a focus line for a shorter excerpt or reduce the request.".into());
+        }
+        let result = state.preview(prompt)?;
         state.edit = Some(target);
         return Ok(result);
     }
