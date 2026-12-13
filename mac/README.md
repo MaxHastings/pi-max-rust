@@ -158,7 +158,10 @@ Use a disposable copy without secrets.
 
 The sheet shows up to the last 32 KiB of combined output. Native totals
 matching test counts in completed standard Rust test reports in this
-output and identifies runs preceded by Cargo's tests/ heading. These
+output and identifies runs preceded by Cargo's tests/ heading. When
+the available reports contain only empty or ignored suites, the summary
+flags that they show no executed tests. Missing reports do not count as
+empty suites. Partial output can omit tests that ran earlier. These
 numbers may be incomplete or misleading. Project code can print arbitrary
 text. Only the process exit determines Cargo status. After failure,
 Prepare correction starts with the last 16 lines. Edit out private details

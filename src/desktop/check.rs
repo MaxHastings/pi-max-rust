@@ -346,6 +346,9 @@ fn reported_tests(text: &str, partial: bool) -> Option<String> {
     } else {
         "Test output reports"
     };
+    if passed == 0 && failed == 0 {
+        return Some(format!("{label} no executed tests. {ignored} ignored."));
+    }
     let mut summary = format!("{label} {passed} passed, {failed} failed, {ignored} ignored.");
     if integration > 0 {
         summary.push_str(&format!(" {integration} ran under tests/."));
@@ -551,6 +554,32 @@ mod tests {
             "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored PRIVATE",
         ] {
             assert!(reported_tests(bad, false).is_none());
+        }
+    }
+
+    #[test]
+    fn distinguishes_empty_reports_from_missing_output_and_mixed_suites() {
+        let empty = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored";
+        let skipped = "running 1 test\ntest result: ok. 0 passed; 0 failed; 1 ignored";
+        let ran = "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored";
+        let failed = "running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored";
+        assert!(reported_tests("running 1 test", true).is_none());
+        for (report, partial, label, ignored) in [
+            (empty, false, "Test output reports", 0),
+            (skipped, false, "Test output reports", 1),
+            (skipped, true, "Partial output reports", 1),
+        ] {
+            assert_eq!(
+                reported_tests(report, partial).unwrap(),
+                format!("{label} no executed tests. {ignored} ignored.")
+            );
+        }
+        for executed in [ran, failed] {
+            let mixed = format!("{empty}\n{executed}\n{skipped}");
+            let summary = reported_tests(&mixed, true).unwrap();
+            assert!(summary.starts_with("Partial output reports"));
+            assert!(summary.contains("1 ignored"));
+            assert!(!summary.contains("no executed tests"));
         }
     }
 
