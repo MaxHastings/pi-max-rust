@@ -879,6 +879,16 @@ const PROPOSAL_NOTE: &str =
 /// character, line breaks and trailing newlines included - so the full response
 /// is readable in the Mac session itself without the launching terminal. A reply
 /// with no `Task:` line is shown as `Task: none`, never as a missing section.
+///
+/// When a `Task:` line is shown, the panel then states separately, in its own
+/// labelled lines ([`suggested_check_texts`]), what a suggested check inside that
+/// line is and is not: it is the model's suggestion and not a check this app ran,
+/// and whether it covers this change is unknown. Following the wording of
+/// [`verified_outcome_texts`] and the requested-fixes wording of
+/// `requested_fixes_section`, a suggested check is
+/// never reported as a check that passed, and it is never presented as the check
+/// this app made - so a recommendation whose own check passed while skipping the
+/// behaviour the reviewer cared about cannot read here as covering that behaviour.
 /// Split out from [`review_proposal`] so the wording is testable without a window.
 pub fn proposal_texts(explanation: &str, task: Option<&str>) -> (String, String) {
     let mut panel = String::new();
@@ -888,6 +898,10 @@ pub fn proposal_texts(explanation: &str, task: Option<&str>) -> (String, String)
     match task {
         Some(task) => {
             panel.push_str(&format!("Task: {task}\n"));
+            // The suggested check inside the task line is named apart from what
+            // this app did, in its own lines, so it is never mistaken for a check
+            // run here or for one that covers the change.
+            panel.push_str(&suggested_check_texts());
         }
         None => {
             panel.push_str("Task: none - the reply carried no Task: line.\n");
@@ -898,6 +912,30 @@ pub fn proposal_texts(explanation: &str, task: Option<&str>) -> (String, String)
         "The proposal: nothing was executed and nothing was changed.".to_string(),
         panel,
     )
+}
+
+/// What the proposal panel says about a suggested check in the `Task:` line, as
+/// its own two labelled lines, so both facts are stated separately and neither is
+/// inferred from the other.
+///
+/// The first line says the suggested check is the model's suggestion and not a
+/// check this app ran, labelled the model's wording the way `requested_fixes_section`
+/// labels the reviewer's notes ("not a check this app ran"). The second line says
+/// whether that suggested check covers the change is unknown: the proposal carried
+/// no result about it, so the panel claims neither that it passed nor that it
+/// covers anything, and a check the model reported passing elsewhere is not
+/// restated as passing here.
+///
+/// Both lines stay short and each states its own fact once, so the uncertainty is
+/// quick to spot on its own line even when the `Task:` line gives no check: what
+/// ran and what did not is said once, by `PROPOSAL_NOTE` in the panel below, and
+/// is never repeated here.
+pub fn suggested_check_texts() -> String {
+    "The suggested check in the Task: line is the model's suggestion, not a check \
+     this app ran.\n\n\
+     Whether that suggested check covers this change is unknown: it is not reported \
+     as passing, not as failing, and not as covering the change."
+        .to_string()
 }
 
 /// Read the discovery reply in full in a native macOS window, blocking the

@@ -1041,10 +1041,65 @@ mod tests {
         assert!(headline.contains("nothing was changed"), "{headline}");
         assert!(headline.chars().count() <= 60, "{headline}");
 
+        // The suggested check inside the `Task:` line is stated apart from what
+        // this app did, in its own lines: the model's suggestion, not a check this
+        // app ran, and whether it covers the change is unknown.
+        let suggested = pi_max::review::suggested_check_texts();
+        assert!(panel.contains(&suggested), "{panel}");
+        assert!(
+            panel.contains("is the model's suggestion, not a check this app ran"),
+            "{panel}"
+        );
+        assert!(
+            panel.contains("Whether that suggested check covers this change is unknown"),
+            "{panel}"
+        );
+        // Neither fact is reported as a result, and the app never claims to have
+        // run the suggested check.
+        assert!(panel.contains("not reported"), "{panel}");
+        assert!(panel.contains("not as covering the change"), "{panel}");
+        assert!(!panel.contains("check passed"), "{panel}");
+        assert!(!panel.contains("tests passed"), "{panel}");
+        // Each of the two statements appears exactly once, so neither is doubled
+        // and the two are stated separately rather than merged.
+        assert_eq!(
+            panel.matches("is the model's suggestion").count(),
+            1,
+            "{panel}"
+        );
+        assert_eq!(
+            panel.matches("covers this change is unknown").count(),
+            1,
+            "{panel}"
+        );
+        // The suggested-check lines say what ran and what did not nowhere: the
+        // panel states it once, in the proposal note, so the uncertainty stays
+        // short and is quick to spot rather than crowding out the task line.
+        let check_lines = pi_max::review::suggested_check_texts();
+        assert!(check_lines.chars().count() < 300, "{check_lines}");
+        for repeated in [
+            "no command was executed here",
+            "no test was run here",
+            "nothing was executed here",
+        ] {
+            assert!(!check_lines.contains(repeated), "{check_lines}");
+        }
+        assert_eq!(panel.matches("nothing was executed").count(), 1, "{panel}");
+
         // A reply with no `Task:` line is shown as none, never as a blank section.
         let (_, none_panel) = pi_max::review::proposal_texts(explanation, None);
         assert!(none_panel.contains("Task: none"), "{none_panel}");
         assert!(none_panel.contains(explanation), "{none_panel}");
+        // With no task line there is no suggested check to describe, so neither
+        // statement is shown for a reply that carried none.
+        assert!(
+            !none_panel.contains("is the model's suggestion"),
+            "{none_panel}"
+        );
+        assert!(
+            !none_panel.contains("covers this change is unknown"),
+            "{none_panel}"
+        );
     }
 
     /// The receipt after the proposal window respects the earlier approved task
