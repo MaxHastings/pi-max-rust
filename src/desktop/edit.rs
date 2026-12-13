@@ -20,6 +20,7 @@ pub(super) struct Review {
     id: u64,
     target: Edit,
     proposed: String,
+    replacement: String,
     diff: String,
 }
 
@@ -34,7 +35,7 @@ fn replacement(
     original: &str,
     reply: &str,
     window: &std::ops::RangeInclusive<usize>,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Replacement {
@@ -83,7 +84,8 @@ fn replacement(
     if result.len() >= crate::MAX_PREVIEW_BYTES {
         return Err("Proposed file exceeds 48,000 bytes.".into());
     }
-    Ok(result)
+    let change = json!({"first": first, "last": last, "lines": lines});
+    Ok((result, change.to_string()))
 }
 
 impl Edit {
@@ -185,18 +187,9 @@ impl Edit {
         let first = *self.window.start();
         let last = *self.window.end();
         if let Some((note, previous)) = revision {
-            // A replacement cannot touch the prefix or suffix. Never include
-            // unchanged neighbors outside the original disclosure on revision.
-            let suffix = self.original.lines().count() - last;
-            let end = previous.lines().count() - suffix;
-            let previous: String = previous
-                .split_inclusive('\n')
-                .take(end)
-                .skip(first - 1)
-                .collect();
             prompt.push_str(&format!(
                 "Correction: {}\nKeep the previous changes except where corrected. \
-                 Base the replacement on the ORIGINAL below.\nPrevious proposed excerpt (untrusted):\n{previous}\n",
+                 Base the replacement on the ORIGINAL below.\nPrevious proposed replacement (untrusted):\n{previous}\n",
                 json!(note)
             ));
         }
@@ -214,7 +207,7 @@ impl Edit {
     }
 
     pub(super) fn review(self, reply: &str) -> Result<Review, String> {
-        let proposed = replacement(&self.original, reply, &self.window)?;
+        let (proposed, replacement) = replacement(&self.original, reply, &self.window)?;
         self.check()?;
         let diff = unified_diff(&self.original, &proposed);
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -222,6 +215,7 @@ impl Edit {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             target: self,
             proposed,
+            replacement,
             diff,
         })
     }
@@ -241,7 +235,7 @@ impl Review {
         }
         let edit = &self.target;
         edit.check()?;
-        Ok(edit.request(Some((note, &self.proposed))))
+        Ok(edit.request(Some((note, &self.replacement))))
     }
 
     pub(super) fn into_target(self) -> Edit {
@@ -314,8 +308,9 @@ mod tests {
             &(2..=3)
         )
         .is_err());
-        let replacement =
-            |text: &str, reply: &str| super::replacement(text, reply, &(1..=text.lines().count()));
+        let replacement = |text: &str, reply: &str| {
+            super::replacement(text, reply, &(1..=text.lines().count())).map(|(text, _)| text)
+        };
         assert_eq!(
             replacement("a\nc\n", r#"{"first":2,"last":2,"lines":["b","c"]}"#).unwrap(),
             "a\nb\nc\n"
@@ -388,6 +383,40 @@ mod tests {
         let fields = r.fields();
         fs::write(&file, original.replace("PRIVATE END", "OTHER WORK")).unwrap();
         assert!(r.apply(&fields).is_err());
+    }
+
+    #[test]
+    fn correction_carries_the_exact_replacement_once_without_repeating_unchanged_source() {
+        let t = tempfile::tempdir().unwrap();
+        let original = format!("{}\nsecond\nthird\n", "x".repeat(6000));
+        fs::write(t.path().join("note.md"), &original).unwrap();
+        let edit = || {
+            Edit::open(t.path(), "note.md", "change", "", "")
+                .unwrap()
+                .with_references(&"y".repeat(6000))
+                .unwrap()
+        };
+        for proposal in [
+            json!({"first":2,"last":2,"lines":[]}),
+            json!({"first":2,"last":3,"lines":["\"quoted\"", "more",""]}),
+        ] {
+            let review = edit().review(&proposal.to_string()).unwrap();
+            let prompt = review
+                .revision(&review.id.to_string(), "try again")
+                .unwrap();
+            assert!(prompt.encode_utf16().count() < crate::MAX_EXCERPT_LENGTH);
+            assert_eq!(prompt.matches(&"x".repeat(6000)).count(), 1);
+            assert_eq!(prompt.matches(&"y".repeat(6000)).count(), 1);
+            let encoded = prompt
+                .split_once("Previous proposed replacement (untrusted):\n")
+                .unwrap()
+                .1
+                .lines()
+                .next()
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(encoded).unwrap(), proposal);
+            assert_eq!(edit().review(encoded).unwrap().proposed, review.proposed);
+        }
     }
 
     #[test]

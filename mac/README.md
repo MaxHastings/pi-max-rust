@@ -126,7 +126,7 @@ proposal ends the prior reply context. Send does not authorize a write.
 
 Review the diff and Proposed file. For a correction, type what needs changing
 and choose Review correction. Check the original instruction, reviewed source,
-corresponding proposed lines and your correction. Back to change keeps your note without
+previous replacement range and lines, and your correction. Back to change keeps your note without
 sending. Send retires the displayed proposal, even if the next request fails.
 Each revision needs a fresh review. Larger files may fit the initial request
 but exceed the limit when the prior proposal is included.

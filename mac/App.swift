@@ -136,7 +136,7 @@ private struct RequestReview: View {
             Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
             Group {
                 switch action {
-                case "Revise": Text("Resends the original instruction, any attached output and investigation excerpts, reviewed source lines, corresponding proposed lines and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
+                case "Revise": Text("Resends the original instruction, any attached output and investigation excerpts, reviewed source lines, previous replacement and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
                 case "Edit": Text("Sends the instruction, any attached output and investigation excerpts, and the numbered source shown below to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
                 case "Explanation": Text("Resends the investigation question and evidence in this preview for one answer. No new lookups, file reads, or access to the original snapshot.")

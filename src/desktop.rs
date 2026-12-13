@@ -235,6 +235,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .as_ref()
             .ok_or("No pending file change.")?
             .revision(field("review")?, field("note")?)?;
+        if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
+            return Err("Correction exceeds 16,000 UTF-16 units. Shorten the note or start a new edit with fewer attachments. The current proposal is still available.".into());
+        }
         return state.preview(prompt);
     }
     if op == "back" {
