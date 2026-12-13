@@ -74,7 +74,10 @@ the scope again and review before sharing. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
 If the latest task with usable excerpts needs a different goal, choose
-**Clarify task** on that turn. Edit the goal and any attached output, then
+**Clarify task** on that turn. If the task failed after receiving evidence,
+**Retry proposal** can reuse only rows from completed requests, even if the
+last reply was malformed. It omits the saved plan and any unfinished lookup.
+Edit the goal and any attached output, then
 review the request. Send makes one request with the earlier lookup rows.
 It skips the previous proposal, unread file contents and new searches.
 The rows may be stale. Start a new task for fresh evidence. A revised

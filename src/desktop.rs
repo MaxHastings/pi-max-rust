@@ -351,17 +351,19 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             }
             let evidence = std::mem::take(&mut state.investigation_request);
             state.stop();
-            match result {
-                Ok(mut reply) => {
-                    if snapshot.plan_edit && rows.reusable() {
-                        reply["taskEvidence"] = json!(scope);
-                        state.last_task = Some((scope.into(), rows));
-                    }
+            let mut reply = match result {
+                Ok(reply) => {
                     state.conversation = None;
-                    return Ok(reply);
+                    reply
                 }
-                Err(error) => return Ok(json!({"error":error, "evidence":evidence})),
+                Err(error) => json!({"error":error, "evidence":evidence}),
+            };
+            rows.retain_completed();
+            if snapshot.plan_edit && rows.reusable() {
+                reply["taskEvidence"] = json!(scope);
+                state.last_task = Some((scope.into(), rows));
             }
+            return Ok(reply);
         }
         let structured = edit.is_some() || reconsider.is_some();
         let response = chat::stream::stream(URL, MODEL, token, &prompt, structured, |piece| {

@@ -448,6 +448,7 @@ private struct Workspace: View {
             polling.cancel()
             guard activeTurn == id else { return }
             if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
+            if let key = result["taskEvidence"] { turns[index].taskEvidence = key }
             if let failure = result["error"] {
                 if action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
@@ -468,7 +469,6 @@ private struct Workspace: View {
                         InvestigationExcerpt(id: "\(scope):\(offset)", result: row, question: message)
                     }
                 }
-                turns[index].taskEvidence = result["taskEvidence"]
                 if ["Build", "Resume", "Maintain", "Reply"].contains(turns[index].label) {
                     turns[index].task = result["task"]
                 }
@@ -604,7 +604,7 @@ private struct Workspace: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                                 if let key = turn.taskEvidence, turn.id == latestTask, !active {
-                                    Button(turn.failure.isEmpty ? "Clarify task…" : "Retry clarification…") {
+                                    Button(turn.failure.isEmpty ? "Clarify task…" : "Retry proposal…") {
                                         investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput, reuse: key)
                                     }.disabled(busy || editingFile || !answer.isEmpty)
                                     Text("Review one request with earlier evidence. No new lookups.").font(.caption).foregroundStyle(.secondary)

@@ -47,6 +47,7 @@ enum Decision {
 pub(super) struct Evidence {
     seen: HashMap<(usize, usize), usize>,
     excerpts: Vec<Excerpt>,
+    completed: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -98,6 +99,13 @@ fn check_output(question: &str, output: &str, plan_edit: bool) -> Result<String,
 }
 
 impl Evidence {
+    // The last lookup may have been assembled locally when transport failed.
+    // Only keep rows from requests that actually returned a response.
+    pub(super) fn retain_completed(&mut self) {
+        self.excerpts.truncate(self.completed);
+        self.seen.retain(|_, index| *index < self.completed);
+    }
+
     pub(super) fn reusable(&self) -> bool {
         !self.seen.is_empty()
     }
@@ -465,6 +473,7 @@ impl Snapshot {
             let update = format!("Request {round} of {REQUESTS} · {step}\n");
             activity.push_str(&update);
             let reply = request(&prompt, &update, !finish || self.plan_edit)?;
+            evidence.completed = evidence.excerpts.len();
             if finish && !self.plan_edit {
                 return Ok(
                     json!({"reply":reply,"activity":activity,"evidence":prompt,"excerpts":json!(evidence.excerpts).to_string()}),
@@ -629,6 +638,36 @@ mod tests {
             .include_plan(&mut fresh, &open(), bigger["revision"].as_str().unwrap())
             .is_err());
         assert!(!fresh["prompt"].as_str().unwrap().contains("<saved_plan>"));
+    }
+
+    #[test]
+    fn retry_after_bad_reply_excludes_rows_from_incomplete_requests() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        fs::write(root.join("a.txt"), "sent\npending").unwrap();
+        let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+        snap.plan_edit = true;
+        for (last, returned) in [
+            (Ok("invalid reply".into()), true),
+            (Err("timeout".into()), false),
+        ] {
+            let mut replies = [
+                Ok(r#"{"lookup":["find","sent"]}"#.to_string()),
+                Ok(r#"{"lookup":["find","pending"]}"#.to_string()),
+                last,
+            ]
+            .into_iter();
+            let mut rows = Evidence::default();
+            assert!(snap
+                .investigate("task", &mut rows, |_, _, _| replies.next().unwrap())
+                .is_err());
+            rows.retain_completed();
+            let preview = rows.clarification("retry", "").unwrap();
+            assert!(preview.contains("sent"));
+            assert_eq!(preview.contains("pending"), returned);
+            let decision = r#"{"file":1,"line":2,"change":"edit","reason":"why"}"#;
+            assert_eq!(rows.reconsider(&preview, decision).is_ok(), returned);
+        }
     }
 
     #[test]
