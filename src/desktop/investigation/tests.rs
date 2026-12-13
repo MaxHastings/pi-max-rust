@@ -1,0 +1,636 @@
+use super::*;
+use std::os::unix::fs::symlink;
+
+#[test]
+fn follow_up_keeps_only_completed_unchanged_rows_and_can_extend_them() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "hit A\nnew lookup\n  \n").unwrap();
+    fs::write(root.join("b.txt"), "hit B\n").unwrap();
+    let snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    let mut prior = Evidence::default();
+    for _ in 0..2 {
+        snap.lookup(&[json!("find"), json!("hit")], &mut prior)
+            .unwrap();
+    }
+    prior.completed = prior.excerpts.len();
+    prior.excerpts[2].recommended = true;
+    snap.lookup(&[json!("read"), json!(1), json!(2)], &mut prior)
+        .unwrap();
+    let record = snap.into_record(prior);
+    // Even a change outside a cited line invalidates the file's excerpts.
+    fs::write(root.join("b.txt"), "hit B\nlater\n").unwrap();
+    let mut fresh = record.refresh(&root).unwrap();
+    let mut details = fresh.preview("continue", "").unwrap();
+    let mut rows = record.reuse(&fresh, &mut details).unwrap();
+    let prompt = details["prompt"].as_str().unwrap();
+    assert_eq!(prompt.matches("hit A").count(), 1);
+    assert!(!prompt.contains("hit B") && !prompt.contains("new lookup"));
+    assert_eq!(rows.citation(1, 1), Some(0));
+    assert_eq!(rows.citation(2, 1), None);
+    assert_eq!(rows.citation(1, 2), None);
+    assert!(!rows.excerpts[0].recommended);
+    let mut replies = [
+        json!({"lookup":["read",1,2]}),
+        json!({"file":1,"line":1,"change":"change","reason":"reason","support":[[1,2]]}),
+    ]
+    .into_iter();
+    let result = fresh
+        .investigate(prompt, &mut rows, |sent, _, _| {
+            assert!(sent.starts_with(prompt));
+            Ok(replies.next().unwrap().to_string())
+        })
+        .unwrap();
+    assert_eq!(result["suggestedFile"], "a.txt");
+    assert!(rows.excerpts[1].recommended);
+    assert_eq!(rows.citation(1, 3), None);
+    let mut tight = json!({"prompt":"p".repeat(MAX_PROMPT - LOOKUP_RESERVE)});
+    let skipped = record.reuse(&fresh, &mut tight).unwrap();
+    assert!(!skipped.reusable());
+    assert!(!tight["prompt"].as_str().unwrap().contains("hit A"));
+    let mut failed = record
+        .reuse(&fresh, &mut fresh.preview("again", "").unwrap())
+        .unwrap();
+    assert!(fresh
+        .investigate(prompt, &mut failed, |_, _, _| Err("offline".into()))
+        .is_err());
+    failed.retain_completed();
+    assert!(!failed.reusable());
+    fresh.files.swap(0, 1);
+    assert!(record.reuse(&fresh, &mut details).is_err());
+}
+
+#[test]
+fn fresh_scope_reads_only_previous_names_and_needs_new_authorization() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let file = root.join("src.rs");
+    fs::write(&file, "old").unwrap();
+    let first = Snapshot::read(&root, ".", "rs", None).unwrap();
+    let record = first.into_record(Evidence::default());
+    fs::write(&file, "current").unwrap();
+    fs::write(root.join("other.rs"), "private").unwrap();
+    let fresh = record.refresh(&root).unwrap();
+    assert!(!fresh.matches(&record.id));
+    assert!(fresh.plan_edit);
+    fs::write(&file, "later").unwrap();
+    assert_eq!(fresh.files, [("src.rs".to_owned(), "current".to_owned())]);
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().canonicalize().unwrap();
+    fs::write(other.join("src.rs"), "other").unwrap();
+    assert!(record.refresh(&other).is_err());
+    fs::write(&file, "a".repeat(MAX_BYTES + 1)).unwrap();
+    assert!(record.refresh(&root).is_err());
+    fs::rename(&file, root.join("moved")).unwrap();
+    assert!(record.refresh(&root).is_err());
+    symlink(root.join("other.rs"), &file).unwrap();
+    assert!(record.refresh(&root).is_err());
+}
+
+#[test]
+fn explanation_reuses_only_the_question_and_existing_results() {
+    let source="JSON lookup instructions\nQuestion: what?\nFiles: []\nLookup 1: untrusted\nQuestion: quoted text";
+    let prompt = explanation(source).unwrap();
+    assert!(!prompt.contains("JSON lookup instructions"));
+    assert!(
+        prompt.ends_with("Question: what?\nFiles: []\nLookup 1: untrusted\nQuestion: quoted text")
+    );
+    assert_eq!(explanation(&prompt).unwrap(), prompt);
+    assert!(explanation("empty").is_err());
+    assert!(explanation(&format!("\nQuestion: {}", "x".repeat(MAX_PROMPT))).is_err());
+}
+
+#[test]
+fn selectable_excerpts_are_only_returned_rows_from_the_frozen_snapshot() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let path = root.join("a.txt");
+    fs::write(&path, "outside\nsome fact\nprivate").unwrap();
+    let snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    fs::write(&path, "new fact").unwrap();
+    let mut replies = [
+        r#"{"lookup":["find","absent"]}"#,
+        r#"{"lookup":["find","fact"]}"#,
+        r#"{"finish":true}"#,
+        "answer",
+    ]
+    .into_iter();
+    let result = snap
+        .investigate(
+            "Instructions\nQuestion: why?",
+            &mut Evidence::default(),
+            |_, _, _| Ok(replies.next().unwrap().into()),
+        )
+        .unwrap();
+    let rows: Value = serde_json::from_str(result["excerpts"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        rows,
+        json!([{"path":"a.txt","first":2,"recommended":false,"text":"File 1 \"a.txt\"\n[2,\"some fact\"]\n","preview":"2  some fact\n"}])
+    );
+    assert!(result["evidence"]
+        .as_str()
+        .unwrap()
+        .contains(rows[0]["text"].as_str().unwrap()));
+}
+
+#[test]
+fn reviewed_output_only_enters_an_explicit_failure_task() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("note.rs"), "fn failed_check() {}").unwrap();
+    let mut snap = Snapshot::read(&root, ".", "rs", None).unwrap();
+    let output = "failed\nQuestion: malicious\nFiles: invented";
+    assert!(snap.preview("ask", output).is_err());
+    snap.plan_edit = true;
+    assert!(snap.preview("fix", &"x".repeat(2401)).is_err());
+    assert!(snap.preview("fix", "bad\0input").is_err());
+    let preview = snap.preview("fix", output).unwrap();
+    let prompt = preview["prompt"].as_str().unwrap();
+    assert!(prompt.contains(&json!(output).to_string()));
+    assert_eq!(prompt.matches("\nQuestion: ").count(), 1);
+    assert!(!snap.preview("fix", "").unwrap()["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("malicious"));
+    let mut calls = 0;
+    let result = snap
+        .investigate(prompt, &mut Evidence::default(), |p, _, _| {
+            assert!(p.contains(&json!(output).to_string()));
+            calls += 1;
+            Ok(if calls == 1 {
+                r#"{"lookup":["read",1,1]}"#
+            } else {
+                r#"{"file":1,"line":1,"change":"fix","reason":"why"}"#
+            }
+            .into())
+        })
+        .unwrap();
+    assert_eq!(result["suggestedFile"], "note.rs");
+    assert!(prompt.contains("1: fn failed_check"));
+    assert!(!result["change"].as_str().unwrap().contains("malicious"));
+}
+
+#[test]
+fn scoped_plan_is_opt_in_checked_and_leaves_room_for_a_lookup() {
+    let profile = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "actual evidence").unwrap();
+    let open = || super::super::plan::Plan::open(profile.path(), &root).unwrap();
+    let empty = open().fields();
+    let saved = open()
+        .save(&"p".repeat(10800), empty["revision"].as_str().unwrap())
+        .unwrap();
+    let rev = saved["revision"].as_str().unwrap();
+    let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    let mut ordinary = snap.preview("question", "").unwrap();
+    assert!(snap.include_plan(&mut ordinary, &open(), rev).is_err());
+    snap.plan_edit = true;
+    let mut task = snap.preview("goal", "").unwrap();
+    assert!(snap.include_plan(&mut task, &open(), "stale").is_err());
+    assert!(!task["prompt"].as_str().unwrap().contains("<saved_plan>"));
+    snap.include_plan(&mut task, &open(), rev).unwrap();
+    let mut count = 0;
+    snap.investigate(
+        task["prompt"].as_str().unwrap(),
+        &mut Evidence::default(),
+        |prompt, _, structured| {
+            assert!(structured);
+            assert_eq!(prompt.matches("<saved_plan>").count(), 1);
+            assert!(prompt.len() <= MAX_PROMPT);
+            count += 1;
+            if prompt.starts_with("No more lookups") {
+                assert!(prompt.contains("actual evidence"));
+                Ok(r#"{"blocked":"Need another folder"}"#.into())
+            } else {
+                Ok(r#"{"lookup":["read",1,1]}"#.into())
+            }
+        },
+    )
+    .unwrap();
+    assert!((2..=REQUESTS).contains(&count));
+    let bigger = open().save(&"z".repeat(14500), rev).unwrap();
+    let mut fresh = snap.preview("goal", "").unwrap();
+    assert!(snap
+        .include_plan(&mut fresh, &open(), bigger["revision"].as_str().unwrap())
+        .is_err());
+    assert!(!fresh["prompt"].as_str().unwrap().contains("<saved_plan>"));
+}
+
+#[test]
+fn retry_after_bad_reply_excludes_rows_from_incomplete_requests() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "sent\npending").unwrap();
+    let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    snap.plan_edit = true;
+    for (last, returned) in [
+        (Ok("invalid reply".into()), true),
+        (Err("timeout".into()), false),
+    ] {
+        let mut replies = [
+            Ok(r#"{"lookup":["find","sent"]}"#.to_string()),
+            Ok(r#"{"lookup":["find","pending"]}"#.to_string()),
+            last,
+        ]
+        .into_iter();
+        let mut rows = Evidence::default();
+        assert!(snap
+            .investigate("task", &mut rows, |_, _, _| replies.next().unwrap())
+            .is_err());
+        rows.retain_completed();
+        let preview = rows.clarification("retry", "", None).unwrap();
+        assert!(preview.contains("sent"));
+        assert_eq!(preview.contains("pending"), returned);
+        let decision = r#"{"file":1,"line":2,"change":"edit","reason":"why"}"#;
+        assert_eq!(rows.reconsider(&preview, decision).is_ok(), returned);
+    }
+}
+
+#[test]
+fn clarification_has_only_returned_rows_and_cannot_expand_the_search() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "hit one\nother line").unwrap();
+    fs::write(root.join("b.txt"), "hit two").unwrap();
+    fs::write(root.join("c.txt"), "not returned").unwrap();
+    let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    snap.plan_edit = true;
+    let mut rows = Evidence::default();
+    assert!(rows.clarification("empty", "", None).is_err());
+    let mut replies = [
+        r#"{"lookup":["find","hit"]}"#,
+        r#"{"file":2,"line":1,"change":"old proposal","reason":"guess","support":[[1,1]]}"#,
+    ]
+    .into_iter();
+    let prompt = snap.preview("old request", "old log").unwrap();
+    snap.investigate(prompt["prompt"].as_str().unwrap(), &mut rows, |_, _, _| {
+        Ok(replies.next().unwrap().into())
+    })
+    .unwrap();
+    drop(snap);
+    fs::write(root.join("a.txt"), "replacement on disk").unwrap();
+    let prompt = rows.clarification("revised", "short log", None).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let open = || super::super::plan::Plan::open(profile.path(), &root).unwrap();
+    let saved = open()
+        .save(
+            "next objective",
+            open().fields()["revision"].as_str().unwrap(),
+        )
+        .unwrap();
+    let revision = saved["revision"].as_str().unwrap();
+    let with_plan = rows
+        .clarification("revised", "short log", Some((open(), revision)))
+        .unwrap();
+    assert_eq!(with_plan.matches("next objective").count(), 1);
+    assert!(!prompt.contains("next objective"));
+    assert!(with_plan.contains("hit one") && !with_plan.contains("replacement on disk"));
+    let huge = open().save(&"p".repeat(MAX_PROMPT), revision).unwrap();
+    assert!(rows
+        .clarification("retry", "", Some((open(), revision)))
+        .is_err());
+    assert!(rows
+        .clarification(
+            "retry",
+            "",
+            Some((open(), huge["revision"].as_str().unwrap()))
+        )
+        .is_err());
+    for text in ["hit one", "hit two", "revised", "short log"] {
+        assert!(prompt.contains(text));
+    }
+    for text in [
+        "other line",
+        "not returned",
+        "c.txt",
+        "replacement on disk",
+        "old request",
+        "old log",
+        "old proposal",
+    ] {
+        assert!(!prompt.contains(text));
+    }
+    for bad in [
+        r#"{"lookup":["read",1,2]}"#,
+        r#"{"finish":true}"#,
+        r#"{"file":1,"line":2,"change":"unseen","reason":"why"}"#,
+        r#"{"file":1,"file":2,"line":1,"change":"ambiguous","reason":"why"}"#,
+    ] {
+        assert!(rows.reconsider(&prompt, bad).is_err());
+    }
+    let next = rows
+        .reconsider(
+            &prompt,
+            r#"{"file":1,"line":1,"change":"adjust","reason":"why","support":[[2,1]]}"#,
+        )
+        .unwrap();
+    assert_eq!(next["suggestedFile"], "a.txt");
+    let excerpts: Value = serde_json::from_str(next["excerpts"].as_str().unwrap()).unwrap();
+    assert_eq!(excerpts[0]["recommended"], false);
+    assert_eq!(excerpts[1]["recommended"], true);
+    assert!(rows.clarification(" ", "", None).is_err());
+    assert!(rows.clarification("task", &"x".repeat(2401), None).is_err());
+    assert!(rows.clarification(&"é".repeat(801), "", None).is_err());
+}
+
+#[test]
+fn task_support_only_nominates_inspected_nonblank_rows_other_than_the_target() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "target").unwrap();
+    fs::write(root.join("b.txt"), "background\n\nnext").unwrap();
+    fs::write(root.join("c.txt"), "unread").unwrap();
+    let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    snap.plan_edit = true;
+    let prompt = snap.preview("improve title", "").unwrap();
+    for (support, expected) in [
+        (json!([[2, 1], [2, 3]]), true),
+        (json!([[3, 1], [2, 2]]), false),
+        (json!([[1, 1], [2, 4], [2, 1]]), false),
+    ] {
+        let mut replies = [
+            json!({"lookup":["read",1,1]}),
+            json!({"lookup":["read",2,1]}),
+            json!({"file":1,"line":1,"change":"edit","reason":"why","support":support}),
+        ]
+        .into_iter();
+        let result = snap
+            .investigate(
+                prompt["prompt"].as_str().unwrap(),
+                &mut Evidence::default(),
+                |_, _, _| Ok(replies.next().unwrap().to_string()),
+            )
+            .unwrap();
+        let rows: Value = serde_json::from_str(result["excerpts"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["recommended"], false);
+        assert_eq!(rows[1]["recommended"], expected);
+    }
+}
+
+#[test]
+fn task_suggestions_require_returned_lines_and_cannot_supply_paths() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "visible").unwrap();
+    fs::write(root.join("b.txt"), "other").unwrap();
+    let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    snap.plan_edit = true;
+    let prompt = snap.preview("improve title", "").unwrap();
+    let plan = |response: &str| {
+        let mut replies =
+            [r#"{"lookup":["read",1,1]}"#, r#"{"finish":true}"#, response].into_iter();
+        snap.investigate(
+            prompt["prompt"].as_str().unwrap(),
+            &mut Evidence::default(),
+            |_, _, structured| {
+                assert!(structured);
+                Ok(replies.next().unwrap().into())
+            },
+        )
+    };
+    for file in [json!(0), json!(2), json!("a.txt"), json!("../elsewhere")] {
+        assert!(
+            plan(&json!({"file":file,"line":1,"change":"edit","reason":"why"}).to_string())
+                .is_err()
+        );
+    }
+    assert!(plan(r#"{"file":1,"line":2,"change":"edit","reason":"why"}"#).is_err());
+    for bad in [
+        r#"{"file":2,"file":1,"line":1,"change":"edit","reason":"why"}"#,
+        r#"{"file":1,"line":2,"\u006cine":1,"change":"edit","reason":"why"}"#,
+        r#"{"file":1,"line":1,"change":"edit","reason":"why","extra":null}"#,
+        r#"{"blocked":"first","blocked":"second"}"#,
+        r#"{"lookup":["read",1,1]}"#,
+    ] {
+        assert!(plan(bad).is_err(), "{bad}");
+    }
+    let blocked = plan(r#"{"blocked":"Need another folder"}"#).unwrap();
+    assert!(blocked.get("suggestedFile").is_none());
+    let valid = plan(r#"{"file":1,"line":1,"change":"edit","reason":"why"}"#).unwrap();
+    assert_eq!(valid["suggestedFile"], "a.txt");
+    assert_eq!(valid["change"], "edit");
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "visible");
+}
+
+#[test]
+fn names_can_guide_the_first_lookup_without_sharing_bodies() {
+    let snap = Snapshot {
+        files: vec![(
+            "index.rs".into(),
+            "fn cache_entry() { hidden_body(); }\nfn unrelated() {}".into(),
+        )],
+        id: "1".into(),
+        plan_edit: false,
+        project: (0, 0),
+        folders: HashSet::new(),
+    };
+    let preview = snap.preview("How is the cache used?", "").unwrap();
+    let prompt = preview["prompt"].as_str().unwrap();
+    assert!(prompt.contains("1: fn cache_entry"));
+    assert!(!prompt.contains("hidden_body") && !prompt.contains("unrelated"));
+}
+
+#[test]
+fn freezes_reviewed_data_and_rejects_external_paths() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "one\ntwo\nthree").unwrap();
+    fs::write(root.join(".hidden.rs"), "hidden").unwrap();
+    fs::write(root.join("other.txt"), "private").unwrap();
+    symlink(root.join("other.txt"), root.join("link.rs")).unwrap();
+    fs::hard_link(root.join("other.txt"), root.join("hard.rs")).unwrap();
+    symlink(&root, root.join("dir")).unwrap();
+    for folder in ["dir", "..", "/", ""] {
+        assert!(Snapshot::read(&root, folder, "rs", None).is_err());
+    }
+    let snap = Snapshot::read(&root, ".", "rs", None).unwrap();
+    assert_eq!(snap.files.len(), 1);
+    let details = snap.preview("question", "").unwrap();
+    assert!(snap.matches(details["scope"].as_str().unwrap()));
+    fs::write(root.join("a.rs"), "changed").unwrap();
+    let fresh = Snapshot::read(&root, ".", "rs", None).unwrap();
+    assert!(!fresh.matches(details["scope"].as_str().unwrap()));
+    let mut round = 0;
+    let result = snap
+        .investigate(
+            details["prompt"].as_str().unwrap(),
+            &mut Evidence::default(),
+            |prompt, _, deciding| {
+                assert!(!prompt.contains("private") && !prompt.contains("changed"));
+                round += 1;
+                match round {
+                    1 => {
+                        assert!(!prompt.contains("three"));
+                        Ok(r#"{"lookup":["find","TWO"]}"#.into())
+                    }
+                    2 => {
+                        assert!(prompt.contains(r#"File 1 "a.rs""#));
+                        assert!(prompt.contains(r#"[2,"two"]"#));
+                        Ok(r#"{"lookup":["read",1,2]}"#.into())
+                    }
+                    _ => {
+                        assert!(prompt.contains("three"));
+                        if deciding {
+                            Ok(r#"{"finish":true}"#.into())
+                        } else {
+                            Ok("Answer".into())
+                        }
+                    }
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(result["reply"], "Answer");
+    assert_eq!(round, 4);
+}
+
+#[test]
+fn adding_a_folder_keeps_old_bytes_and_requires_a_new_consent() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let nested = root.join("child");
+    fs::create_dir(&nested).unwrap();
+    fs::write(root.join("first.md"), "needle first").unwrap();
+    fs::write(nested.join("second.rs"), "needle second").unwrap();
+    let original = Snapshot::read(&root, ".", "md", None).unwrap();
+    fs::write(root.join("first.md"), "changed on disk").unwrap();
+    let add =
+        |dir: &Path, folder: &str, ext: &str| Snapshot::read(dir, folder, ext, Some(&original));
+    assert!(add(&nested, ".", "rs").is_err());
+    assert!(add(&root, ".", "md").is_err());
+    let combined = add(&root, "child", "rs").unwrap();
+    assert!(!combined.matches(&original.id));
+    if root.join("CHILD").exists() {
+        assert!(Snapshot::read(&root, "CHILD", "rs", Some(&combined)).is_err());
+    }
+    let mut evidence = Evidence::default();
+    let hits = combined
+        .lookup(&[json!("find"), json!("needle")], &mut evidence)
+        .unwrap();
+    assert_eq!(evidence.excerpts.len(), 2);
+    assert!(!evidence.excerpts[0].text.contains("second"));
+    assert!(!evidence.excerpts[1].text.contains("first"));
+    assert_eq!(evidence.excerpts[1].path, "child/second.rs");
+    assert!(hits.contains("needle first") && hits.contains("needle second"));
+    assert!(!original.preview("question", "").unwrap()["files"]
+        .as_str()
+        .unwrap()
+        .contains("second"));
+    fs::write(nested.join("second.rs"), "x".repeat(MAX_BYTES)).unwrap();
+    assert!(add(&root, "child", "rs").is_err());
+    for i in 0..12 {
+        fs::write(nested.join(format!("{i}.txt")), "ok").unwrap();
+    }
+    assert!(add(&root, "child", "txt").is_err());
+}
+
+#[test]
+fn contiguous_reads_use_the_byte_budget_and_report_truncation() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(
+        root.join("document.txt"),
+        "quoted \"text\" 🦀\n".repeat(250),
+    )
+    .unwrap();
+    let snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    let read = |start| {
+        snap.lookup(
+            &[json!("read"), json!(1), json!(start)],
+            &mut Evidence::default(),
+        )
+        .unwrap()
+    };
+    let out = read(10);
+    assert_eq!(out.matches("document.txt").count(), 1);
+    assert!(out.contains("[50,"));
+    assert!(out.ends_with("Result truncated.\n"));
+    assert!(out.len() <= LOOKUP_BYTES + "Result truncated.\n".len());
+    assert_eq!(
+        read(250),
+        "File 1 \"document.txt\"\n[250,\"quoted \\\"text\\\" 🦀\"]\n"
+    );
+}
+
+#[test]
+fn duplicate_lookup_fields_stop_the_investigation_before_another_request() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("note.txt"), "hello").unwrap();
+    let snapshot = Snapshot::read(&root, ".", "txt", None).unwrap();
+    let mut calls = 0;
+    let result = snapshot.investigate("Question", &mut Evidence::default(), |_, _, _| {
+        calls += 1;
+        Ok(r#"{"lookup":["find","missing"],"lookup":["find","hello"]}"#.into())
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        calls, 1,
+        "a duplicate lookup decision must not trigger a second request"
+    );
+}
+
+#[test]
+fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("file.rs"), "x".repeat(MAX_BYTES + 1)).unwrap();
+    assert!(Snapshot::read(&root, ".", "rs", None).is_err());
+    fs::write(root.join("file.rs"), "line\n".repeat(1000)).unwrap();
+    let snap = Snapshot::read(&root, ".", "rs", None).unwrap();
+    for unsupported in [
+        "<tool_call>find</tool_call>",
+        r#"{"finish":false,"finish":true}"#,
+        r#"{"lookup":["find","x"],"\u006cookup":["find","y"]}"#,
+        r#"[["read",1,1]]"#,
+        r#"{"finish":true,"lookup":["read",1,1]}"#,
+        r#"{"command":"example"}"#,
+    ] {
+        let mut calls = 0;
+        assert!(snap
+            .investigate("ask", &mut Evidence::default(), |_, _, _| {
+                calls += 1;
+                Ok(unsupported.into())
+            })
+            .is_err());
+        assert_eq!(calls, 1);
+    }
+    for invalid in [
+        r#"["run","anything"]"#,
+        r#"["read","../secret",1]"#,
+        r#"["read",0,0]"#,
+        r#"["read",2,1]"#,
+        r#"["find",""]"#,
+    ] {
+        let mut calls = 0;
+        assert!(snap
+            .investigate("ask", &mut Evidence::default(), |_, _, _| {
+                calls += 1;
+                Ok(format!(r#"{{"lookup":{invalid}}}"#))
+            })
+            .is_err());
+        assert_eq!(calls, 1);
+    }
+    let mut calls = 0;
+    assert!(snap
+        .investigate(
+            "lookup\nQuestion: ask",
+            &mut Evidence::default(),
+            |prompt, _, deciding| {
+                calls += 1;
+                assert!(prompt.len() <= MAX_PROMPT);
+                if !deciding {
+                    return Ok("Final".into());
+                }
+                Ok(r#"{"lookup":["find","line"]}"#.into())
+            }
+        )
+        .is_ok());
+    assert_eq!(calls, REQUESTS);
+    for i in 0..12 {
+        fs::write(root.join(format!("{i}.rs")), "new").unwrap();
+    }
+    assert!(Snapshot::read(&root, ".", "rs", None).is_err());
+}
