@@ -8,10 +8,14 @@ pub(crate) fn stream(
     model: &str,
     token: &str,
     prompt: &str,
+    json_only: bool,
     mut update: impl FnMut(&str) -> bool,
 ) -> Result<String, ProposalError> {
     let mut request = request_body(model, prompt);
     request["stream"] = json!(true);
+    if json_only {
+        request["response_format"] = json!({"type":"json_object"});
+    }
     let response = agent()
         .post(url)
         .header("authorization", format!("Bearer {token}"))

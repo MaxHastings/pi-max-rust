@@ -12,6 +12,31 @@ entry names from Rust project inspection. Review the full prompt, destination
 and model. Cancel discards it. Send makes one request. Responses are untrusted
 text. Chat, Build and Maintain have no write or command tools.
 
+## Investigating a question
+
+Type a new question with Include saved plan off and choose Investigate.
+Choose one project folder and one extension. Read locally takes a snapshot
+of the matching direct children. No network call happens at this stage.
+The folder can contain up to 500 entries. Up to 12 ordinary UTF-8 LF files
+can total 512 KiB. Hidden paths, target, links and nested files are excluded.
+
+Review the first request and choose file names to inspect the snapshots.
+Cancel discards them. Allow and investigate authorizes the configured model
+to receive the question, names, line counts, selected Rust declaration names
+and **any lines in this snapshot** through automatic follow-up requests.
+Use a narrow scope without secrets. This starts a separate investigation.
+Direction, plan, other turns and subsequent changes on disk are excluded.
+
+Qwen can search literal text, request numbered lines or end the search.
+Rust answers from memory without command or write access. At most five
+lookups precede a final explanation, with at most 16,000 bytes of prompt
+text per request. Each request can repeat prior results. No new requests
+start after 90 seconds. Stop reply cannot recall a request already in
+flight. Lookups appear as they happen. Expand Latest investigation
+request to see the evidence prepared for the most recent call, including
+after a stop or failure. Delivery of an interrupted call is uncertain. Results can
+be incomplete and citations can be wrong. The next question starts fresh.
+
 ## Local Rust library tests
 
 For a **trusted** Cargo project, choose Library tests or Test project on

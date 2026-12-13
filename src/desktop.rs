@@ -3,6 +3,7 @@
 mod check;
 mod edit;
 mod evidence;
+mod investigation;
 mod outline;
 mod plan;
 mod syntax;
@@ -20,6 +21,7 @@ struct Session {
     check: Option<check::Run>,
     check_preview: Option<Value>,
     preview: Option<String>,
+    investigation: Option<investigation::Snapshot>,
     edit: Option<edit::Edit>,
     review: Option<edit::Review>,
     fresh: bool,
@@ -27,6 +29,7 @@ struct Session {
     running: Option<Arc<()>>,
     receiving: bool,
     delta: String,
+    investigation_request: String,
 }
 static SESSION: std::sync::LazyLock<Mutex<Session>> = std::sync::LazyLock::new(Mutex::default);
 
@@ -80,6 +83,7 @@ impl Session {
         self.running = None;
         self.receiving = false;
         self.delta.clear();
+        self.investigation_request.clear();
     }
 
     fn preview(&mut self, prompt: String) -> Result<Value, String> {
@@ -151,16 +155,17 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let session = || SESSION.lock().map_err(|_| "Reopen Pi-Max");
     let mut state = session()?;
     if op == "progress" {
-        return Ok(
-            json!({"delta":std::mem::take(&mut state.delta),"phase":if state.receiving{"Receiving response"}else{"Waiting for Qwen"}}),
-        );
+        return Ok(json!({"delta":std::mem::take(&mut state.delta),
+                  "evidence":std::mem::take(&mut state.investigation_request),
+                  "phase":if state.receiving{"Receiving response"}else{"Waiting for Qwen"}}));
     }
     if op == "stop" {
         if state.running.is_none() {
             return Err("No active request.".into());
         }
+        let evidence = std::mem::take(&mut state.investigation_request);
         state.stop();
-        return Ok(json!({}));
+        return Ok(json!({"evidence": evidence}));
     }
     if state.running.is_some() {
         return Err("A request is in progress.".into());
@@ -192,6 +197,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.check = Some(check::Run::start(check, input)?);
         return Ok(json!({}));
     }
+    let snapshot = state.investigation.take();
     let preview = state.preview.take();
     // A correction preview keeps the current review until Send. Going back
     // discards the outbound prompt without granting any write authority.
@@ -221,6 +227,17 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "cancel" {
         return Ok(json!({}));
     }
+    if op == "snapshot" {
+        let snapshot = investigation::Snapshot::read(
+            PathBuf::from(field("root")?).as_path(),
+            field("folder")?,
+            field("suffix")?,
+        )?;
+        let details = snapshot.preview(field("answer")?)?;
+        state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
+        state.investigation = Some(snapshot);
+        return Ok(details);
+    }
     if op == "ask" {
         state.fresh = true;
         return state.preview(question(field("answer")?)?);
@@ -238,6 +255,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let prompt = preview
             .filter(|p| Some(p.as_str()) == input["prompt"].as_str())
             .ok_or("Review a new request first.")?;
+        let scope = input["scope"].as_str().unwrap_or_default();
+        if !snapshot
+            .as_ref()
+            .map_or_else(|| scope.is_empty(), |s| s.matches(scope))
+        {
+            return Err("Review this snapshot again.".into());
+        }
         let edit = edit.or_else(|| review.map(edit::Review::into_target));
         if let Some(target) = &edit {
             target.check()?;
@@ -248,7 +272,35 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let run = Arc::new(());
         state.running = Some(run.clone());
         drop(state);
-        let response = chat::stream::stream(URL, MODEL, token, &prompt, |piece| {
+        if let Some(snapshot) = snapshot {
+            let result = snapshot.investigate(&prompt, |next, update, deciding| {
+                {
+                    let mut current = session()?;
+                    if !current.update(&run, update) {
+                        return Err("Stopped.".into());
+                    }
+                    next.clone_into(&mut current.investigation_request);
+                }
+                chat::stream::stream(URL, MODEL, token, next, deciding, |_| {
+                    session().is_ok_and(|current| current.owns(&run))
+                })
+                .map_err(|e| e.to_string())
+            });
+            let mut state = session()?;
+            if !state.owns(&run) {
+                return Err("Stopped.".into());
+            }
+            let evidence = std::mem::take(&mut state.investigation_request);
+            state.stop();
+            match result {
+                Ok(reply) => {
+                    state.conversation = None;
+                    return Ok(reply);
+                }
+                Err(error) => return Ok(json!({"error":error, "evidence":evidence})),
+            }
+        }
+        let response = chat::stream::stream(URL, MODEL, token, &prompt, false, |piece| {
             session().is_ok_and(|mut current| current.update(&run, piece))
         });
         let mut state = session()?;

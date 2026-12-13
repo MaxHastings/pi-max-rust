@@ -16,7 +16,7 @@ fn check_path(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn directory(root: &Path, name: &str) -> Result<std::path::PathBuf, String> {
+pub(super) fn directory(root: &Path, name: &str) -> Result<std::path::PathBuf, String> {
     let mut dir = root.to_owned();
     if !name.is_empty() {
         check_path(name)?;
@@ -85,7 +85,7 @@ pub(super) fn reply_fields(reply: &str) -> serde_json::Value {
     json!({"reply":reply})
 }
 
-fn valid_extension(suffix: &str) -> bool {
+pub(super) fn valid_extension(suffix: &str) -> bool {
     !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
 }
 

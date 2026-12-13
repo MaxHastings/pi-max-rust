@@ -1,0 +1,91 @@
+import SwiftUI
+
+struct InvestigationSheet: View {
+    let root: String
+    let question: String
+    let begin: (String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var folder = ""
+    @State private var suffix = ""
+    @State private var review: Fields = [:]
+    @State private var files: [[String]] = []
+    @State private var selection = -1
+    @State private var reading = false
+    @State private var error = ""
+
+    private func read() {
+        let input = ["op":"snapshot", "root":root, "folder":folder, "suffix":suffix, "answer":question]
+        reading = true
+        error = ""
+        Task {
+            let result = await Task.detached { call(input) }.value
+            reading = false
+            guard let raw = result["files"],
+                  let items = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)),
+                  !items.isEmpty, items.allSatisfy({ $0.count == 2 }) else {
+                error = result["error"] ?? "Could not preview the snapshot."
+                return
+            }
+            selection = -1
+            files = items
+            review = result
+        }
+    }
+
+    private func forget() {
+        _ = call(["op":"cancel"])
+        review = [:]
+        files = []
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Investigate").font(.title2.bold())
+            Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
+            if let prompt = review["prompt"], let scope = review["scope"] {
+                Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
+                Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
+                Text("Up to 6 requests of 16,000 bytes each, including earlier results. No new requests after 90 seconds. No commands or changes. This starts a separate conversation without Direction or the saved plan.")
+                HStack(alignment: .top, spacing: 12) {
+                    List(selection: $selection) {
+                        Text("First request").tag(-1)
+                        ForEach(files.indices, id: \.self) { index in
+                            Text(verbatim: files[index][0]).tag(index)
+                        }
+                    }.frame(width: 215)
+                    ScrollView {
+                        Text(verbatim: files.indices.contains(selection) ? files[selection][1] : prompt)
+                            .font(.callout.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.background(.background).id(selection)
+                }
+                HStack {
+                    Button("Change scope", action: forget)
+                    Spacer()
+                    Button("Cancel") { forget(); dismiss() }
+                    Button("Allow and investigate") { begin(prompt, scope) }.buttonStyle(.borderedProminent)
+                }
+            } else {
+                Text("Question").bold()
+                ScrollView {
+                    Text(verbatim: question).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 115)
+                Text("Choose one folder and file extension. Read locally takes an in-memory snapshot of matching text files directly in that folder. Use . for the project root.")
+                Text("Up to 12 files, 512 KiB total. Skips hidden files and links. No subfolders. Nothing goes to Qwen until you review and allow the scope.").foregroundStyle(.secondary)
+                HStack {
+                    TextField("Project folder", text: $folder).accessibilityLabel("Investigation folder")
+                    TextField("Extension, e.g. rs", text: $suffix).accessibilityLabel("Investigation extension")
+                }
+                if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
+                Spacer()
+                HStack {
+                    if reading { ProgressView().controlSize(.small) }
+                    Spacer()
+                    Button("Cancel") { forget(); dismiss() }
+                    Button("Read locally", action: read).buttonStyle(.borderedProminent)
+                        .disabled(folder.isEmpty || suffix.isEmpty)
+                }
+            }
+        }.padding(22).frame(width: 735, height: 510).disabled(reading).interactiveDismissDisabled()
+    }
+}

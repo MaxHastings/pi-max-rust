@@ -77,7 +77,7 @@ fn declaration(kind: &str, id: &Ident) -> String {
     format!("{}: {kind} {id}", id.span().start().line)
 }
 
-fn declarations(items: &[Item], lines: &mut Vec<String>) {
+pub(super) fn declarations(items: &[Item], lines: &mut Vec<String>) {
     for item in items {
         match item {
             Item::Fn(f) => {

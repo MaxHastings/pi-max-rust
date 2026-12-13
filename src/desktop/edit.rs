@@ -21,7 +21,7 @@ pub(super) struct Review {
     diff: String,
 }
 
-fn displayable(text: &str) -> bool {
+pub(super) fn displayable(text: &str) -> bool {
     !text.chars().any(|c| {
         (c.is_control() && !matches!(c, '\n' | '\t'))
             || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

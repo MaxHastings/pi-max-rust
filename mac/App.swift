@@ -31,6 +31,8 @@ private struct Turn: Identifiable {
     let message: String
     var response = ""
     var failure = ""
+    var activity = ""
+    var shared = ""
     var suggestion: EvidenceSelection?
     var appliedFile: String?
     var progress: String?
@@ -266,6 +268,7 @@ private struct Workspace: View {
     @State private var action = ""
     @State private var turns: [Turn] = []
     @State private var answer = ""
+    @State private var investigating = false
     @State private var evidence: EvidenceSelection?
     @State private var includePlan = false
     @State private var phase = ""
@@ -402,9 +405,11 @@ private struct Workspace: View {
     }
 
     private func stopReply() {
-        guard let index = turns.indices.last, turns[index].id == activeTurn,
-              call(["op": "stop"])["error"] == nil else { return }
-        if ["Ask", "Ask with plan", "Reply", "Edit"].contains(turns[index].label) && answer.isEmpty {
+        guard let index = turns.indices.last, turns[index].id == activeTurn else { return }
+        let stopped = call(["op": "stop"])
+        guard stopped["error"] == nil else { return }
+        if let shared = stopped["evidence"], !shared.isEmpty { turns[index].shared = shared }
+        if ["Ask", "Ask with plan", "Reply", "Edit", "Investigate"].contains(turns[index].label) && answer.isEmpty {
             answer = turns[index].message
         }
         turns[index].response = ""
@@ -412,9 +417,9 @@ private struct Workspace: View {
         activeTurn = nil
     }
 
-    private func send(_ prompt: String, correction: String? = nil) {
+    private func send(_ prompt: String, scope: String = "", correction: String? = nil) {
         request = nil
-        let typed = ["Ask", "Ask with plan", "Reply", "Edit"].contains(action)
+        let typed = ["Ask", "Ask with plan", "Reply", "Edit", "Investigate"].contains(action)
         let message = correction ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
@@ -429,14 +434,19 @@ private struct Workspace: View {
                     guard !Task.isCancelled, activeTurn == id else { return }
                     let progress = call(["op": "progress"])
                     phase = progress["phase"] ?? phase
-                    turns[index].response += progress["delta"] ?? ""
+                    if scope.isEmpty { turns[index].response += progress["delta"] ?? "" }
+                    else {
+                        turns[index].activity += progress["delta"] ?? ""
+                        if let shared = progress["evidence"], !shared.isEmpty { turns[index].shared = shared }
+                    }
                 }
             }
             let result = await Task.detached {
-                call(["op": "send", "prompt": prompt])
+                call(["op": "send", "prompt": prompt, "scope": scope])
             }.value
             polling.cancel()
             guard activeTurn == id else { return }
+            if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
             if let failure = result["error"] {
                 if typed && answer.isEmpty { answer = message }
                 turns[index].response = ""
@@ -454,7 +464,10 @@ private struct Workspace: View {
                 if let suffix = result["suffix"], let query = result["query"] {
                     turns[index].suggestion = EvidenceSelection(suffix: suffix, query: query)
                 }
-                canReply = true
+                if let activity = result["activity"] {
+                    turns[index].activity = activity
+                }
+                canReply = scope.isEmpty
                 newQuestion = false
             }
             activeTurn = nil
@@ -500,7 +513,7 @@ private struct Workspace: View {
                                     }
                                     if active {
                                         ProgressView().controlSize(.small)
-                                        Text(turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
+                                        Text(turn.label == "Investigate" ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
                                     }
                                 }.font(.callout).padding(.top, 5)
                                 if let suggestion = turn.suggestion {
@@ -514,6 +527,14 @@ private struct Workspace: View {
                                         Button("Request fix…") { evidence = EvidenceSelection(fixFile: file) }
                                             .disabled(busy || editingFile || !answer.isEmpty)
                                             .help("Use output from a check you ran separately.")
+                                    }
+                                }
+                                if !turn.activity.isEmpty {
+                                    Text(verbatim: turn.activity).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                                if !turn.shared.isEmpty {
+                                    DisclosureGroup("Latest investigation request") {
+                                        Text(verbatim: turn.shared).font(.callout.monospaced()).textSelection(.enabled)
                                     }
                                 }
                                 if !turn.failure.isEmpty {
@@ -599,6 +620,9 @@ private struct Workspace: View {
                     }
                 } else {
                     Button("Project files…") { evidence = EvidenceSelection() }
+                    if asking && !includePlan && !answer.isEmpty {
+                        Button("Investigate…") { investigating = true }
+                    }
                     Button("Edit file…") { includePlan = false; target = ""; editingFile = true }
                 }
                 Spacer()
@@ -676,6 +700,13 @@ private struct Workspace: View {
                 turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
                 action = "Revise"
                 send(prompt, correction: note)
+            }
+        }
+        .sheet(isPresented: $investigating) {
+            InvestigationSheet(root: root, question: answer) { prompt, scope in
+                investigating = false
+                action = "Investigate"
+                send(prompt, scope: scope)
             }
         }
         .sheet(item: $check) { request in
