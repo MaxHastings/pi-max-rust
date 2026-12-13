@@ -229,12 +229,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if state.review.is_some() || state.edit.is_some() || state.preview.is_some() {
             return Err("Finish the current review first.".into());
         }
-        let names = investigation::catalog::Catalog::list(
-            &PathBuf::from(field("root")?),
-            field("folder")?,
-            field("suffix")?,
-        )?;
-        let mut result = state.preview(names.prompt(field("answer")?)?)?;
+        let root = PathBuf::from(field("root")?);
+        let names =
+            investigation::catalog::Catalog::list(&root, field("folder")?, field("suffix")?)?;
+        let context = match input["planRevision"].as_str().filter(|s| !s.is_empty()) {
+            Some(revision) => Some((plan::Plan::open(&profile, &root)?, revision)),
+            None => None,
+        };
+        let prompt = names.prompt(field("answer")?, context)?;
+        let mut result = state.preview(prompt)?;
         result["scope"] = json!(names.id());
         state.catalog = Some(names);
         return Ok(result);

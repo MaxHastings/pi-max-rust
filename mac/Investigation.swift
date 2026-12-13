@@ -33,7 +33,7 @@ struct InvestigationSheet: View {
     @State private var suggesting = false
 
     private func listNames() {
-        let input = ["op":"list_sources", "root":root, "folder":folder, "suffix":suffix, "answer":question]
+        let input = ["op":"list_sources", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
         error = ""
         reading = true
         Task {
@@ -66,12 +66,14 @@ struct InvestigationSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             if suggesting {
                 ProgressView("Choosing files from names and sizes…")
-                Text("No project contents have been requested. Stopping cannot recall the names request.")
+                Text("No source files have been requested. Stopping cannot recall the request already sent.")
                 Button("Stop") { _ = call(["op":"stop"]) }
             } else if choices.isEmpty {
                 Text("Review source names").font(.title2.bold())
                 Text(verbatim: (catalog["model"] ?? "") + " · " + (catalog["url"] ?? "")).textSelection(.enabled)
-                Text("Review the goal, relative names and sizes for private information. This one request includes no attached file contents, check output or saved plan.").bold()
+                Text(planRevision == nil
+                    ? "One request with the goal, relative names and sizes. No attached files, check output or plan."
+                    : "One request with the goal, relative names, sizes and saved plan. Check for private information. No attached files or check output.").bold()
                 ScrollView {
                     Text(verbatim: prompt).font(.callout.monospaced()).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -97,7 +99,7 @@ struct InvestigationSheet: View {
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
                     if choices.isEmpty {
-                        Button("Send names and goal") { suggest(prompt, id) }.buttonStyle(.borderedProminent)
+                        Button(planRevision == nil ? "Send names and goal" : "Send names, goal and plan") { suggest(prompt, id) }.buttonStyle(.borderedProminent)
                     } else {
                         Button("Read selected locally") { read() }.disabled(selected.isEmpty).buttonStyle(.borderedProminent)
                     }
@@ -241,7 +243,7 @@ struct InvestigationSheet: View {
                 Spacer()
                 HStack {
                     if !adding {
-                        Button("List source names", action: listNames)
+                        Button(planRevision == nil ? "List source names" : "List names with plan", action: listNames)
                             .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if reading { ProgressView().controlSize(.small) }

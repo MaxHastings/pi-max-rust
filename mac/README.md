@@ -37,7 +37,10 @@ or filter by extension if the request exceeds 16,000 bytes.
 
 Review the exact request before **Send names and goal**. This optional
 request shares the task or question, relative names and sizes, which can
-themselves be sensitive. No files, plan or test logs are attached. Qwen
+themselves be sensitive. From Build from plan, **List names with plan**
+also shows your saved plan. **Send names, goal and plan** includes it so
+the model can choose files relevant to the next step. Choose ordinary
+Build to omit the plan. Neither option attaches files or test logs. Qwen
 suggests file numbers from this list. Deselect unwanted suggestions before
 **Read selected locally**. Changed or unavailable selections can require a
 fresh list. Review the resulting snapshot separately before authorizing
