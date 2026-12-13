@@ -1067,3 +1067,170 @@ fn correction_lookups_see_shifted_proposal_lines_without_expanding_edits() {
     assert!(!retry.contains("distant evidence") && !retry.contains("diagnostic"));
     assert_eq!(fs::read_to_string(path).unwrap(), original);
 }
+
+const CONFLICT: &str = r#"{"first":1,"last":1,"lines":["before"],"additional":[{"first":1,"last":1,"lines":["after"]}],"explanation":"not evidence"}"#;
+
+#[test]
+fn draft_can_resolve_dependencies_and_repair_its_own_syntax_in_one_grant() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let original = "pub fn value() -> u8 { 0 }\n";
+    fs::write(root.join("a.rs"), original).unwrap();
+    fs::write(root.join("b.rs"), "pub const LIMIT: u8 = 10;").unwrap();
+    fs::write(root.join("other.txt"), "unapproved").unwrap();
+    let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    snapshot.plan_edit = true;
+    let mut details = snapshot.preview("use the limit", "").unwrap();
+    let mut task = Pending::new(
+        snapshot,
+        Evidence::default(),
+        &mut details,
+        root.clone(),
+        "use the limit",
+        "",
+        String::new(),
+    );
+    let mut calls = 0;
+    let (fields, review) = task.run(
+        details["prompt"].as_str().unwrap(),
+        details["draftScope"].as_str().unwrap(),
+        |prompt, activity, structured| {
+            calls += 1;
+            assert!(structured && prompt.len() <= MAX_PROMPT);
+            assert!(!prompt.contains("unapproved") && !prompt.contains("intervening"));
+            let reply = match calls {
+                1 => LOOK,
+                2 => SUGGEST,
+                3 => {
+                    assert!(prompt.contains("b.rs") && !prompt.contains("LIMIT"));
+                    fs::write(root.join("b.rs"), "intervening").unwrap();
+                    r#"{"lookup":["read",2,1]}"#
+                }
+                4 => {
+                    assert!(prompt.contains("LIMIT") && prompt.contains("does not extend"));
+                    r#"{"first":1,"last":1,"lines":["pub fn value() -> u8 { crate::b::LIMIT"]}"#
+                }
+                5 => {
+                    assert!(activity.contains("Syntax failed"));
+                    assert!(prompt.contains("Rust proposal failed to parse"));
+                    assert!(prompt.contains("crate::b::LIMIT"));
+                    assert!(prompt.contains("1|pub fn value() -> u8 { 0 }"));
+                    CONFLICT
+                }
+                6 => {
+                    assert!(activity.contains("Conflicting ranges"));
+                    assert!(prompt.contains("non-overlapping"));
+                    assert!(!prompt.contains("Rust proposal failed to parse"));
+                    assert!(!prompt.contains("not evidence"));
+                    r#"{"first":1,"last":1,"lines":["pub fn value() -> u8 { crate::b::LIMIT }"]}"#
+                }
+                _ => panic!("unexpected extra request"),
+            };
+            Ok(reply.into())
+        }
+    ).unwrap();
+    assert_eq!(calls, 6);
+    assert!(fields["syntax"]
+        .as_str()
+        .unwrap()
+        .contains("Rust proposal parsed"));
+    assert!(fields["activity"].as_str().unwrap().contains("Read b.rs"));
+    assert!(fields["feedback"].is_null());
+    assert_eq!(fields["proposalLabel"], "a.rs · proposal 1");
+    assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), original);
+    assert!(review.unwrap().apply(&json!({})).is_err());
+}
+
+#[test]
+fn draft_reads_can_extend_only_the_target_rows_actually_returned() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let original = format!(
+        "first\n{}target\n{}hidden\n",
+        "filler\n".repeat(999),
+        "more\n".repeat(3900)
+    );
+    fs::write(root.join("a.txt"), &original).unwrap();
+    fs::write(root.join("b.txt"), original.replace("target", "other")).unwrap();
+    for (lookup, line, allowed) in [
+        (json!(["read", 1, 1001]), 1001, true),
+        (json!(["read", 1, 1001]), 4902, false),
+        (json!(["read", 2, 1001]), 1001, false),
+        (json!(["find", "target"]), 1001, false),
+        (json!(["read", 3, 1]), 1, false),
+    ] {
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let (result, review) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                details["draftScope"].as_str().unwrap(),
+                |prompt, _, _| {
+                    calls += 1;
+                    assert!(!prompt.contains("hidden") && prompt.len() <= MAX_PROMPT);
+                    Ok(match calls {
+                        1 => LOOK.into(),
+                        2 => SUGGEST.into(),
+                        3 => json!({"lookup":lookup}).to_string(),
+                        4 => json!({"first":line,"last":line,"lines":["modified"]}).to_string(),
+                        _ => panic!("unexpected request"),
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(review.is_some(), allowed, "{lookup} @ {line}");
+        if allowed {
+            assert_eq!(result["proposed"], original.replace("target", "modified"));
+        }
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), original);
+    }
+}
+
+#[test]
+fn draft_cannot_repeat_lookups_forever_or_continue_after_stop_or_target_change() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    for (mode, expected) in [
+        ("limit", 7),
+        ("conflict", 4),
+        ("stop", 3),
+        ("changed", 3),
+        ("blocked", 3),
+    ] {
+        fs::write(root.join("a.txt"), "old").unwrap();
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let (result, review) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                details["draftScope"].as_str().unwrap(),
+                |prompt, _, _| {
+                    calls += 1;
+                    assert!(!prompt.contains("private update") && calls <= expected);
+                    if calls == 1 {
+                        return Ok(LOOK.into());
+                    }
+                    if calls == 2 {
+                        return Ok(SUGGEST.into());
+                    }
+                    match mode {
+                        "conflict" => return Ok(CONFLICT.into()),
+                        "stop" => return Err("Stopped.".into()),
+                        "changed" => fs::write(root.join("a.txt"), "private update").unwrap(),
+                        "blocked" => return Ok(r#"{"blocked":"Evidence missing"}"#.into()),
+                        _ => {}
+                    }
+                    Ok(LOOK.into())
+                },
+            )
+            .unwrap();
+        assert!(
+            review.is_none()
+                && result["reply"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No diff prepared")
+        );
+        assert_eq!(calls, expected);
+    }
+}

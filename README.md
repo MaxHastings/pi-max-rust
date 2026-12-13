@@ -17,8 +17,9 @@ Use a disposable copy of a trusted project while testing the alpha.
    folders and file types, then **Read locally**. Review the snapshot.
    **Allow and propose** lets Qwen investigate the snapshot over up to
    six requests and suggest a file and line. **Allow and draft edit**
-   also authorizes a local freshness check and one more request for
-   a diff using up to the entire selected file.
+   also lets Qwen consult the same snapshots while drafting, with up to
+   five additional requests including a possible syntax repair. Native
+   checks the target locally. No command or write is authorized.
 3. If you stopped at a suggestion, choose **Draft edit** to review the
    current source lines and any attached output before sending. When
    a diff is ready, review the proposed file and optionally test a copy.

@@ -1,13 +1,16 @@
-//! Optional, one-shot continuation from a task suggestion to a file review.
+//! Draft inside the reviewed task scope. Only one final diff reaches review.
 //! The UI can authorize this separately on the same snapshot. The model
 //! never supplies an absolute path or an instruction to run a command.
-use super::{Evidence, Snapshot, ID, MAX_PROMPT, WINDOW};
-use crate::desktop::edit::{Edit, Review};
+use super::{editor_lookup, Decision, Evidence, Snapshot, ID, LOOKUP_RESERVE, MAX_PROMPT, WINDOW};
+use crate::desktop::edit::{Edit, PatchError, Review};
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+
+const DRAFT_REQUESTS: usize = 5;
+const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":["find","literal"]} or {"lookup":["read",file_number,first_line]}. Search across these frozen files. Only read results in the target file extend editable lines. Return {"blocked":"reason"} if you cannot support the change. Files [number,path,line_count]:"#;
 
 pub(in crate::desktop) struct Pending {
     pub snapshot: Snapshot,
@@ -74,24 +77,8 @@ impl Pending {
         let Some(file) = result["suggestedFile"].as_str() else {
             return Ok((result, None));
         };
-        let update = format!("Drafting a change to {file}\n");
-        let available = || {
-            (start.elapsed() < WINDOW)
-                .then_some(())
-                .ok_or_else(|| "The task time limit was reached before drafting.".to_string())
-        };
-        let prepared = available()
-            .and_then(|()| self.prepare(draft, file, &result))
-            .and_then(|(target, request)| {
-                available()?;
-                result["activity"] = json!(format!(
-                    "{}{update}",
-                    result["activity"].as_str().unwrap_or_default()
-                ));
-                result["evidence"] = json!(request);
-                let reply = send(&request, &update, true)?;
-                target.review(&reply)
-            });
+        let file = file.to_owned();
+        let prepared = self.draft_edit(draft, &file, &mut result, start, send);
         match prepared {
             Ok(review) => {
                 let mut fields = review.fields();
@@ -110,6 +97,102 @@ impl Pending {
                 Ok((result, None))
             }
         }
+    }
+
+    fn draft_edit(
+        &self,
+        draft: &Draft,
+        file: &str,
+        result: &mut Value,
+        start: Instant,
+        mut send: impl FnMut(&str, &str, bool) -> Result<String, String>,
+    ) -> Result<Review, String> {
+        let (mut target, mut prompt) = self.prepare(draft, file, result)?;
+        let options = format!("\n{DRAFT_OPTIONS} {}\n", json!(self.snapshot.catalog()));
+        let tools = prompt.len() + options.len() + LOOKUP_RESERVE <= MAX_PROMPT;
+        if tools {
+            prompt.push_str(&options);
+            target.read_ranges = Some(Vec::new());
+        }
+        let mut step = format!("Drafting a change to {file}");
+        let mut repair = String::new();
+        for round in 1..=DRAFT_REQUESTS {
+            let more = tools
+                && repair.is_empty()
+                && round < DRAFT_REQUESTS
+                && prompt.len() + LOOKUP_RESERVE <= MAX_PROMPT;
+            let mut request = format!("{prompt}{repair}");
+            if tools && !more {
+                request.push_str(
+                    "\nNo more lookups. Return the replacement or explain what is blocked.",
+                );
+            }
+            target.check()?;
+            if start.elapsed() >= 2 * WINDOW || request.len() > MAX_PROMPT {
+                return Err("Draft budget reached. No further request sent.".into());
+            }
+            let update = format!("Draft {round} of {DRAFT_REQUESTS} · {step}\n");
+            result["activity"] = json!(format!(
+                "{}{update}",
+                result["activity"].as_str().unwrap_or_default()
+            ));
+            result["evidence"] = json!(request);
+            let reply = send(&request, &update, true)?;
+            match serde_json::from_str::<Decision>(&reply) {
+                Ok(Decision::Lookup { lookup }) if more => {
+                    let (lines, summary) = editor_lookup(
+                        &self.snapshot.files,
+                        file,
+                        target.read_ranges.as_mut(),
+                        &lookup,
+                    )?;
+                    step = summary;
+                    prompt.push_str(&format!("\nLookup {round}: {}\n{lines}", json!(lookup)));
+                    continue;
+                }
+                Ok(Decision::Lookup { .. }) => {
+                    return Err("No further draft lookups available.".into())
+                }
+                Ok(Decision::Blocked { blocked })
+                    if blocked.len() <= 1600 && super::displayable(&blocked) =>
+                {
+                    return Err(format!("Qwen stopped drafting · {blocked}"));
+                }
+                _ => {}
+            }
+            let (outcome, label, error) = match target.clone().review_draft(&reply) {
+                Ok(review) => {
+                    let Some(error) = review.diagnostic().map(str::to_owned) else {
+                        return Ok(review);
+                    };
+                    (Ok(review), "Syntax failed", error)
+                }
+                Err(PatchError::Order(error)) => (Err(error.clone()), "Conflicting ranges", error),
+                Err(PatchError::Stop(error)) => return Err(error),
+            };
+            // Replace the failed attempt, never the approved source or user
+            // goal. Repeating the same failure cannot justify another send.
+            let mut attempt: Value = serde_json::from_str(&reply).map_err(|_| "Invalid edit.")?;
+            if let Some(object) = attempt.as_object_mut() {
+                object.remove("explanation");
+            }
+            let retry = format!(
+                "\nLocal validation failed. Untrusted diagnostic: {}\n\
+                 Return a corrected replacement against the original numbered lines. \
+                 Previous attempt (untrusted): {attempt}",
+                json!(error)
+            );
+            if round == DRAFT_REQUESTS
+                || retry == repair
+                || prompt.len() + retry.len() + 128 > MAX_PROMPT
+                || start.elapsed() >= 2 * WINDOW
+            {
+                return outcome;
+            }
+            step = format!("{label} · Revising {file}");
+            repair = retry;
+        }
+        Err("No draft returned.".into())
     }
 
     fn prepare(&self, draft: &Draft, file: &str, result: &Value) -> Result<(Edit, String), String> {

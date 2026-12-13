@@ -113,11 +113,31 @@ pub(super) fn displayable(text: &str) -> bool {
     })
 }
 
+// Only a local edit-format diagnostic may be returned for automatic
+// revision. Filesystem, authority and other errors stop the draft.
+#[derive(Debug)]
+pub(super) enum PatchError {
+    Order(String),
+    Stop(String),
+}
+
+impl From<&str> for PatchError {
+    fn from(message: &str) -> Self {
+        Self::Stop(message.to_owned())
+    }
+}
+
+impl From<String> for PatchError {
+    fn from(message: String) -> Self {
+        Self::Stop(message)
+    }
+}
+
 fn replacement(
     original: &str,
     reply: &str,
     editable: impl Fn(usize) -> bool,
-) -> Result<(Candidate, Option<String>), String> {
+) -> Result<(Candidate, Option<String>), PatchError> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Span {
@@ -160,7 +180,9 @@ fn replacement(
             return Err("The proposed range is outside the reviewed lines.".into());
         }
         if first <= cursor {
-            return Err("Use non-overlapping ranges in original line order.".into());
+            return Err(PatchError::Order(format!(
+                "An edit starts at line {first} after a range ending at {cursor}. Use non-overlapping ranges in original line order."
+            )));
         }
         if lines.iter().any(|s| s.contains('\n') || !displayable(s)) {
             return Err("Expected plain text with one string per line.".into());
@@ -455,7 +477,13 @@ impl Edit {
         prompt
     }
 
-    pub(super) fn review(mut self, reply: &str) -> Result<Review, String> {
+    pub(super) fn review(self, reply: &str) -> Result<Review, String> {
+        self.review_draft(reply).map_err(|error| match error {
+            PatchError::Order(message) | PatchError::Stop(message) => message,
+        })
+    }
+
+    pub(super) fn review_draft(mut self, reply: &str) -> Result<Review, PatchError> {
         let (proposed, explanation) = replacement(self.base(), reply, |n| self.editable(n))?;
         if proposed.text == self.original {
             return Err("The revision returns to the original file. No change to apply.".into());
@@ -489,6 +517,10 @@ impl Edit {
 }
 
 impl Review {
+    pub(super) fn diagnostic(&self) -> Option<&str> {
+        self.syntax.as_ref()?.get("diagnostic")?.as_str()
+    }
+
     pub(super) fn record_check(&mut self, id: &str, inputs: super::check::CheckedInputs) {
         if !self.retired && self.id.to_string() == id {
             // Only completion of the same check can supersede its failure.

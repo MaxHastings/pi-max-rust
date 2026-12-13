@@ -97,16 +97,21 @@ may still be wrong. If no draft is available, Retry task reopens the description
 the scope again and review before sharing. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
-**Allow and draft edit** also authorizes one more request to prepare a
-diff for the suggested file. Native checks the project identity and
-rereads that file locally to compare it with the snapshot. Changed
-contents are never substituted into the request. The extra request
-can include the whole selected file, the original task and attachments,
-the suggestion and supporting excerpts from the other reviewed files.
-If the file is too long, Native uses the suggested line and up to 40
-lines on each side. The same 16,000-byte limit per request and 90-second
-deadline for starting requests cover all seven calls. A task can stop
-earlier if the model lacks evidence.
+**Allow and draft edit** adds up to five drafting requests. No draft
+request starts more than 180 seconds after the task began. Each request
+is limited to 16,000 bytes. Native rechecks the suggested file locally
+against the snapshot. Changed contents never replace the reviewed bytes.
+Requests can repeat the task, attachments, suggestion, supporting excerpts
+and the entire target file, or a focus of up to 40 lines on either side
+of the suggested line for large files.
+
+When space permits, Qwen can search and read the same snapshots while
+drafting. A read can extend the proposal to the actual lines returned
+in the target file. Search matches and other files remain background.
+Review the full diff. If ranges conflict or the in-memory Rust or JSON parser
+finds a syntax error, Native can return the failed attempt and its
+diagnostic to Qwen for repair within the same budget. A repair replaces the failed attempt against the original file.
+No compiler, tests, commands or file changes are authorized by drafting.
 
 You can follow the lookup and drafting activity in Conversation and
 inspect the latest request. A failed draft leaves the suggestion

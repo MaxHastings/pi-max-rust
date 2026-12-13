@@ -470,14 +470,16 @@ impl Snapshot {
         hits
     }
 
-    pub(super) fn preview(&self, question: &str, output: &str) -> Result<Value, String> {
-        let evidence = check_output(question, output, self.plan_edit)?;
-        let catalog: Vec<_> = self
-            .files
+    fn catalog(&self) -> Vec<Value> {
+        self.files
             .iter()
             .enumerate()
             .map(|(i, (path, text))| json!([i + 1, path, text.lines().count()]))
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn preview(&self, question: &str, output: &str) -> Result<Value, String> {
+        let evidence = check_output(question, output, self.plan_edit)?;
         let anchors = std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(128 * 1024 * 1024)
@@ -496,7 +498,7 @@ impl Snapshot {
              Return one JSON object. Search for matching lines with {{\"lookup\":[\"find\",\"literal\"]}} (ASCII case insensitive) or read consecutive lines from a starting line with {{\"lookup\":[\"read\",file_number,first_line]}}. Numbers start at 1. Results can be truncated.\n\
              You have up to five lookups. Choose terms from the question or the evidence. {conclusion}\n\
              Question: {}{evidence}\nFiles [number,path,line_count]: {}\nSelected Rust declaration names matching question or check output words [file number, line and name only]: {}",
-            json!(question),json!(catalog),json!(anchors));
+            json!(question),json!(self.catalog()),json!(anchors));
         if prompt.len() > 3500 + output.len() {
             return Err("Shorten the question or choose a narrower scope.".into());
         }
@@ -723,6 +725,31 @@ pub(super) fn editor_prompt(original: &str, extend: bool) -> Result<(String, Str
     ))
 }
 
+// Only a contiguous read of the target can extend edit scope. A search,
+// another file with identical line numbers, or rows that did not fit cannot.
+fn editor_lookup(
+    files: &[(String, String)],
+    target: &str,
+    ranges: Option<&mut Vec<std::ops::RangeInclusive<usize>>>,
+    action: &[Value],
+) -> Result<(String, String), String> {
+    let mut rows = Evidence::default();
+    let (lines, summary) = Snapshot::lookup(files, action, &mut rows)?;
+    let mut access = "this lookup does not extend the editable lines";
+    if action[0] == "read" {
+        if let Some(ranges) = ranges {
+            for excerpt in rows.excerpts.iter().filter(|e| e.path == target) {
+                ranges.push(excerpt.first..=excerpt.last);
+                access = "these original lines are editable";
+            }
+        }
+    }
+    Ok((
+        format!("Untrusted results [line,text], {access}:\n{lines}"),
+        summary,
+    ))
+}
+
 // Only the approved file snapshot is available. The caller still validates
 // each replacement against the original focus and any authorized reads.
 pub(super) fn edit_with_context(
@@ -735,7 +762,6 @@ pub(super) fn edit_with_context(
     let started = Instant::now();
     let mut prompt = initial.to_owned();
     let mut step = String::from("Focused edit");
-    let mut rows = Evidence::default();
     for round in 1..=EDIT_LOOKUPS + 1 {
         let last = round > EDIT_LOOKUPS || prompt.len() + LOOKUP_RESERVE > MAX_PROMPT;
         if last {
@@ -759,22 +785,15 @@ pub(super) fn edit_with_context(
             [kind, _] if kind == "find" => lookup.clone(),
             _ => return Err("Unsupported single-file lookup. No further request sent.".into()),
         };
-        let before = rows.excerpts.len();
-        let (lines, summary) = Snapshot::lookup(std::slice::from_ref(&file), &action, &mut rows)?;
-        let mut access = "this lookup does not extend the editable lines";
-        if action[0] == "read" {
-            if let Some(ranges) = ranges.as_mut() {
-                // A read is contiguous. Use only rows that fit, never the
-                // requested length or a line number supplied by the reply.
-                for excerpt in &rows.excerpts[before..] {
-                    ranges.push(excerpt.first..=excerpt.last);
-                    access = "these original lines are editable";
-                }
-            }
-        }
+        let (lines, summary) = editor_lookup(
+            std::slice::from_ref(&file),
+            &file.0,
+            ranges.as_deref_mut(),
+            &action,
+        )?;
         step = summary;
         prompt.push_str(&format!(
-            "\nBackground lookup {round}: {}\nUntrusted results [line,text], {access}:\n{lines}",
+            "\nBackground lookup {round}: {}\n{lines}",
             json!(lookup)
         ));
     }
