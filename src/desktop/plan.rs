@@ -24,6 +24,8 @@ struct Comparison {
     file: String,
     project: (u64, u64),
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inputs: Option<super::check::CheckedInputs>,
 }
 
 impl Comparison {
@@ -31,6 +33,9 @@ impl Comparison {
         evidence::check_path(&self.file)?;
         if !displayable(&self.file)
             || self.file.len() > 1024
+            || self.inputs.as_ref().is_some_and(|i| {
+                i.digest.len() != 64 || !i.digest.bytes().all(|c| c.is_ascii_hexdigit())
+            })
             || self.digest.len() != 64
             || !self.digest.bytes().all(|c| c.is_ascii_hexdigit())
         {
@@ -104,16 +109,43 @@ impl<'a> Plan<'a> {
             json!({"path":self.path,"text":self.note.text,"revision":self.note.revision});
         if let Some(c) = &self.comparison {
             result["comparison"] = json!(c.file);
+            if let Some(inputs) = &c.inputs {
+                let suite = if inputs.library_only {
+                    "Library only"
+                } else {
+                    "Project tests"
+                };
+                let outcome = if inputs.success {
+                    "Cargo exited successfully"
+                } else {
+                    "Failed or interrupted"
+                };
+                result["inputCheck"] = json!(format!("{suite} · {outcome}"));
+            }
         }
         result
     }
-    pub(super) fn select(&mut self, root: &Path, applied: Option<&Applied>) -> Result<(), String> {
+    pub(super) fn select(
+        &mut self,
+        root: &Path,
+        applied: Option<&Applied>,
+        remember_inputs: bool,
+    ) -> Result<(), String> {
         self.comparison = match applied {
             Some(a) if a.root == root => {
                 let c = Comparison {
                     file: a.file.clone(),
                     digest: a.digest.clone(),
                     project: a.project,
+                    inputs: if remember_inputs {
+                        Some(
+                            a.checked
+                                .clone()
+                                .ok_or("No completed proposal copy check for this edit.")?,
+                        )
+                    } else {
+                        None
+                    },
                 };
                 c.validate()?;
                 Some(c)
@@ -130,6 +162,28 @@ impl<'a> Plan<'a> {
             .filter(|c| self.note.revision == revision && c.file == file)
             .ok_or("Review the latest saved plan first.")?;
         super::edit::matches_file(root, c.project, &c.file, &c.digest)
+    }
+    pub(super) fn compare_inputs(
+        &self,
+        root: &Path,
+        revision: &str,
+        file: &str,
+    ) -> Result<Value, String> {
+        let inputs = self
+            .comparison
+            .as_ref()
+            .and_then(|c| c.inputs.as_ref())
+            .ok_or("No input fingerprint saved.")?;
+        if !self.matches(root, revision, file)? {
+            return Err("The saved file differs. Review it before comparing other inputs.".into());
+        }
+        let matches = inputs.matches(root)?;
+        let status = if matches {
+            "Cargo input names and contents match the saved copy fingerprint."
+        } else {
+            "Cargo inputs differ from the saved copy. Check the current project before relying on the old result."
+        };
+        Ok(json!({"status":status,"matches":matches.to_string()}))
     }
     pub(super) fn compare(&self, root: &Path, revision: &str, file: &str) -> Result<Value, String> {
         let matches = self.matches(root, revision, file)?;
@@ -190,12 +244,13 @@ mod tests {
             root: root.clone(),
             project: (meta.dev(), meta.ino()),
             digest: crate::sha256_hex(b"approved source"),
+            checked: None,
         };
         let old = open().save("resume", &open().note.revision).unwrap();
         let old = old["revision"].as_str().unwrap();
         let mut plan = open();
-        assert!(plan.select(profile.path(), Some(&applied)).is_err());
-        plan.select(&root, Some(&applied)).unwrap();
+        assert!(plan.select(profile.path(), Some(&applied), false).is_err());
+        plan.select(&root, Some(&applied), false).unwrap();
         let saved = plan.save("resume", old).unwrap();
         let revision = saved["revision"].as_str().unwrap();
         assert_ne!(old, revision);
@@ -230,7 +285,7 @@ mod tests {
         symlink("other.rs", &path).unwrap();
         assert!(compare().is_err());
         let mut plan = open();
-        plan.select(&root, None).unwrap();
+        plan.select(&root, None, false).unwrap();
         plan.save("resume", revision).unwrap();
         assert!(open().comparison.is_none());
         assert!(compare().is_err());

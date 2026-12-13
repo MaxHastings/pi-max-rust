@@ -7,6 +7,7 @@ struct PlanDraft: Identifiable {
     var explanation: String?
     var changeId: String?
     var file: String?
+    var checkedCopy = false
 }
 
 struct PlanEditor: View {
@@ -17,6 +18,8 @@ struct PlanEditor: View {
     var explanation: String?
     var changeId: String?
     var file: String?
+    var checkedCopy = false
+    @State private var rememberInputs = false
     @State private var remember = false
     @State private var forget = false
     @State private var planError = ""
@@ -28,6 +31,7 @@ struct PlanEditor: View {
     private func comparePlan() {
         let latest = call(["op": "read_plan", "root": root])
         if let message = latest["error"] { planError = message; return }
+        rememberInputs = false
         remember = false
         forget = false
         plan = latest
@@ -37,7 +41,7 @@ struct PlanEditor: View {
 
     private func savePlan() {
         let comparison = remember ? (changeId ?? "keep") : (forget ? "none" : "keep")
-        let result = call(["op": "save_plan", "comparison": comparison, "root": root, "text": planDraft,
+        let result = call(["op": "save_plan", "comparison": comparison, "rememberInputs": remember && rememberInputs ? "yes" : "no", "root": root, "text": planDraft,
                            "revision": plan["revision"] ?? ""])
         if let message = result["error"] {
             planError = message
@@ -62,6 +66,11 @@ struct PlanEditor: View {
             }
             if let file, let changeId, !changeId.isEmpty {
                 Toggle("Remember this edit for comparison", isOn: $remember)
+                    .onChange(of: remember) { rememberInputs = false }
+                if checkedCopy && remember {
+                    Toggle("Remember inputs of the last proposal copy check", isOn: $rememberInputs)
+                    Text("Also saves one combined fingerprint of the copied files, the suite and exit outcome. No additional reads.").font(.callout)
+                }
                 Text(verbatim: file + " · Saves the path, project identity and SHA-256 fingerprint locally. No file contents attached.").font(.callout).textSelection(.enabled)
             }
             if let previous = plan["comparison"] {
@@ -101,7 +110,7 @@ struct PlanEditor: View {
                         .disabled((planDraft == planText && !remember && !forget) || planDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.padding(24).frame(width: 625, height: mode == .comparing ? 645 : 520)
+        }.padding(24).frame(width: 625, height: mode == .comparing ? 645 : (checkedCopy ? 600 : 520))
     }
 
 }
@@ -130,7 +139,9 @@ struct PlanComparison: View {
     let root: String
     let file: String
     let revision: String
+    let inputCheck: String?
     let reviewTests: (Fields) -> Void
+    @State private var inputResult = ""
     @State private var matched = false
     @Environment(\.dismiss) private var dismiss
     @State private var result = ""
@@ -144,6 +155,18 @@ struct PlanComparison: View {
             if !result.isEmpty {
                 Text(verbatim: result).bold().textSelection(.enabled)
                 Text("This comparison covers one file at the time of reading. It does not verify the plan or test the project.").foregroundStyle(.secondary)
+            }
+            if matched, let inputCheck {
+                Divider()
+                Text(verbatim: "Last saved proposal copy · " + inputCheck).bold()
+                Text("Compare Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches. Reads up to 512 entries and 8 MiB locally. Excludes tools and dependencies.")
+                Button("Compare Cargo inputs") {
+                    let reply = call(["op":"compare_inputs", "root":root, "file":file, "revision":revision])
+                    inputResult = reply["status"] ?? reply["error"] ?? "Comparison unavailable."
+                }
+                if !inputResult.isEmpty {
+                    Text(verbatim: inputResult).bold().textSelection(.enabled)
+                }
             }
             HStack {
                 Spacer()
@@ -161,6 +184,7 @@ struct PlanComparison: View {
                     }
                 }
                 Button("Compare locally") {
+                    inputResult = ""
                     let reply = call(["op":"compare_plan", "root":root, "file":file, "revision":revision])
                     matched = reply["matches"] == "true"
                     result = reply["status"] ?? reply["error"] ?? "Comparison unavailable."

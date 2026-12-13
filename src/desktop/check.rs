@@ -1,7 +1,10 @@
 //! Fixed Cargo actions from the native consent sheet. No shell, free-form
 //! arguments, inherited environment, shared target directory or fallback.
 mod proposal;
-use super::{edit::Applied, plan::Plan};
+use super::{
+    edit::{Applied, Review},
+    plan::Plan,
+};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -280,7 +283,12 @@ impl Check {
             child,
             output,
             scratch: folder,
-            candidate: self.proposal.map(|copy| copy.target),
+            candidate: self.proposal.map(|copy| Candidate {
+                digest: copy.digest(),
+                file: copy.target,
+                review: copy.id,
+                library_only: matches!(self.suite, Suite::Library),
+            }),
             root: self.root,
             reference: self.reference,
         })
@@ -391,11 +399,32 @@ fn reported_tests(text: &str, partial: bool) -> Option<String> {
     Some(summary)
 }
 
+struct Candidate {
+    file: String,
+    review: String,
+    digest: String,
+    library_only: bool,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CheckedInputs {
+    pub digest: String,
+    pub library_only: bool,
+    pub success: bool,
+}
+
+impl CheckedInputs {
+    pub fn matches(&self, root: &Path) -> Result<bool, String> {
+        Ok(proposal::Proposal::current_digest(root)? == self.digest)
+    }
+}
+
 pub(super) struct Run {
     child: Child,
     output: Arc<Mutex<Output>>,
     scratch: PathBuf,
-    candidate: Option<String>,
+    candidate: Option<Candidate>,
     root: PathBuf,
     reference: Option<Reference>,
 }
@@ -416,7 +445,11 @@ impl Run {
             .map_err(|e| format!("Could not start the local check. {e}"))
     }
 
-    pub(super) fn poll(&mut self, stop: bool) -> Result<(bool, Value), String> {
+    pub(super) fn poll(
+        &mut self,
+        stop: bool,
+        review: Option<&mut Review>,
+    ) -> Result<(bool, Value), String> {
         let stop_error = stop.then(|| self.child.kill().err()).flatten();
         let exit = self.child.try_wait().map_err(|e| e.to_string())?;
         if exit.is_some() {
@@ -444,7 +477,19 @@ impl Run {
         };
         let link = match (&self.reference, &self.candidate, exit) {
             (Some(reference), _, Some(_)) => reference.outcome(&self.root),
-            (_, Some(file), Some(_)) => format!("Cargo ran on a copy with the proposal for {file}. Working files may differ. Coverage is unknown."),
+            (_, Some(copy), Some(code)) => {
+                if let Some(review) = review {
+                    review.record_check(
+                        &copy.review,
+                        CheckedInputs {
+                            digest: copy.digest.clone(),
+                            library_only: copy.library_only,
+                            success: code.success(),
+                        },
+                    );
+                }
+                format!("Cargo ran on a copy with the proposal for {}. Working files may differ. Coverage is unknown.", copy.file)
+            }
             _ => String::new(),
         };
         Ok((
@@ -513,6 +558,73 @@ mod tests {
     }
 
     #[test]
+    fn saved_inputs_are_opt_in_and_bound_to_the_checked_proposal() {
+        use super::super::edit::Edit;
+        use std::fs;
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let file = "src/lib.rs";
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join(file), "before").unwrap();
+        fs::write(root.join("Cargo.toml"), "manifest").unwrap();
+        fs::write(root.join("Cargo.lock"), "locked").unwrap();
+        let digest = proposal::Proposal::capture(&root, "1", file, "before", "after")
+            .unwrap()
+            .digest();
+        let mut review = Edit::open(&root, file, "goal", "", "")
+            .unwrap()
+            .review(r#"{"first":1,"last":1,"lines":["after"]}"#)
+            .unwrap();
+        let approval = review.fields();
+        let record = CheckedInputs {
+            digest: digest.clone(),
+            library_only: true,
+            success: false,
+        };
+        review.record_check(approval["review"].as_str().unwrap(), record);
+        review.record_check(
+            "another",
+            CheckedInputs {
+                digest: "wrong".into(),
+                library_only: false,
+                success: true,
+            },
+        );
+        let (_, applied) = review.apply(&approval).unwrap();
+        let open = || Plan::open(profile.path(), &root).unwrap();
+        let mut plan = open();
+        let start = plan.fields();
+        plan.select(&root, Some(&applied), false).unwrap();
+        let first = plan
+            .save("note", start["revision"].as_str().unwrap())
+            .unwrap();
+        let old = first["revision"].as_str().unwrap();
+        assert!(open().compare_inputs(&root, old, file).is_err());
+        let mut plan = open();
+        plan.select(&root, Some(&applied), true).unwrap();
+        let saved = plan.save("note", old).unwrap();
+        assert_eq!(saved["inputCheck"], "Library only · Failed or interrupted");
+        let revision = saved["revision"].as_str().unwrap();
+        assert!(open().compare_inputs(&root, old, file).is_err());
+        let mut prompt = String::new();
+        open().include(&mut prompt, revision).unwrap();
+        assert!(!prompt.contains(&digest) && !saved.to_string().contains(&digest));
+        let compare = || open().compare_inputs(&root, revision, file);
+        assert_eq!(compare().unwrap()["matches"], "true");
+        fs::write(root.join("Cargo.lock"), "different").unwrap();
+        assert!(open().matches(&root, revision, file).unwrap());
+        assert_eq!(compare().unwrap()["matches"], "false");
+        fs::write(root.join("Cargo.lock"), "locked").unwrap();
+        fs::write(root.join("src/.hidden.rs"), "hidden").unwrap();
+        assert_eq!(compare().unwrap()["matches"], "true");
+        fs::write(root.join("src/new.rs"), "new").unwrap();
+        assert_eq!(compare().unwrap()["matches"], "false");
+        symlink(root.join(file), root.join("src/link.rs")).unwrap();
+        assert!(compare().is_err());
+    }
+
+    #[test]
     fn saved_reference_is_bound_to_its_file_and_plan_without_becoming_a_receipt() {
         let profile = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
@@ -525,11 +637,12 @@ mod tests {
             file: file.into(),
             project: (meta.dev(), meta.ino()),
             digest: crate::sha256_hex(b"first"),
+            checked: None,
         };
         let open = || Plan::open(profile.path(), &root).unwrap();
         let mut plan = open();
         let before = plan.fields();
-        plan.select(&root, Some(&edit)).unwrap();
+        plan.select(&root, Some(&edit), false).unwrap();
         let saved = plan
             .save("pending", before["revision"].as_str().unwrap())
             .unwrap();

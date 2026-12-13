@@ -356,11 +356,12 @@ private struct Workspace: View {
     private func addToPlan(_ progress: String, turn: Turn) -> some View {
         Button("Add to plan…") {
             let previous = planText.isEmpty ? "" : "\n\n" + planText
-            let explanation = turn.changeId.flatMap { id in
-                turns.first(where: { $0.changeId == id && $0.explanation != nil })?.explanation
+            let applied = turn.changeId.flatMap { id in
+                turns.first(where: { $0.changeId == id })
             }
             editingPlan = PlanDraft(text: progress + previous, originalRequest: turn.originalRequest,
-                                    explanation: explanation, changeId: turn.changeId, file: turn.appliedFile)
+                                    explanation: applied?.explanation, changeId: turn.changeId, file: turn.appliedFile,
+                                    checkedCopy: applied?.proposalChecks.isEmpty == false)
         }.disabled(busy)
     }
 
@@ -866,7 +867,7 @@ private struct Workspace: View {
                     if let output { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
                 }
             } else if let file = plan["comparison"], let revision = plan["revision"] {
-                PlanComparison(root: root, file: file, revision: revision) { details in
+                PlanComparison(root: root, file: file, revision: revision, inputCheck: plan["inputCheck"]) { details in
                     check = CheckRequest(details: details, file: file, appliedProgress: nil, originalRequest: nil)
                 }
             }
@@ -886,7 +887,7 @@ private struct Workspace: View {
             }
         }
         .sheet(item: $editingPlan) { draft in
-            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, explanation: draft.explanation, changeId: draft.changeId, file: draft.file)
+            PlanEditor(root: root, plan: $plan, planDraft: draft.text, originalRequest: draft.originalRequest, explanation: draft.explanation, changeId: draft.changeId, file: draft.file, checkedCopy: draft.checkedCopy)
         }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {

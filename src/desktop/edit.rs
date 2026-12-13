@@ -29,6 +29,7 @@ pub(super) struct Applied {
     pub(super) root: PathBuf,
     pub(super) file: String,
     pub(super) digest: String,
+    pub(super) checked: Option<super::check::CheckedInputs>,
     pub(super) project: (u64, u64),
 }
 
@@ -74,6 +75,7 @@ impl Applied {
 
 pub(super) struct Review {
     retired: bool,
+    checked: Option<super::check::CheckedInputs>,
     id: u64,
     target: Edit,
     proposed: String,
@@ -354,6 +356,7 @@ impl Edit {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Review {
             retired: false,
+            checked: None,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             target: self,
             proposed,
@@ -367,6 +370,12 @@ impl Edit {
 }
 
 impl Review {
+    pub(super) fn record_check(&mut self, id: &str, inputs: super::check::CheckedInputs) {
+        if !self.retired && self.id.to_string() == id {
+            self.checked = Some(inputs);
+        }
+    }
+
     pub(super) fn test_copy(
         &self,
         id: &str,
@@ -479,6 +488,7 @@ impl Review {
             project: (meta.dev(), meta.ino()),
             file: edit.file,
             digest: crate::sha256_hex(self.proposed.as_bytes()),
+            checked: self.checked,
         };
         Ok((
             json!({

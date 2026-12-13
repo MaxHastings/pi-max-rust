@@ -24,6 +24,21 @@ impl Proposal {
         original: &str,
         proposed: &str,
     ) -> Result<Self, String> {
+        let files = Self::collect(root, Some((target, original, proposed)))?;
+        if !files.contains_key(target) {
+            return Err("The proposed file is outside the supported Cargo inputs.".into());
+        }
+        Ok(Self {
+            id: id.into(),
+            target: target.into(),
+            files,
+        })
+    }
+
+    fn collect(
+        root: &Path,
+        change: Option<(&str, &str, &str)>,
+    ) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let mut paths = vec!["Cargo.toml".to_owned(), "Cargo.lock".to_owned()];
         let mut queue = vec![
             "src".to_owned(),
@@ -89,7 +104,7 @@ impl Proposal {
             if bytes.len() > remaining {
                 return Err(TOO_LARGE.into());
             }
-            if name == target {
+            if let Some((_, original, proposed)) = change.filter(|(target, _, _)| name == *target) {
                 if bytes != original.as_bytes() {
                     return Err("Review the changed file again.".into());
                 }
@@ -98,20 +113,21 @@ impl Proposal {
             remaining = remaining.checked_sub(bytes.len()).ok_or(TOO_LARGE)?;
             files.insert(name, bytes);
         }
-        if !files.contains_key(target) {
-            return Err("The proposed file is outside the supported Cargo inputs.".into());
-        }
-        Ok(Self {
-            id: id.into(),
-            target: target.into(),
-            files,
-        })
+        Ok(files)
+    }
+
+    pub fn current_digest(root: &Path) -> Result<String, String> {
+        Ok(Self::fingerprint(&Self::collect(root, None)?))
     }
 
     pub fn digest(&self) -> String {
+        Self::fingerprint(&self.files)
+    }
+
+    fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String {
         use sha2::{Digest, Sha256};
         let mut digest = Sha256::new();
-        for (name, data) in &self.files {
+        for (name, data) in files {
             digest.update(name.len().to_be_bytes());
             digest.update(name.as_bytes());
             digest.update(data.len().to_be_bytes());

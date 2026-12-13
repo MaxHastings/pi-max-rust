@@ -174,11 +174,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if state.running.is_some() {
         return Err("A request is in progress.".into());
     }
-    if let Some(run) = state.check.as_mut() {
+    let Session { check, review, .. } = &mut *state;
+    if let Some(run) = check.as_mut() {
         if !matches!(op, "check_poll" | "check_stop") {
             return Err("A check is running.".into());
         }
-        let (done, progress) = run.poll(op == "check_stop")?;
+        let (done, progress) = run.poll(op == "check_stop", review.as_mut())?;
         if done {
             state.check = None;
         }
@@ -601,18 +602,25 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "outline" {
         return Ok(json!({"text":outline::preview(&root,field("file")?)?}));
     }
-    if matches!(op, "read_plan" | "save_plan" | "compare_plan") {
+    if matches!(
+        op,
+        "read_plan" | "save_plan" | "compare_plan" | "compare_inputs"
+    ) {
         let mut plan = plan::Plan::open(&profile, &root)?;
+        if op == "compare_inputs" {
+            return plan.compare_inputs(&root, field("revision")?, field("file")?);
+        }
         if op == "compare_plan" {
             return plan.compare(&root, field("revision")?, field("file")?);
         }
         if op == "save_plan" {
             match field("comparison")? {
                 "keep" => (),
-                "none" => plan.select(&root, None)?,
+                "none" => plan.select(&root, None, false)?,
                 id => plan.select(
                     &root,
                     Some(state.applied.get(id).ok_or("Applied change unavailable.")?),
+                    input["rememberInputs"] == "yes",
                 )?,
             }
             return plan.save(field("text")?, field("revision")?);

@@ -430,6 +430,15 @@ contents. A fingerprint can reveal whether a known file matches. The
 comparison fields stay local. The editable note itself may still name files
 or contain private text, so review it before saving or sharing.
 
+For an edit with a completed proposal check, a second optional checkbox
+also remembers the last checked copy’s combined SHA-256 fingerprint, suite
+and exit outcome. It saves no additional paths or contents. After a file
+match, **Compare Cargo inputs** reads the current bounded Cargo input set
+locally and compares the names and bytes with that fingerprint. This is
+a separate choice each time. A match can include a failed check. It says
+nothing about dependencies, tools, excluded files, or test coverage.
+No test is run. A local plan can be edited outside the app.
+
 After returning, choose **Compare saved file**, check the project and path
 and choose **Compare locally**. Opening the plan does not read the file.
 The comparison checks only that file at the time of reading. It cannot
