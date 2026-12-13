@@ -23,6 +23,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 
@@ -108,6 +109,44 @@ pub enum ProposalError {
         /// Number of lines in the proposal.
         proposed: usize,
     },
+    /// The replacement lines do not line up one-for-one with the matched lines,
+    /// so no exact before/after pair exists and nothing was rendered.
+    ReplacementCountMismatch {
+        /// Number of matched lines the caller supplied.
+        matched: usize,
+        /// Number of replacement lines the caller supplied.
+        replacements: usize,
+    },
+    /// One rendered line would carry a line break in its path, its matched text
+    /// or its replacement text, so part of the diff would appear on a line that
+    /// names no location. Nothing is rendered.
+    UnlabelledLineBreak {
+        /// Which side of the pair carried the break.
+        side: LineBreakSide,
+        /// Position of the offending pair among the matched lines.
+        index: usize,
+    },
+}
+
+/// Which side of a matched-line pair carried a line break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineBreakSide {
+    /// The match's own path.
+    Path,
+    /// The matched source line.
+    MatchedLine,
+    /// The replacement text supplied for that line.
+    Replacement,
+}
+
+impl fmt::Display for LineBreakSide {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LineBreakSide::Path => write!(f, "the match's path"),
+            LineBreakSide::MatchedLine => write!(f, "the matched line"),
+            LineBreakSide::Replacement => write!(f, "the replacement text"),
+        }
+    }
 }
 
 impl fmt::Display for ProposalError {
@@ -151,6 +190,17 @@ impl fmt::Display for ProposalError {
             ProposalError::EditLinesChanged { source, proposed } => write!(
                 f,
                 "An edit proposal with {proposed} lines cannot be applied to a file with {source} lines without changing unrelated line endings."
+            ),
+            ProposalError::ReplacementCountMismatch {
+                matched,
+                replacements,
+            } => write!(
+                f,
+                "{replacements} replacement lines cannot be paired with {matched} matched lines, so nothing was shown."
+            ),
+            ProposalError::UnlabelledLineBreak { side, index } => write!(
+                f,
+                "Matched line {index} carries a line break in {side}, so part of the diff would show with no path and line number and nothing was rendered."
             ),
         }
     }
@@ -626,6 +676,103 @@ pub fn select_matches_for_excerpt(matches: &[SearchMatch]) -> (Vec<SearchMatch>,
     picked.sort_unstable();
     let selected = picked.iter().map(|&index| matches[index].clone()).collect();
     (selected, matches.len() - picked.len())
+}
+
+/// Render the exact before and after for a focused change on the matched lines
+/// only, so a large file can be reviewed without reading or showing all of it.
+///
+/// `matches` are the hits the caller already holds from
+/// [`crate::search_workspace_text`], and `replacements` is the proposed new text
+/// for each hit, paired by position. Every rendered line carries its own
+/// `path:line: ` location in the shape [`excerpt_from_matches`] and
+/// [`crate::review::search_texts`] use, so each `-`/`+` pair names exactly which
+/// line changed. The rendering is [`crate::diff::unified_diff`] over those lines,
+/// which means a hit whose replacement equals the source line contributes no
+/// line, and an unchanged selection renders an empty string.
+///
+/// Pure and read-only: nothing is opened, created, modified or deleted, and the
+/// file is never read here - the caller reviews only the lines the search already
+/// returned, which is what makes a file over the preview ceiling
+/// ([`crate::MAX_PREVIEW_BYTES`]) reviewable while whole-file reads stay refused.
+///
+/// The rendered diff is measured against [`MAX_EXCERPT_LENGTH`] UTF-16 code units,
+/// so text handed on from here stays within the same ceiling as every other
+/// excerpt; a diff over that ceiling is [`ProposalError::ExcerptTooLong`] and is
+/// never returned. Replacement lines that do not pair one-for-one with the
+/// matched lines are [`ProposalError::ReplacementCountMismatch`] before anything
+/// is rendered.
+///
+/// Every rendered line must also stay one line: a path, a matched line or a
+/// replacement carrying any JavaScript line terminator (LF, CR, U+2028, U+2029)
+/// would put part of the diff on a line with no `path:line: ` location, which is
+/// what a reviewer cannot trust to place the change. Such a pair is
+/// [`ProposalError::UnlabelledLineBreak`] before anything is rendered, so no
+/// unlabelled line can reach the diff - including a replacement whose break came
+/// from a path or from text the caller pasted in.
+pub fn matched_lines_diff(
+    matches: &[SearchMatch],
+    replacements: &[String],
+) -> Result<String, ProposalError> {
+    if matches.len() != replacements.len() {
+        return Err(ProposalError::ReplacementCountMismatch {
+            matched: matches.len(),
+            replacements: replacements.len(),
+        });
+    }
+    // Each line keeps its own location and its own newline, so the diff never has
+    // to say "no newline at end of file" about a line it only quotes.
+    let mut before = String::new();
+    let mut after = String::new();
+    for (index, m) in matches.iter().enumerate() {
+        // The check is the boundary: nothing is rendered when any part of a pair
+        // could spill onto a second, unlabelled line.
+        if !is_single_line(&m.relative_path) {
+            return Err(ProposalError::UnlabelledLineBreak {
+                side: LineBreakSide::Path,
+                index,
+            });
+        }
+        if !is_single_line(&m.line) {
+            return Err(ProposalError::UnlabelledLineBreak {
+                side: LineBreakSide::MatchedLine,
+                index,
+            });
+        }
+        if !is_single_line(&replacements[index]) {
+            return Err(ProposalError::UnlabelledLineBreak {
+                side: LineBreakSide::Replacement,
+                index,
+            });
+        }
+        writeln!(before, "{}:{}: {}", m.relative_path, m.line_number, m.line)
+            .expect("writing to a String is infallible");
+        writeln!(
+            after,
+            "{}:{}: {}",
+            m.relative_path, m.line_number, replacements[index]
+        )
+        .expect("writing to a String is infallible");
+    }
+    let diff = crate::diff::unified_diff(&before, &after);
+    // The same ceiling as every other excerpt, measured on what would be shown or
+    // sent, so no caller can hand on a diff that grew past the limit.
+    let length = utf16_len(&diff);
+    if length > MAX_EXCERPT_LENGTH {
+        return Err(ProposalError::ExcerptTooLong { length });
+    }
+    Ok(diff)
+}
+
+/// Whether `text` is a single line: no JavaScript line terminator inside it.
+///
+/// LF and CRLF are the breaks this crate's own renderer splits on, but CR alone
+/// and U+2028/U+2029 end a line for the JavaScript side that shows and applies
+/// the diff, so all four are refused rather than allowed to render an unlabelled
+/// continuation line.
+fn is_single_line(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
 }
 
 /// Propose the corrected full text of one chosen workspace file.
@@ -1422,6 +1569,189 @@ mod tests {
         assert_eq!(selected.len(), 1);
         assert_eq!(dropped, 1);
         assert_eq!(selected[0].relative_path, "src/b.rs");
+    }
+
+    #[test]
+    fn matched_lines_diff_reviews_only_the_matched_lines_of_an_oversized_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("workspace");
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        // The real case: a headline in a source file bigger than the preview
+        // ceiling (`MAX_PREVIEW_BYTES`), so whole-file reads stay refused while the
+        // matched lines are still reviewable.
+        let mut body = "let needle = 1;\n".to_string();
+        while body.len() <= crate::MAX_PREVIEW_BYTES {
+            body.push_str("let filler = 1;\n");
+        }
+        assert!(body.len() > crate::MAX_PREVIEW_BYTES);
+        std::fs::write(root.join("src/big.rs"), &body).expect("write");
+
+        let matches = crate::search_workspace_text(&root, "needle").expect("search");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].relative_path, "src/big.rs");
+        assert_eq!(matches[0].line_number, 1);
+
+        // The whole file is still over the preview ceiling: nothing here reads it.
+        let err =
+            crate::read_workspace_file(&root, Path::new("src/big.rs")).expect_err("too large");
+        assert!(err.to_string().contains("preview size limit"), "{err}");
+
+        let diff = matched_lines_diff(&matches, &["let needle = 2;".to_owned()]).expect("rendered");
+        // The exact before and after of the one matched line, with its location.
+        assert_eq!(
+            diff,
+            "@@ -1,1 +1,1 @@\n\
+             -src/big.rs:1: let needle = 1;\n\
+             +src/big.rs:1: let needle = 2;\n"
+        );
+        // No unrelated line and no whole file, and no end-of-file marker to read.
+        assert!(!diff.contains("filler"), "{diff}");
+        assert!(!diff.contains("No newline"), "{diff}");
+        assert!(diff.len() * 100 < body.len(), "{diff}");
+
+        // Read-only: the file bytes are exactly what they were.
+        assert_eq!(
+            std::fs::read(root.join("src/big.rs")).expect("read"),
+            body.as_bytes()
+        );
+
+        // A replacement equal to the source line shows nothing to review.
+        assert_eq!(
+            matched_lines_diff(&matches, &["let needle = 1;".to_owned()]).expect("unchanged"),
+            ""
+        );
+
+        // Nearby case: replacements that do not pair one-for-one are refused.
+        let Err(ProposalError::ReplacementCountMismatch {
+            matched,
+            replacements,
+        }) = matched_lines_diff(&matches, &["a".to_owned(), "b".to_owned()])
+        else {
+            panic!("unpaired replacements must be refused");
+        };
+        assert_eq!((matched, replacements), (1, 2));
+        // And the same ceiling holds for a diff that grows past the excerpt limit.
+        let long = "x".repeat(MAX_EXCERPT_LENGTH);
+        let Err(ProposalError::ExcerptTooLong { length }) = matched_lines_diff(
+            &[SearchMatch {
+                relative_path: "src/big.rs".to_owned(),
+                line_number: 1,
+                line: "x".repeat(10),
+            }],
+            &[long],
+        ) else {
+            panic!("an over-limit diff must be refused");
+        };
+        assert!(length > MAX_EXCERPT_LENGTH);
+    }
+
+    #[test]
+    fn matched_lines_diff_refuses_any_pair_that_would_render_an_unlabelled_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("workspace");
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        // Same oversized file as the review case: over the preview ceiling
+        // (`MAX_PREVIEW_BYTES` = 48,001 bytes) so the whole file stays unread.
+        let mut body = "let needle = 1;\n".to_string();
+        while body.len() <= crate::MAX_PREVIEW_BYTES {
+            body.push_str("let filler = 1;\n");
+        }
+        assert!(body.len() > 48_001);
+        std::fs::write(root.join("src/big.rs"), &body).expect("write");
+        let err = crate::read_workspace_file(&root, Path::new("src/big.rs"))
+            .expect_err("whole-file read stays refused");
+        assert!(err.to_string().contains("preview size limit"), "{err}");
+
+        let matches = crate::search_workspace_text(&root, "needle").expect("search");
+        assert_eq!(matches.len(), 1);
+
+        // The reported case: one replacement carrying a line break used to render
+        // a second added line with no `path:line: ` location, so nothing is
+        // rendered and the caller is told which pair is at fault.
+        for (label, replacement) in [
+            ("lf", "let needle = 2;\nlet extra = 3;"),
+            ("crlf", "let needle = 2;\r\nlet extra = 3;"),
+            ("lone cr", "let needle = 2;\rlet extra = 3;"),
+            ("trailing lf", "let needle = 2;\n"),
+            ("trailing lone cr", "let needle = 2;\r"),
+            ("leading lf", "\nlet needle = 2;"),
+            ("u+2028", "let needle = 2;\u{2028}let extra = 3;"),
+            ("u+2029", "let needle = 2;\u{2029}let extra = 3;"),
+        ] {
+            let Err(ProposalError::UnlabelledLineBreak { side, index }) =
+                matched_lines_diff(&matches, &[replacement.to_owned()])
+            else {
+                panic!("a replacement carrying a line break ({label}) must be refused");
+            };
+            assert_eq!(side, LineBreakSide::Replacement, "{label}");
+            assert_eq!(index, 0);
+        }
+
+        // The same break in the matched text or in the path is refused too, so no
+        // caller can hand on a pair whose location would be missing.
+        let crlf_line = [
+            SearchMatch {
+                relative_path: "src/big.rs".to_owned(),
+                line_number: 1,
+                line: "let needle = 1;\r".to_owned(),
+            },
+            SearchMatch {
+                relative_path: "src/big.rs\nsrc/other.rs".to_owned(),
+                line_number: 1,
+                line: "let needle = 1;".to_owned(),
+            },
+        ];
+        let crlf_line_err = matched_lines_diff(&crlf_line[..1], &["let needle = 2;".to_owned()])
+            .expect_err("a matched line carrying CR must be refused");
+        let ProposalError::UnlabelledLineBreak { side, .. } = crlf_line_err else {
+            panic!("a matched line carrying CR must be refused as UnlabelledLineBreak");
+        };
+        assert_eq!(side, LineBreakSide::MatchedLine);
+        let path_err = matched_lines_diff(&crlf_line[1..], &["let needle = 2;".to_owned()])
+            .expect_err("a path carrying LF must be refused");
+        let ProposalError::UnlabelledLineBreak { side, .. } = path_err else {
+            panic!("a path carrying LF must be refused as UnlabelledLineBreak");
+        };
+        assert_eq!(side, LineBreakSide::Path);
+
+        // Nearby case: nothing else about the one-to-one comparison changed. A
+        // replacement that stays one line renders exactly one labelled pair, even
+        // with tabs, backslashes, a lone surrogate pair and an empty text.
+        let diff = matched_lines_diff(
+            &matches,
+            &["\tlet needle = 2;\\ \u{1F600}".to_owned(), String::new()],
+        )
+        .expect_err("one match with two replacements is still a count mismatch");
+        assert!(matches!(
+            diff,
+            ProposalError::ReplacementCountMismatch {
+                matched: 1,
+                replacements: 2
+            }
+        ));
+        let single = matched_lines_diff(&matches, &["\tlet needle = 2;\\ \u{1F600}".to_owned()])
+            .expect("a single-line replacement still renders");
+        assert_eq!(
+            single,
+            "@@ -1,1 +1,1 @@\n\
+             -src/big.rs:1: let needle = 1;\n\
+             +src/big.rs:1: \tlet needle = 2;\\ \u{1F600}\n"
+        );
+        // Every line that carries a change or a match names its location.
+        for line in single.lines().filter(|line| !line.starts_with("@@")) {
+            let body = line
+                .strip_prefix(['-', '+', ' '])
+                .unwrap_or_else(|| panic!("diff line without a marker: {line:?}"));
+            assert!(
+                body.starts_with("src/big.rs:1: "),
+                "unlabelled line: {line:?}"
+            );
+        }
+        // The file is still untouched.
+        assert_eq!(
+            std::fs::read(root.join("src/big.rs")).expect("read"),
+            body.as_bytes()
+        );
     }
 
     #[test]
