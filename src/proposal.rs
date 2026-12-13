@@ -19,7 +19,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-use crate::{GoalError, ProjectGoal};
+use crate::{GoalError, ProjectGoal, TaskError};
 
 /// Largest accepted approved-task length, in UTF-16 code units, matching
 /// `MAX_TASK_DRAFT_LENGTH` in `apps/desktop/contracts/code-suggestion.ts`.
@@ -241,6 +241,32 @@ where
     // completion runs, and nothing else is read or written in between.
     crate::save_project_goal(profile, root, direction, revision)?;
     build(profile, root, complete)
+}
+
+/// Approve a draft and save it as the project's task record in `profile`.
+///
+/// The approval comes first: a blank draft is [`ProposalError::BlankTask`] and
+/// an over-long one is [`ProposalError::TaskTooLong`], and in both cases nothing
+/// is written. On success the approved text is saved next to the project's
+/// direction with [`crate::save_approved_task`], replacing any earlier task, and
+/// the approved task is returned unchanged.
+pub fn approve_and_save(
+    profile: &Path,
+    root: &Path,
+    draft: Draft,
+) -> Result<ApprovedTask, ProposalError> {
+    // The checks are the boundary: a rejected draft returns before any write.
+    let task = draft.start_task()?;
+    crate::save_approved_task(profile, root, &task).map_err(|err| match err {
+        TaskError::Io(err) => ProposalError::Io(err),
+        // A save only writes, so this cannot come from the approved text; report
+        // it as an IO failure rather than inventing a new error shape.
+        TaskError::Invalid => ProposalError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Saved approved task is invalid.",
+        )),
+    })?;
+    Ok(task)
 }
 
 /// Save an edited direction and then run one Maintain turn over it.

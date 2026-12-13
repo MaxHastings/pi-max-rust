@@ -2,7 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use pi_max::{
-    create_task, read_approved_task, read_project_goal, save_approved_task, save_project_goal,
+    approve_and_save, create_task, read_approved_task, read_project_goal, save_approved_task,
+    save_project_goal, ProposalError,
 };
 
 /// Overwrite the project's saved task record on disk with raw JSON, standing in
@@ -44,11 +45,23 @@ fn fixture() -> Fixture {
     }
 }
 
+/// A draft carrying exactly `text`, before it is approved.
+fn approved_draft_with(text: &str) -> pi_max::Draft {
+    let mut draft = create_task();
+    draft.edit_task(text);
+    draft
+}
+
+/// The fixed edited draft used by this file's tests.
+fn approved_draft() -> pi_max::Draft {
+    approved_draft_with("Add a per-project save and check it with cargo test --offline.\n")
+}
+
 /// Approve the fixed task text through the shared approval path.
 fn approved_text() -> pi_max::ApprovedTask {
-    let mut draft = create_task();
-    draft.edit_task("Add a per-project save and check it with cargo test --offline.\n");
-    draft.start_task().expect("the edited text approves")
+    approved_draft()
+        .start_task()
+        .expect("the edited text approves")
 }
 
 #[test]
@@ -126,6 +139,63 @@ fn saving_a_new_approved_task_replaces_the_previous_one() {
         .unwrap()
         .expect("the latest task reads back");
     assert_eq!(reopened.text(), "Add a save path instead.");
+}
+
+/// Count the approved-task files in the profile dir, or `-1` when there is none.
+fn task_file_count(f: &Fixture) -> usize {
+    let dir = f.data_dir.join("project-directions");
+    match fs::read_dir(&dir) {
+        Ok(entries) => entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().ends_with(".approved-task.json"))
+            .count(),
+        Err(_) => 0,
+    }
+}
+
+/// Approve and save in one composition, then reopen the profile: the saved text
+/// is the approved text, and nothing else was written.
+#[test]
+fn approve_and_save_writes_the_approved_text_which_reopens_as_it() {
+    let f = fixture();
+
+    let approved = approve_and_save(&f.data_dir, &f.project, approved_draft()).unwrap();
+    assert_eq!(approved.text(), approved_text().text());
+
+    let reopened = read_approved_task(&f.data_dir, &f.project)
+        .unwrap()
+        .expect("the composition saved a task");
+    assert_eq!(reopened.text(), approved.text());
+    assert_eq!(task_file_count(&f), 1, "exactly one task file");
+
+    // The unrelated project is untouched.
+    assert!(read_approved_task(&f.data_dir, &f.other).unwrap().is_none());
+}
+
+/// A rejected draft never reaches the disk: the profile still holds no task.
+#[test]
+fn rejected_drafts_write_no_task_file() {
+    let f = fixture();
+
+    let mut blank = create_task();
+    blank.edit_task("   \n\t ");
+    assert!(matches!(
+        approve_and_save(&f.data_dir, &f.project, blank),
+        Err(ProposalError::BlankTask)
+    ));
+
+    let oversized = "a".repeat(pi_max::MAX_TASK_DRAFT_LENGTH + 1);
+    match approve_and_save(&f.data_dir, &f.project, approved_draft_with(&oversized)) {
+        Err(ProposalError::TaskTooLong { length }) => {
+            assert_eq!(length, oversized.encode_utf16().count());
+        }
+        other => panic!("expected TaskTooLong, got {other:?}"),
+    }
+
+    assert_eq!(task_file_count(&f), 0, "no task file was written");
+    assert!(read_approved_task(&f.data_dir, &f.project)
+        .unwrap()
+        .is_none());
 }
 
 /// Only an explicit Start task can produce an `ApprovedTask`; reopening a
