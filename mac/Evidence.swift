@@ -16,7 +16,7 @@ private enum Source: String, CaseIterable {
     var help: String {
         switch self {
         case .folder: "List one folder without opening files. Skips links, hidden entries and target. Leave blank for the project root."
-        case .locate: "Search files under 1 MiB in this folder and its subfolders. Skips links, hidden entries and target. Type . for the whole project. Only paths and line numbers appear."
+        case .locate: "Search files under 1 MiB in this folder and its subfolders. Skips links, hidden entries and target. Type . for the whole project. Choose a match to read nearby lines locally, then Line range to adjust."
         case .outline: "Read one Markdown or Rust file under 1 MiB for headings or declaration names."
         case .find: "Read one text file under 1 MiB. Show up to 10 lines containing this exact text, matching case."
         case .lines: "Read one text file under 1 MiB. Show 1 to 10 consecutive lines, numbered from 1."
@@ -36,13 +36,16 @@ struct EvidenceEditor: View {
     @State private var matchCase = false
     @State private var searching = false
     @State private var locations: [String] = []
-    @State private var selectedLine = ""
+    @State private var selected = ""
+    @State private var excerpts: [String] = []
+    @State private var showingExcerpts = false
     @State private var preview = ""
     @State private var error = ""
     private var needsQuery: Bool { source == .find || source == .lines || source == .locate }
 
     private func reset() {
         preview = ""
+        selected = ""
         locations = []
         error = ""
     }
@@ -56,10 +59,13 @@ struct EvidenceEditor: View {
         }
     }
 
-    private func read() {
-        let input = ["op": source.rawValue, "root": root, "query": query,
+    private func read(_ hit: String = "") {
+        let input = ["op": hit.isEmpty ? source.rawValue : "context", "location": hit, "root": root, "query": query,
                      "file": usesFolder ? folder : file, "suffix": suffix, "matchCase": String(matchCase)]
-        reset()
+        if hit.isEmpty { locations = [] }
+        selected = hit
+        preview = ""
+        error = ""
         searching = true
         Task {
             let result = await Task.detached { call(input) }.value
@@ -67,29 +73,110 @@ struct EvidenceEditor: View {
             error = result["error"] ?? ""
             if let hits = result["locations"] {
                 locations = hits.components(separatedBy: "\n")
-                preview = "Local matches (locations only):\n" + hits
             } else {
                 preview = result["text"] ?? ""
             }
         }
     }
 
-    private func select(_ location: String) {
-        guard let split = location.lastIndex(of: ":") else { return }
-        file = String(location[..<split])
-        selectedLine = String(location[location.index(after: split)...])
-        source = .lines
+    private var previewPane: some View {
+        ScrollView {
+            Text(verbatim: preview).font(.system(.callout, design: .monospaced))
+                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        }.background(.background).id(preview)
+    }
+
+    private var results: some View {
+        HStack(spacing: 10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(locations, id: \.self) { hit in
+                        Button { read(hit) } label: {
+                            Text(verbatim: hit).font(.system(.callout, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6).contentShape(Rectangle())
+                                .background(selected == hit ? Color.accentColor.opacity(0.16) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 5))
+                        }.buttonStyle(.plain).help("Read this match and up to four lines on either side locally")
+                    }
+                }.padding(6)
+            }.frame(width: 240).background(.background)
+            if selected.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "text.magnifyingglass").font(.title)
+                    Text("Choose a match to read it locally with up to four lines on each side.")
+                    Button("Use locations only") {
+                        preview = "Local matches (locations only):\n" + locations.joined(separator: "\n")
+                        locations = []
+                    }
+                }.padding().frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
+            } else {
+                previewPane
+            }
+        }
+    }
+
+    private var keptExcerpts: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(excerpts, id: \.self) { item in
+                    Button("Remove excerpt") {
+                        excerpts.removeAll { $0 == item }
+                        error = ""
+                    }
+                    Text(verbatim: item).font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                    Divider()
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding()
+        }.frame(width: 520, height: 300)
+            .onChange(of: excerpts) { if excerpts.isEmpty { showingExcerpts = false } }
+    }
+
+    private var actions: some View {
+        HStack {
+            if !excerpts.isEmpty {
+                Button("Review kept (\(excerpts.count))") { showingExcerpts = true }
+                    .popover(isPresented: $showingExcerpts) { keptExcerpts }
+            }
+            if !preview.isEmpty {
+                Button(excerpts.contains(preview) ? "Kept" : "Keep excerpt") {
+                    let total = excerpts.reduce(preview.utf16.count) { $0 + $1.utf16.count + 2 }
+                    guard total <= 16_000 else {
+                        error = "Excerpts exceed the request limit. Remove an excerpt or select fewer lines."
+                        return
+                    }
+                    error = ""
+                    excerpts.append(preview)
+                }.disabled(excerpts.contains(preview))
+            }
+            Spacer()
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(excerpts.isEmpty ? "Add to reply" : "Add kept only") {
+                let items = excerpts.isEmpty ? [preview] : excerpts
+                answer += (answer.isEmpty ? "" : "\n\n") + items.joined(separator: "\n\n")
+                dismiss()
+            }.disabled(excerpts.isEmpty && preview.isEmpty).buttonStyle(.borderedProminent)
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Project files").font(.title2.bold())
             Picker("Preview", selection: $source) {
                 ForEach(Source.allCases, id: \.self) { mode in
                     Text(mode.label).tag(mode)
                 }
             }.pickerStyle(.segmented).labelsHidden()
-                .onChange(of: source) { query = selectedLine; selectedLine = ""; reset() }
+                .onChange(of: source) {
+                    if source == .lines, let split = selected.lastIndex(of: ":") {
+                        file = String(selected[..<split])
+                        query = String(selected[selected.index(after: split)...])
+                    } else {
+                        query = ""
+                    }
+                    reset()
+                }
             Text(source.help)
             HStack {
                 if usesFolder {
@@ -107,7 +194,7 @@ struct EvidenceEditor: View {
                     TextField(source == .lines ? "Lines, e.g. 12-18" : "Text to find", text: $query)
                         .accessibilityLabel("Selection").onChange(of: query) { reset() }
                 }
-                Button(readLabel, action: read)
+                Button(readLabel) { read() }
                     .disabled((!usesFolder && file.isEmpty) || (needsQuery && query.isEmpty)
                               || (source == .locate && (folder.isEmpty || suffix.isEmpty)))
             }
@@ -118,34 +205,13 @@ struct EvidenceEditor: View {
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
             if searching { ProgressView("Reading locally…") }
-            if !locations.isEmpty {
-                Text("Choose a location to set a line range, or add just the locations to your draft.")
-                    .font(.callout)
-            }
-            ScrollView {
-                if locations.isEmpty {
-                    Text(verbatim: preview).font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
-                } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(locations, id: \.self) { hit in
-                            Button { select(hit) } label: { Text(verbatim: hit) }
-                                .buttonStyle(.link).font(.system(.body, design: .monospaced))
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding()
-                }
-            }.background(.background)
-            Text("Check for private information. Add only what you want to your editable reply. Nothing leaves this Mac until you review the request and choose Send.")
-                .foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Add to reply") {
-                    answer += (answer.isEmpty ? "" : "\n\n") + preview
-                    dismiss()
-                }.disabled(preview.isEmpty).buttonStyle(.borderedProminent)
-            }
-        }.padding(24).frame(width: 705, height: 510).disabled(searching)
+            if locations.isEmpty { previewPane } else { results }
+            Text(excerpts.isEmpty
+                ? "Keep excerpts to combine them, or add the current preview to your draft. Nothing is sent."
+                : "Only kept excerpts go into your draft. Review them for private information before sending.")
+                .foregroundStyle(.secondary).font(.callout)
+            actions
+        }.padding(20).frame(width: 780, height: 530).disabled(searching)
             .interactiveDismissDisabled(searching)
     }
 }

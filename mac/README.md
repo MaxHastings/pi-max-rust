@@ -73,8 +73,16 @@ on Match case for exact capitalization. Type a dot for the entire project.
 Search locally reads matching file types recursively and returns locations
 only. It skips links, hidden entries, target, files at or above 1 MiB and files
 it cannot read as UTF-8. At 200 hits, narrow your search. The displayed
-locations can be added without the search term or any code. Selecting one
-prefills Line range. Read locally loads the current lines for separate review.
+locations can be added without the search term or any code. Choose a match
+to read the current line and up to four lines on either side locally. If the
+term is no longer on that line, search again. Nearby lines may have changed.
+Switch to Line range to adjust the selection starting at the matched line.
+
+Keep excerpt stages the exact preview in this sheet while you inspect other
+matches or run another search. Review kept lets you check and remove excerpts.
+Add kept only appends just those snapshots to your draft, excluding any
+unkept preview. Cancel discards all staged excerpts. Nothing is sent until
+you review the complete request and choose Send.
 
 Find text and Line range show up to ten numbered lines from a named file.
 A literal search is case sensitive. Narrow the selection if there are more

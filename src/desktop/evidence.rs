@@ -65,6 +65,20 @@ pub(super) fn folder(root: &Path, name: &str) -> Result<String, String> {
     ))
 }
 
+fn literal(query: &str, match_case: bool) -> Result<impl Fn(&str) -> bool + '_, String> {
+    if query.trim().is_empty() || query.chars().any(char::is_control) {
+        return Err("Enter one literal search term.".into());
+    }
+    let folded = query.to_ascii_lowercase();
+    Ok(move |line: &str| {
+        if match_case {
+            line.contains(query)
+        } else {
+            line.to_ascii_lowercase().contains(&folded)
+        }
+    })
+}
+
 pub(super) fn locate(
     root: &Path,
     folder: &str,
@@ -76,24 +90,15 @@ pub(super) fn locate(
     if suffix.is_empty() || !suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
         return Err("Enter one file extension such as rs or swift.".into());
     }
-    if query.trim().is_empty() || query.chars().any(char::is_control) {
-        return Err("Enter one literal search term.".into());
-    }
+    let matches = literal(query, match_case)?;
     if folder.is_empty() {
         return Err("Name a folder or type . for the whole project.".into());
     }
     let folder = if folder == "." { "" } else { folder };
     let dir = directory(root, folder)?;
-    let folded = query.to_ascii_lowercase();
     let hits = crate::search_files(
         &dir,
-        |line| {
-            if match_case {
-                line.contains(query)
-            } else {
-                line.to_ascii_lowercase().contains(&folded)
-            }
-        },
+        matches,
         |path| {
             path.extension().and_then(|s| s.to_str()) == Some(suffix)
                 && path
@@ -129,7 +134,6 @@ fn bounded(text: String) -> Result<String, String> {
 }
 
 pub(super) fn lines(root: &Path, name: &str, query: &str, range: bool) -> Result<String, String> {
-    check_path(name)?;
     let query = query.trim();
     if query.is_empty() || query.chars().any(char::is_control) {
         return Err("Enter a line range or search text.".into());
@@ -149,10 +153,7 @@ pub(super) fn lines(root: &Path, name: &str, query: &str, range: bool) -> Result
     } else {
         None
     };
-    let text = read_under_search_cap(root, Path::new(name)).map_err(|e| e.to_string())?;
-    if text.contains('\0') {
-        return Err("Choose a text file.".into());
-    }
+    let text = source_text(root, name)?;
     let mut selected = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let n = index + 1;
@@ -174,6 +175,48 @@ pub(super) fn lines(root: &Path, name: &str, query: &str, range: bool) -> Result
     if selected.is_empty() {
         return Err("No matches in this file.".into());
     }
+    snapshot(selected)
+}
+
+fn source_text(root: &Path, name: &str) -> Result<String, String> {
+    check_path(name)?;
+    let text = read_under_search_cap(root, Path::new(name)).map_err(|e| e.to_string())?;
+    if text.contains('\0') {
+        return Err("Choose a text file.".into());
+    }
+    Ok(text)
+}
+
+// Recheck the location in the same snapshot used for the preview.
+pub(super) fn context(
+    root: &Path,
+    location: &str,
+    query: &str,
+    match_case: bool,
+) -> Result<String, String> {
+    let (name, number) = location.rsplit_once(':').ok_or("Choose a search result.")?;
+    let index = number
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .ok_or("Invalid line number.")?;
+    let matches = literal(query, match_case)?;
+    let text = source_text(root, name)?;
+    let start = index.saturating_sub(4);
+    let lines: Vec<_> = text.lines().skip(start).take(index - start + 5).collect();
+    if !lines.get(index - start).is_some_and(|line| matches(line)) {
+        return Err("This line no longer matches. Search again for current locations.".into());
+    }
+    snapshot(
+        lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, line)| format!("{name}:{}: {line}", start + i + 1))
+            .collect(),
+    )
+}
+
+fn snapshot(selected: Vec<String>) -> Result<String, String> {
     bounded(format!(
         "Selected project lines (untrusted snapshot):\n{}",
         selected.join("\n")
@@ -247,6 +290,40 @@ mod tests {
             "a/sub/part.rs:2"
         );
         assert!(locate(r, "a", "RS", "marker", false).is_err());
+    }
+
+    #[test]
+    fn context_checks_the_current_anchor_and_stays_within_four_lines() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        let file = r.join("x.rs");
+        fs::write(
+            &file,
+            (1..=11).map(|n| format!("Line {n}\n")).collect::<String>(),
+        )
+        .unwrap();
+        let read = |hit| context(r, hit, "line", false);
+        let middle = read("x.rs:6").unwrap();
+        assert_eq!(middle.lines().count(), 10);
+        assert!(middle.lines().nth(1).unwrap().starts_with("x.rs:2:"));
+        assert!(middle.ends_with("x.rs:10: Line 10"));
+        for edge in ["x.rs:1", "x.rs:11"] {
+            assert_eq!(read(edge).unwrap().lines().count(), 6);
+        }
+        for invalid in [
+            "x.rs:0",
+            "x.rs:12",
+            "x.rs:18446744073709551615",
+            "../x.rs:6",
+            "x.rs",
+        ] {
+            assert!(read(invalid).is_err());
+        }
+        assert!(context(r, "x.rs:6", "line", true).is_err());
+        fs::write(&file, "unrelated").unwrap();
+        assert!(read("x.rs:1").unwrap_err().contains("no longer"));
+        fs::write(&file, format!("Line {}", "a".repeat(MAX_EXCERPT_LENGTH))).unwrap();
+        assert!(read("x.rs:1").is_err());
     }
 
     #[test]

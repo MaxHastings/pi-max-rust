@@ -169,6 +169,16 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("Open an available project folder.".into());
     }
+    if op == "context" {
+        drop(state);
+        let text = evidence::context(
+            &root,
+            field("location")?,
+            field("query")?,
+            field("matchCase")? == "true",
+        )?;
+        return Ok(json!({"text":text}));
+    }
     if op == "locate" {
         drop(state);
         let locations = evidence::locate(
