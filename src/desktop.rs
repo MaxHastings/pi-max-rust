@@ -7,6 +7,7 @@ mod investigation;
 mod outline;
 mod plan;
 mod syntax;
+use crate::chat::stream::Reply;
 use crate::{chat, inspect_project, proposal, read_project_goal, save_project_goal, Intent};
 use serde_json::{json, Value};
 use std::{
@@ -478,7 +479,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let run = Arc::new(());
         state.running = Some(run.clone());
         drop(state);
-        let scoped_request = |next: &str, update: &str, deciding: bool| {
+        let scoped_request = |next: &str, update: &str, reply: Reply| {
             {
                 let mut current = session()?;
                 if !current.update(&run, update) {
@@ -486,7 +487,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 }
                 current.investigation_request = next.to_owned();
             }
-            chat::stream::stream(URL, MODEL, token, next, deciding, |_| {
+            chat::stream::stream(URL, MODEL, token, next, reply, |_| {
                 session().is_ok_and(|current| current.owns(&run))
             })
             .map_err(|e| e.to_string())
@@ -535,8 +536,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                     )
                 })
         } else {
-            let structured = edit.is_some() || reconsider.is_some() || catalog.is_some();
-            chat::stream::stream(URL, MODEL, token, &prompt, structured, |piece| {
+            let reply = if edit.is_some() || reconsider.is_some() || catalog.is_some() {
+                Reply::Json
+            } else {
+                Reply::Text
+            };
+            chat::stream::stream(URL, MODEL, token, &prompt, reply, |piece| {
                 session().is_ok_and(|mut current| current.update(&run, piece))
             })
             .map_err(|e| e.to_string())

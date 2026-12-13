@@ -2,7 +2,7 @@
 //! rechecks one target locally and never discloses new bytes from disk.
 pub(super) mod catalog;
 mod draft;
-use super::{edit::displayable, evidence};
+use super::{edit::displayable, evidence, Reply};
 pub(super) use draft::Pending;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -641,7 +641,7 @@ impl Snapshot {
         &self,
         initial: &str,
         evidence: &mut Evidence,
-        mut request: impl FnMut(&str, &str, bool) -> Result<String, String>,
+        mut request: impl FnMut(&str, &str, Reply) -> Result<String, String>,
     ) -> Result<Value, String> {
         let started = Instant::now();
         let mut prompt = initial.to_owned();
@@ -671,7 +671,15 @@ impl Snapshot {
             }
             let update = format!("Request {round} of {REQUESTS} · {step}\n");
             activity.push_str(&update);
-            let reply = request(&prompt, &update, !finish || self.plan_edit)?;
+            let reply = request(
+                &prompt,
+                &update,
+                if !finish || self.plan_edit {
+                    Reply::Json
+                } else {
+                    Reply::Text
+                },
+            )?;
             evidence.completed = evidence.excerpts.len();
             if finish && !self.plan_edit {
                 return Ok(
@@ -757,7 +765,7 @@ pub(super) fn edit_with_context(
     mut ranges: Option<&mut Vec<std::ops::RangeInclusive<usize>>>,
     initial: &str,
     activity: &mut String,
-    mut request: impl FnMut(&str, &str, bool) -> Result<String, String>,
+    mut request: impl FnMut(&str, &str, Reply) -> Result<String, String>,
 ) -> Result<String, String> {
     let started = Instant::now();
     let mut prompt = initial.to_owned();
@@ -772,7 +780,7 @@ pub(super) fn edit_with_context(
         }
         let update = format!("Request {round} of {} · {step}\n", EDIT_LOOKUPS + 1);
         activity.push_str(&update);
-        let reply = request(&prompt, &update, true)?;
+        let reply = request(&prompt, &update, Reply::Json)?;
         let Ok(Decision::Lookup { lookup }) = serde_json::from_str(&reply) else {
             return Ok(reply);
         };

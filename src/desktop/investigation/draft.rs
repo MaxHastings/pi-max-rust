@@ -1,7 +1,9 @@
 //! Draft inside the reviewed task scope. Only one final diff reaches review.
 //! The UI can authorize this separately on the same snapshot. The model
 //! never supplies an absolute path or an instruction to run a command.
-use super::{editor_lookup, Decision, Evidence, Snapshot, ID, LOOKUP_RESERVE, MAX_PROMPT, WINDOW};
+use super::{
+    editor_lookup, Decision, Evidence, Reply, Snapshot, ID, LOOKUP_RESERVE, MAX_PROMPT, WINDOW,
+};
 use crate::desktop::edit::{Edit, PatchError, Review};
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
@@ -62,7 +64,7 @@ impl Pending {
         &mut self,
         prompt: &str,
         scope: &str,
-        mut send: impl FnMut(&str, &str, bool) -> Result<String, String>,
+        mut send: impl FnMut(&str, &str, Reply) -> Result<String, String>,
     ) -> Result<(Value, Option<Review>), String> {
         if !self.accepts(scope) {
             return Err("Review this snapshot again.".into());
@@ -105,11 +107,11 @@ impl Pending {
         file: &str,
         result: &mut Value,
         start: Instant,
-        mut send: impl FnMut(&str, &str, bool) -> Result<String, String>,
+        mut send: impl FnMut(&str, &str, Reply) -> Result<String, String>,
     ) -> Result<Review, String> {
         let (mut target, mut prompt) = self.prepare(draft, file, result)?;
         let options = format!("\n{DRAFT_OPTIONS} {}\n", json!(self.snapshot.catalog()));
-        let tools = prompt.len() + options.len() + LOOKUP_RESERVE <= MAX_PROMPT;
+        let mut tools = prompt.len() + options.len() + LOOKUP_RESERVE <= MAX_PROMPT;
         if tools {
             prompt.push_str(&options);
             target.read_ranges = Some(Vec::new());
@@ -137,7 +139,7 @@ impl Pending {
                 result["activity"].as_str().unwrap_or_default()
             ));
             result["evidence"] = json!(request);
-            let reply = send(&request, &update, true)?;
+            let reply = send(&request, &update, Reply::Draft)?;
             match serde_json::from_str::<Decision>(&reply) {
                 Ok(Decision::Lookup { lookup }) if more => {
                     let (lines, summary) = editor_lookup(
@@ -161,25 +163,42 @@ impl Pending {
                 _ => {}
             }
             let (outcome, label, error) = match target.clone().review_draft(&reply) {
-                Ok(review) => {
+                Ok((review, true)) => {
+                    if round == DRAFT_REQUESTS {
+                        return Err("Draft budget reached before the edit was complete.".into());
+                    }
+                    let diagnostic = review.diagnostic().map(str::to_owned);
+                    target = review.continue_draft()?;
+                    // Original lookup addresses cannot be reused on shifted draft lines.
+                    tools = false;
+                    prompt = target.draft_prompt();
+                    prompt.push_str("\nContinue from this in-memory draft. Keep its other changes. No more lookups.");
+                    if let Some(error) = diagnostic {
+                        prompt
+                            .push_str(&format!("\nUntrusted syntax diagnostic: {}", json!(error)));
+                    }
+                    repair.clear();
+                    step = format!("Continuing draft of {file}");
+                    continue;
+                }
+                Ok((review, false)) => {
                     let Some(error) = review.diagnostic().map(str::to_owned) else {
                         return Ok(review);
                     };
                     (Ok(review), "Syntax failed", error)
                 }
-                Err(PatchError::Order(error)) => (Err(error.clone()), "Conflicting ranges", error),
+                Err(PatchError::Retry(error)) => (Err(error.clone()), "Edit rejected", error),
                 Err(PatchError::Stop(error)) => return Err(error),
             };
             // Replace the failed attempt, never the approved source or user
             // goal. Repeating the same failure cannot justify another send.
-            let mut attempt: Value = serde_json::from_str(&reply).map_err(|_| "Invalid edit.")?;
-            if let Some(object) = attempt.as_object_mut() {
-                object.remove("explanation");
-            }
+            let attempt = reply
+                .split_once("\nWhy: ")
+                .map_or(reply.as_str(), |(patch, _)| patch);
             let retry = format!(
                 "\nLocal validation failed. Untrusted diagnostic: {}\n\
-                 Return a corrected replacement against the original numbered lines. \
-                 Previous attempt (untrusted): {attempt}",
+                 Return corrected SEARCH/REPLACE blocks against the same editable lines. \
+                 Previous attempt (untrusted):\n{attempt}",
                 json!(error)
             );
             if round == DRAFT_REQUESTS

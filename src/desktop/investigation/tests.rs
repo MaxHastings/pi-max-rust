@@ -198,7 +198,7 @@ fn scoped_plan_is_opt_in_checked_and_leaves_room_for_a_lookup() {
         task["prompt"].as_str().unwrap(),
         &mut Evidence::default(),
         |prompt, _, structured| {
-            assert!(structured);
+            assert_eq!(structured, Reply::Json);
             assert_eq!(prompt.matches("<saved_plan>").count(), 1);
             assert!(prompt.len() <= MAX_PROMPT);
             count += 1;
@@ -388,7 +388,7 @@ fn task_suggestions_require_returned_lines_and_cannot_supply_paths() {
             prompt["prompt"].as_str().unwrap(),
             &mut Evidence::default(),
             |_, _, structured| {
-                assert!(structured);
+                assert_eq!(structured, Reply::Json);
                 Ok(replies.next().unwrap().into())
             },
         )
@@ -475,7 +475,7 @@ fn freezes_reviewed_data_and_rejects_external_paths() {
                     }
                     _ => {
                         assert!(prompt.contains("three"));
-                        if deciding {
+                        if deciding == Reply::Json {
                             Ok(r#"{"finish":true}"#.into())
                         } else {
                             Ok("Answer".into())
@@ -629,7 +629,7 @@ fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
             |prompt, _, deciding| {
                 calls += 1;
                 assert!(prompt.len() <= MAX_PROMPT);
-                if !deciding {
+                if deciding == Reply::Text {
                     return Ok("Final".into());
                 }
                 Ok(r#"{"lookup":["find","line"]}"#.into())
@@ -664,7 +664,7 @@ fn timeline_matches_live_results_without_search_terms_or_previous_matches() {
             &mut Evidence::default(),
             |prompt, update, deciding| {
                 live.push_str(update);
-                if !deciding {
+                if deciding == Reply::Text {
                     assert!(prompt.contains(r#"Lookup 1: ["find","private"]"#));
                     assert!(prompt.contains("private again"));
                     return Ok("done".into());
@@ -706,7 +706,7 @@ fn editor_can_consult_a_frozen_file_without_extending_the_edit_window() {
         &mut activity,
         |prompt, _, structured| {
             calls += 1;
-            assert!(structured);
+            assert_eq!(structured, Reply::Json);
             if calls == 1 {
                 assert_eq!(prompt, initial);
                 fs::write(&path, "external work").unwrap();
@@ -843,7 +843,7 @@ fn pending_task(root: &Path, task: bool) -> (Pending, Value) {
 
 const LOOK: &str = r#"{"lookup":["read",1,1]}"#;
 const SUGGEST: &str = r#"{"file":1,"line":1,"change":"revise this","reason":"evidence"}"#;
-const REPLACE: &str = r#"{"first":1,"last":1,"lines":["replacement"]}"#;
+const REPLACE: &str = "<<<<<<< SEARCH\nold\n=======\nreplacement\n>>>>>>> REPLACE";
 
 #[test]
 fn only_the_distinct_draft_consent_can_request_an_edit() {
@@ -886,16 +886,22 @@ fn draft_uses_only_approved_evidence_and_needs_a_new_exact_approval() {
             details["prompt"].as_str().unwrap(),
             details["draftScope"].as_str().unwrap(),
             |request, _, json| {
-                assert!(json);
+                assert_eq!(
+                    json,
+                    if request.starts_with("Edit the target") {
+                        Reply::Draft
+                    } else {
+                        Reply::Json
+                    }
+                );
                 assert!(!request.contains("unrequested content"));
-                if request.starts_with("Propose one") {
+                if request.starts_with("Edit the target") {
                     for text in [
                         "engineer intent",
                         "prior failure",
                         "frozen plan",
                         "revise this",
-                        "1|old",
-                        "2|keep",
+                        "\nold\nkeep\n",
                     ] {
                         assert!(request.contains(text));
                     }
@@ -985,12 +991,7 @@ fn large_task_file_keeps_the_draft_inside_the_disclosed_focus() {
     let file = root.join("a.txt");
     fs::write(&file, format!("{}last secret\n", "line\n".repeat(5000))).unwrap();
     let (mut task, details) = pending_task(&root, true);
-    let mut replies = [
-        LOOK,
-        SUGGEST,
-        r#"{"first":5001,"last":5001,"lines":["replacement"]}"#,
-    ]
-    .into_iter();
+    let mut replies = [LOOK, SUGGEST, REPLACE, REPLACE].into_iter();
     let (result, review) = task
         .run(
             details["prompt"].as_str().unwrap(),
@@ -1005,7 +1006,7 @@ fn large_task_file_keeps_the_draft_inside_the_disclosed_focus() {
     assert!(result["reply"]
         .as_str()
         .unwrap()
-        .contains("outside the reviewed lines"));
+        .contains("does not exactly match"));
     assert!(review.is_none());
 }
 
@@ -1068,7 +1069,7 @@ fn correction_lookups_see_shifted_proposal_lines_without_expanding_edits() {
     assert_eq!(fs::read_to_string(path).unwrap(), original);
 }
 
-const CONFLICT: &str = r#"{"first":1,"last":1,"lines":["before"],"additional":[{"first":1,"last":1,"lines":["after"]}],"explanation":"not evidence"}"#;
+const CONFLICT: &str = "<<<<<<< SEARCH\nold\n=======\nbefore\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nold\n=======\nafter\n>>>>>>> REPLACE\nWhy: not evidence";
 
 #[test]
 fn draft_can_resolve_dependencies_and_repair_its_own_syntax_in_one_grant() {
@@ -1096,7 +1097,8 @@ fn draft_can_resolve_dependencies_and_repair_its_own_syntax_in_one_grant() {
         details["draftScope"].as_str().unwrap(),
         |prompt, activity, structured| {
             calls += 1;
-            assert!(structured && prompt.len() <= MAX_PROMPT);
+            assert_eq!(structured, if calls <= 2 {Reply::Json} else {Reply::Draft});
+            assert!(prompt.len() <= MAX_PROMPT);
             assert!(!prompt.contains("unapproved") && !prompt.contains("intervening"));
             let reply = match calls {
                 1 => LOOK,
@@ -1108,21 +1110,21 @@ fn draft_can_resolve_dependencies_and_repair_its_own_syntax_in_one_grant() {
                 }
                 4 => {
                     assert!(prompt.contains("LIMIT") && prompt.contains("does not extend"));
-                    r#"{"first":1,"last":1,"lines":["pub fn value() -> u8 { crate::b::LIMIT"]}"#
+                    "<<<<<<< SEARCH\npub fn value() -> u8 { 0 }\n=======\npub fn value() -> u8 { crate::b::LIMIT\n>>>>>>> REPLACE"
                 }
                 5 => {
                     assert!(activity.contains("Syntax failed"));
                     assert!(prompt.contains("Rust proposal failed to parse"));
                     assert!(prompt.contains("crate::b::LIMIT"));
-                    assert!(prompt.contains("1|pub fn value() -> u8 { 0 }"));
-                    CONFLICT
+                    assert!(prompt.contains("pub fn value() -> u8 { 0 }"));
+                    return Ok(CONFLICT.replace("old", original.trim_end()));
                 }
                 6 => {
-                    assert!(activity.contains("Conflicting ranges"));
+                    assert!(activity.contains("Edit rejected"));
                     assert!(prompt.contains("non-overlapping"));
                     assert!(!prompt.contains("Rust proposal failed to parse"));
                     assert!(!prompt.contains("not evidence"));
-                    r#"{"first":1,"last":1,"lines":["pub fn value() -> u8 { crate::b::LIMIT }"]}"#
+                    "<<<<<<< SEARCH\npub fn value() -> u8 { 0 }\n=======\npub fn value() -> u8 { crate::b::LIMIT }\n>>>>>>> REPLACE"
                 }
                 _ => panic!("unexpected extra request"),
             };
@@ -1167,12 +1169,18 @@ fn draft_reads_can_extend_only_the_target_rows_actually_returned() {
                 details["draftScope"].as_str().unwrap(),
                 |prompt, _, _| {
                     calls += 1;
-                    assert!(!prompt.contains("hidden") && prompt.len() <= MAX_PROMPT);
+                    assert!(prompt.len() <= MAX_PROMPT);
+                    if calls <= 4 {
+                        assert!(!prompt.contains("hidden"));
+                    }
                     Ok(match calls {
                         1 => LOOK.into(),
                         2 => SUGGEST.into(),
                         3 => json!({"lookup":lookup}).to_string(),
-                        4 => json!({"first":line,"last":line,"lines":["modified"]}).to_string(),
+                        4 | 5 => {
+                            let text = if line == 1001 { "target" } else { "hidden" };
+                            format!("<<<<<<< SEARCH\n{text}\n=======\nmodified\n>>>>>>> REPLACE")
+                        }
                         _ => panic!("unexpected request"),
                     })
                 },
@@ -1232,5 +1240,84 @@ fn draft_cannot_repeat_lookups_forever_or_continue_after_stop_or_target_change()
                     .contains("No diff prepared")
         );
         assert_eq!(calls, expected);
+    }
+}
+
+#[test]
+fn only_a_completed_draft_can_be_reviewed_after_staging() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    const FINISH: &str = "<<<<<<< SEARCH\nkeep\n=======\nkeep\nextra\n>>>>>>> REPLACE";
+    let stage = |n| format!("<<<<<<< SEARCH\nkeep\n=======\n{n}\nkeep\n>>>>>>> REPLACE\nMORE");
+    for mode in ["finish", "stop", "lookup", "stale", "budget"] {
+        fs::write(&file, "old\nkeep\n").unwrap();
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let (fields, review) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                details["draftScope"].as_str().unwrap(),
+                |request, activity, structured| {
+                    calls += 1;
+                    assert!(!request.contains("new private content"));
+                    match calls {
+                        1 => Ok(LOOK.into()),
+                        2 => Ok(SUGGEST.into()),
+                        3 => {
+                            if mode == "stale" {
+                                fs::write(&file, "new private content").unwrap();
+                            }
+                            Ok(format!("{REPLACE}\nMORE"))
+                        }
+                        _ => {
+                            assert_eq!(structured, Reply::Draft);
+                            assert!(calls <= 7);
+                            assert!(activity.contains("Continuing draft"));
+                            assert!(
+                                request.contains("Current draft")
+                                    && request.contains("No more lookups")
+                            );
+                            assert!(
+                                request.contains("engineer intent")
+                                    && request.contains("frozen plan")
+                            );
+                            assert_eq!(fs::read_to_string(&file).unwrap(), "old\nkeep\n");
+                            if calls == 4 {
+                                assert!(request.contains("\nreplacement\nkeep\n"));
+                            }
+                            match mode {
+                                "finish" => Ok(FINISH.into()),
+                                "stop" => Err("Stopped.".into()),
+                                "lookup" => Ok(LOOK.into()),
+                                "budget" => Ok(stage(calls)),
+                                _ => panic!("stale draft"),
+                            }
+                        }
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(review.is_some(), mode == "finish");
+        assert_eq!(
+            calls,
+            match mode {
+                "stale" => 3,
+                "budget" => 7,
+                _ => 4,
+            }
+        );
+        if review.is_some() {
+            assert_eq!(fields["proposed"], "replacement\nkeep\nextra\n");
+            assert_eq!(fields["proposalLabel"], "a.txt · proposal 1");
+        }
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            if mode == "stale" {
+                "new private content"
+            } else {
+                "old\nkeep\n"
+            }
+        );
     }
 }

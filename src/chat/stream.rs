@@ -3,19 +3,34 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Text,
+    Json,
+    Draft,
+}
+
+fn streaming_request(model: &str, prompt: &str, reply: Reply) -> Value {
+    let mut request = request_body(model, prompt);
+    request["stream"] = json!(true);
+    match reply {
+        Reply::Json => request["response_format"] = json!({"type":"json_object"}),
+        // Literal blocks must include the original text as well as the new code.
+        Reply::Draft => request["max_tokens"] = json!(3600),
+        Reply::Text => {}
+    }
+    request
+}
+
 pub(crate) fn stream(
     url: &str,
     model: &str,
     token: &str,
     prompt: &str,
-    json_only: bool,
+    reply: Reply,
     mut update: impl FnMut(&str) -> bool,
 ) -> Result<String, ProposalError> {
-    let mut request = request_body(model, prompt);
-    request["stream"] = json!(true);
-    if json_only {
-        request["response_format"] = json!({"type":"json_object"});
-    }
+    let request = streaming_request(model, prompt, reply);
     let response = agent()
         .post(url)
         .header("authorization", format!("Bearer {token}"))
@@ -149,6 +164,22 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_literal_drafts_reserve_space_for_both_sides_of_an_edit() {
+        for reply in [Reply::Text, Reply::Json, Reply::Draft] {
+            let request = streaming_request("model", "question", reply);
+            assert_eq!(
+                request["max_tokens"],
+                if reply == Reply::Draft { 3600 } else { 1800 }
+            );
+            assert_eq!(
+                request.get("response_format").is_some(),
+                reply == Reply::Json
+            );
+            assert_eq!(request["stream"], true);
+        }
+    }
+
     fn chunk(delta: Value, finish: Value) -> String {
         format!(
             "data: {}\r\n\r\n",

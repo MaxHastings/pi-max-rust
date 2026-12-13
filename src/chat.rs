@@ -37,7 +37,8 @@
 //! redirects, no retries and no proxy, finite timeouts and a bounded response.
 //!
 //! Each call sends exactly one user message with the prompt verbatim, plus
-//! `reasoning_effort: "low"` and `max_tokens: 1800`. The reply is accepted only
+//! `reasoning_effort: "low"` and `max_tokens: 1800` (3,600 for streamed literal edit drafts).
+//! The reply is accepted only
 //! when it is a completed `stop` assistant text message. Every failure is a
 //! sanitized [`ProposalError::Completion`] carrying no URL, no token, no raw body
 //! and no prompt.

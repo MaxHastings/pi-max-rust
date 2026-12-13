@@ -215,7 +215,7 @@ struct InvestigationSheet: View {
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
                 Text("Investigation · Up to 6 requests in 90 seconds. All requests are limited to 16,000 bytes. No commands or writes.")
                 if review["draftScope"] != nil {
-                    Text("Allow and propose stops at a suggestion. Drafting adds up to 5 requests within 180 seconds of starting. Qwen can revisit these snapshots and propose edits to lines it reads in one file. Native rechecks that file locally and may send its full snapshot, draft and validation errors for repair. Review the diff before writing.").font(.callout)
+                    Text("Allow and propose stops at a suggestion. Drafting adds up to 5 requests within 180 seconds of starting. Qwen can revisit these snapshots and propose edits to lines it reads in one file. Native rechecks that file locally and may send its full snapshot, in-memory drafts and validation errors as Qwen revises. Review the diff before writing.").font(.callout)
                 }
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())

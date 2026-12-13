@@ -99,7 +99,8 @@ separately reviewed explanation request using the existing evidence only.
 
 **Allow and draft edit** adds up to five drafting requests. No draft
 request starts more than 180 seconds after the task began. Each request
-is limited to 16,000 bytes. Native rechecks the suggested file locally
+is limited to 16,000 bytes and each draft reply to 3,600 tokens.
+Native rechecks the suggested file locally
 against the snapshot. Changed contents never replace the reviewed bytes.
 Requests can repeat the task, attachments, suggestion, supporting excerpts
 and the entire target file, or a focus of up to 40 lines on either side
@@ -108,9 +109,13 @@ of the suggested line for large files.
 When space permits, Qwen can search and read the same snapshots while
 drafting. A read can extend the proposal to the actual lines returned
 in the target file. Search matches and other files remain background.
-Review the full diff. If ranges conflict or the in-memory Rust or JSON parser
-finds a syntax error, Native can return the failed attempt and its
-diagnostic to Qwen for repair within the same budget. A repair replaces the failed attempt against the original file.
+Qwen quotes the original lines and supplies their replacements. Each
+quote must match exactly once in the editable lines. Native can send
+a failed attempt and a matching, overlap or syntax diagnostic back for
+repair. Qwen can also work in stages on the updated draft in memory.
+Once it does, no more source lookups are available. The same request
+and time limits apply throughout. Review the combined diff against
+the original file before applying.
 No compiler, tests, commands or file changes are authorized by drafting.
 
 You can follow the lookup and drafting activity in Conversation and
