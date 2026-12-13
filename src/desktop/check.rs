@@ -1,6 +1,6 @@
 //! Fixed Cargo actions from the native consent sheet. No shell, free-form
 //! arguments, inherited environment, shared target directory or fallback.
-use super::edit::Applied;
+use super::{edit::Applied, plan::Plan};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -37,13 +37,56 @@ impl Suite {
 
 const MAX_OUTPUT: usize = 32768;
 
+// A saved fingerprint is an untrusted local comparison, never a write
+// receipt. Reopen it by the exact revision at each verification point.
+pub(super) enum Reference {
+    Applied(Applied),
+    Saved {
+        profile: PathBuf,
+        revision: String,
+        file: String,
+    },
+}
+
+impl Reference {
+    fn verify(&self, root: &Path) -> Result<(), String> {
+        match self {
+            Self::Applied(edit) => edit.verify(root),
+            Self::Saved {
+                profile,
+                revision,
+                file,
+            } => {
+                if !Plan::open(profile, root)?.matches(root, revision, file)? {
+                    return Err(format!(
+                        "{file} differs from the saved fingerprint. Review the current file first."
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn outcome(&self, root: &Path) -> String {
+        let (file, source) = match self {
+            Self::Applied(edit) => (&edit.file, "the approved edit"),
+            Self::Saved { file, .. } => (file, "the saved fingerprint"),
+        };
+        if self.verify(root).is_ok() {
+            format!("{file} matched {source} before launch and after Cargo exited. Coverage is unknown.")
+        } else {
+            format!("{file} matched {source} before launch but the comparison changed or could not be verified afterward. Do not rely on this run for the current file.")
+        }
+    }
+}
+
 pub(super) struct Check {
     suite: Suite,
     root: PathBuf,
     toolchain: PathBuf,
     registry: PathBuf,
     identity: (u64, u64),
-    applied: Option<Applied>,
+    reference: Option<Reference>,
 }
 
 fn directory(path: PathBuf) -> Result<PathBuf, String> {
@@ -67,7 +110,7 @@ impl Check {
         root: PathBuf,
         home: &Path,
         suite: &str,
-        applied: Option<Applied>,
+        reference: Option<Reference>,
     ) -> Result<Self, String> {
         let suite = Suite::parse(suite)?;
         let root = directory(root)?;
@@ -80,8 +123,8 @@ impl Check {
             return Err("Choose a trusted Cargo project below your home folder with a manifest and lockfile.".into());
         }
         let meta = root.metadata().map_err(|e| e.to_string())?;
-        if let Some(edit) = &applied {
-            edit.verify(&root)?;
+        if let Some(reference) = &reference {
+            reference.verify(&root)?;
         }
         let toolchain = directory(home.join(format!(
             ".rustup/toolchains/stable-{}-apple-darwin",
@@ -98,7 +141,7 @@ impl Check {
             toolchain,
             registry,
             identity: (meta.dev(), meta.ino()),
-            applied,
+            reference,
         })
     }
 
@@ -107,10 +150,14 @@ impl Check {
             Suite::Library => "library",
             Suite::Project => "project",
         };
+        let (change, revision, file) = match &self.reference {
+            Some(Reference::Applied(edit)) => (edit.id.as_str(), "", edit.file.as_str()),
+            Some(Reference::Saved { revision, file, .. }) => ("", revision.as_str(), file.as_str()),
+            None => ("", "", ""),
+        };
         json!({"root":self.root,"suite":suite,"command": format!("cargo {}",self.suite.args().join(" ")),
                "identity":format!("{}:{}",self.identity.0,self.identity.1),
-               "changeId":self.applied.as_ref().map_or("",|a|a.id.as_str()),
-               "linkedFile":self.applied.as_ref().map_or("",|a|a.file.as_str()),
+               "changeId":change,"planRevision":revision,"linkedFile":file,
                "toolchain":self.toolchain,"registry":self.registry})
     }
 
@@ -200,7 +247,7 @@ impl Check {
             output,
             scratch,
             root: self.root,
-            applied: self.applied,
+            reference: self.reference,
         })
     }
 }
@@ -311,7 +358,7 @@ pub(super) struct Run {
     output: Arc<Mutex<Output>>,
     scratch: PathBuf,
     root: PathBuf,
-    applied: Option<Applied>,
+    reference: Option<Reference>,
 }
 
 impl Run {
@@ -356,11 +403,8 @@ impl Run {
         } else {
             String::new()
         };
-        let link = match (&self.applied, exit) {
-            (Some(edit), Some(_)) if edit.verify(&self.root).is_ok() =>
-                format!("{} matched the approved edit before launch and after Cargo exited. Coverage is unknown.",edit.file),
-            (Some(edit), Some(_)) =>
-                format!("{} matched before launch but changed or could not be verified afterward. Do not rely on this run for the current file.",edit.file),
+        let link = match (&self.reference, exit) {
+            (Some(reference), Some(_)) => reference.outcome(&self.root),
             _ => String::new(),
         };
         Ok((
@@ -384,7 +428,7 @@ mod tests {
             toolchain: "rust".into(),
             registry: "registry".into(),
             identity: (1, 2),
-            applied: None,
+            reference: None,
         };
         let details = fixture().consent();
         assert_eq!(
@@ -414,6 +458,7 @@ mod tests {
             "command",
             "identity",
             "changeId",
+            "planRevision",
             "linkedFile",
             "toolchain",
             "registry",
@@ -424,6 +469,64 @@ mod tests {
                 matches!(Run::start(fixture(), &altered), Err(message) if message.contains("changed"))
             );
         }
+    }
+
+    #[test]
+    fn saved_reference_is_bound_to_its_file_and_plan_without_becoming_a_receipt() {
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let meta = root.metadata().unwrap();
+        let file = "item.rs";
+        let edit = Applied {
+            id: "original".into(),
+            root: root.clone(),
+            file: file.into(),
+            project: (meta.dev(), meta.ino()),
+            digest: crate::sha256_hex(b"first"),
+        };
+        let open = || Plan::open(profile.path(), &root).unwrap();
+        let mut plan = open();
+        let before = plan.fields();
+        plan.select(&root, Some(&edit)).unwrap();
+        let saved = plan
+            .save("pending", before["revision"].as_str().unwrap())
+            .unwrap();
+        let revision = saved["revision"].as_str().unwrap();
+        let saved_ref = || Reference::Saved {
+            profile: profile.path().into(),
+            file: file.into(),
+            revision: revision.into(),
+        };
+        let check = Check {
+            suite: Suite::Project,
+            root: root.clone(),
+            identity: edit.project,
+            toolchain: "rust".into(),
+            registry: "registry".into(),
+            reference: Some(saved_ref()),
+        };
+        let details = check.consent();
+        assert_eq!(details["changeId"], "");
+        assert_eq!(details["planRevision"], revision);
+        assert_eq!(details["linkedFile"], file);
+        assert!(!details.to_string().contains(&edit.digest));
+        let path = root.join(file);
+        std::fs::write(&path, "first").unwrap();
+        saved_ref().verify(&root).unwrap();
+        assert!(saved_ref()
+            .outcome(&root)
+            .contains("matched the saved fingerprint before launch and after"));
+        std::fs::write(&path, "different").unwrap();
+        assert!(saved_ref().verify(&root).is_err());
+        assert!(saved_ref().outcome(&root).contains("Do not rely"));
+        std::fs::write(&path, "first").unwrap();
+        open().save("another objective", revision).unwrap();
+        assert!(saved_ref().verify(&root).is_err());
+        assert!(saved_ref().outcome(&root).contains("Do not rely"));
+        assert!(Reference::Applied(edit)
+            .outcome(&root)
+            .contains("matched the approved edit"));
     }
 
     #[test]

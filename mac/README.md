@@ -136,7 +136,8 @@ remains available for checking the current project separately. A change
 detected after a run is flagged even if Cargo succeeded. Matching at
 both points cannot rule out intervening changes, establish what Cargo
 compiled or verify other files. The comparison uses a local digest kept
-in memory until project switch or quit. No digest is added to the plan.
+in memory until project switch or quit. Saving an optional fingerprint
+with the plan is a separate choice.
 
 A refused launch says **No check ran**. If launch cannot be confirmed or
 status is lost after launch, the check may still be running. Closing the
@@ -322,7 +323,15 @@ and choose **Compare locally**. Opening the plan does not read the file.
 The comparison checks only that file at the time of reading. It cannot
 prove who saved the fingerprint, that tests passed or that the project is
 unchanged. An unavailable file, link or changed project identity prevents
-comparison. Cargo tests after reopening still run separately. To drop a
+comparison.
+
+After a match, **Review Cargo tests** opens a separate command review.
+Native checks the same saved plan revision, file and fingerprint when
+preparing the command, immediately before starting the check and after
+Cargo exits. A changed plan or file before launch blocks the linked run.
+A mismatch after exit is reported alongside Cargo's result. The saved
+fingerprint does not restore an edit approval. **Cargo tests** in the
+sidebar still checks the current project independently. To drop a
 comparison, select **Remove saved comparison** and replace the plan.
 
 After Cargo exits, Add to plan on the local check includes the time, command

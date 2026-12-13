@@ -112,18 +112,22 @@ impl<'a> Plan<'a> {
         };
         Ok(())
     }
-    pub(super) fn compare(&self, root: &Path, revision: &str, file: &str) -> Result<Value, String> {
+    pub(super) fn matches(&self, root: &Path, revision: &str, file: &str) -> Result<bool, String> {
         let c = self
             .comparison
             .as_ref()
             .filter(|c| self.note.revision == revision && c.file == file)
             .ok_or("Review the latest saved plan first.")?;
-        let result = if super::edit::matches_file(root, c.project, &c.file, &c.digest)? {
+        super::edit::matches_file(root, c.project, &c.file, &c.digest)
+    }
+    pub(super) fn compare(&self, root: &Path, revision: &str, file: &str) -> Result<Value, String> {
+        let matches = self.matches(root, revision, file)?;
+        let result = if matches {
             "File matches the saved fingerprint."
         } else {
             "File differs from the saved fingerprint."
         };
-        Ok(json!({"status":result}))
+        Ok(json!({"status":result,"matches":matches.to_string()}))
     }
     pub(super) fn save(mut self, text: &str, revision: &str) -> Result<Value, String> {
         if text.trim().is_empty() {

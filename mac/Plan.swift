@@ -121,6 +121,8 @@ struct PlanComparison: View {
     let root: String
     let file: String
     let revision: String
+    let reviewTests: (Fields) -> Void
+    @State private var matched = false
     @Environment(\.dismiss) private var dismiss
     @State private var result = ""
 
@@ -137,8 +139,21 @@ struct PlanComparison: View {
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                if matched {
+                    Button("Review Cargo tests…") {
+                        let preview = call(["op":"check_preview", "root":root, "suite":"library",
+                                            "changeId":"", "linkedFile":file, "planRevision":revision])
+                        if let error = preview["error"] {
+                            matched = false
+                            result = "No check ran. " + error
+                        } else {
+                            reviewTests(preview)
+                        }
+                    }
+                }
                 Button("Compare locally") {
                     let reply = call(["op":"compare_plan", "root":root, "file":file, "revision":revision])
+                    matched = reply["matches"] == "true"
                     result = reply["status"] ?? reply["error"] ?? "Comparison unavailable."
                 }.buttonStyle(.borderedProminent)
             }

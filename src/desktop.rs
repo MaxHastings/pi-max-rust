@@ -192,17 +192,27 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if state.review.is_some() || state.preview.is_some() {
             return Err("Finish the current review first.".into());
         }
-        let applied = match field("changeId")? {
-            "" => None,
-            id => Some(
+        let reference = match (
+            field("changeId")?,
+            input["planRevision"].as_str().unwrap_or_default(),
+        ) {
+            ("", "") => None,
+            ("", revision) => Some(check::Reference::Saved {
+                profile,
+                revision: revision.into(),
+                file: field("linkedFile")?.into(),
+            }),
+            (id, "") => Some(check::Reference::Applied(
                 state
                     .applied
                     .get(id)
                     .ok_or("Reopen the applied change first.")?
                     .clone(),
-            ),
+            )),
+            _ => return Err("Choose one file comparison.".into()),
         };
-        let check = check::Check::prepare(field("root")?.into(), &home, field("suite")?, applied)?;
+        let check =
+            check::Check::prepare(field("root")?.into(), &home, field("suite")?, reference)?;
         let details = check.consent();
         if op == "check_preview" {
             state.check_preview = Some(details.clone());

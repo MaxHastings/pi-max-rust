@@ -196,6 +196,7 @@ private struct Workspace: View {
     @State private var editingFile = false
     @State private var target = ""
     @State private var focus = ""
+    @State private var comparingFile = false
     @State private var check: CheckRequest?
     @State private var checkOutput = ""
     @State private var pickingExcerpts = false
@@ -298,8 +299,6 @@ private struct Workspace: View {
             planActions
         }
     }
-
-    @State private var comparingFile = false
 
     private var planActions: some View {
         VStack(alignment: .leading) {
@@ -816,14 +815,23 @@ private struct Workspace: View {
                 send(prompt, scope: scope, taskOutput: output)
             }
         }
-        .sheet(item: $check) { request in
-            CheckSheet(request: request) { message, output, progress, keep in
-                check = nil
-                turns.append(Turn(label: "Local check", message: message,
-                                  taskOutput: keep ? (output ?? "") : "",
-                                  appliedFile: request.file, changeId: request.details["changeId"], progress: progress,
-                                  originalRequest: request.originalRequest))
-                if let output { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
+        .sheet(isPresented: Binding(get: { comparingFile || check != nil }, set: { shown in
+            if !shown { comparingFile = false; check = nil }
+        })) {
+            if let request = check {
+                CheckSheet(request: request) { message, output, progress, keep in
+                    comparingFile = false
+                    check = nil
+                    turns.append(Turn(label: "Local check", message: message,
+                                      taskOutput: keep ? (output ?? "") : "",
+                                      appliedFile: request.file, changeId: request.details["changeId"], progress: progress,
+                                      originalRequest: request.originalRequest))
+                    if let output { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
+                }
+            } else if let file = plan["comparison"], let revision = plan["revision"] {
+                PlanComparison(root: root, file: file, revision: revision) { details in
+                    check = CheckRequest(details: details, file: file, appliedProgress: nil, originalRequest: nil)
+                }
             }
         }
         .sheet(item: $evidence) { selection in
@@ -838,11 +846,6 @@ private struct Workspace: View {
                     recentFiles.insert(file, at: 0)
                 }
                 recentFiles = Array(recentFiles.prefix(5))
-            }
-        }
-        .sheet(isPresented: $comparingFile) {
-            if let file = plan["comparison"], let revision = plan["revision"] {
-                PlanComparison(root: root, file: file, revision: revision)
             }
         }
         .sheet(item: $editingPlan) { draft in
