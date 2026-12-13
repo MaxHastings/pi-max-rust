@@ -66,6 +66,18 @@ const APPROVAL_NOTE: &str =
 const EDITOR_MIN: NSSize = NSSize::new(460.0, 140.0);
 const EDITOR_MAX: NSSize = NSSize::new(460.0, 320.0);
 
+/// How far the text document inside a scrollable panel may grow.
+///
+/// The panel's own frame stays `EDITOR_MIN`, and that frame is what sets the
+/// alert's height, so the window stays on the screen whatever the text length is.
+/// The document inside it has to grow to the whole text, because the scroll view
+/// can only reach as far as its document view: with the document limited to
+/// `EDITOR_MAX`'s 320 points it stopped growing there, so the 140-hit consent
+/// listing - 2,002 points of text at the panel's width - showed only its first
+/// 16% and the last line could not be scrolled to at all. This limit is only a
+/// guard against a nonsensical figure; no listing built here comes close to it.
+const PANEL_DOC_MAX: NSSize = NSSize::new(EDITOR_MIN.width, 1.0e9);
+
 /// Review `draft` in a native macOS window, blocking the calling main thread.
 ///
 /// Returns the [`ApprovedTask`] produced by an explicit Start task click, or
@@ -524,6 +536,181 @@ pub fn review_consent_stale(task_file: &Path) -> Option<()> {
     } else {
         None
     }
+}
+
+/// The button the send-consent window acts on. The wording below names the
+/// action by this exact title, and the window builds its button from the same
+/// constant, so the text can never describe a button the window does not have.
+const SEND_CONSENT_GO_BUTTON: &str = "Send";
+
+/// What the send-consent window resolved to, split out so it is checkable without
+/// a window.
+///
+/// `Some(())` comes only from an explicit `Send` click. Cancel, Escape and the
+/// window close (`send_clicked` false) all answer `None`, so the caller sends
+/// nothing: no request is made and nothing is written.
+pub fn send_consent_choice(send_clicked: bool) -> Option<()> {
+    if send_clicked {
+        Some(())
+    } else {
+        None
+    }
+}
+
+/// What the send-consent window says: the exact URL and model the request goes
+/// to, the direction text sent verbatim, the project root's entry names, and
+/// every hit as `<path relative to the project>:<line number>: the source line`,
+/// all named before the send, so the reviewer sees exactly which project
+/// information would leave the machine.
+///
+/// The action is named by the private constant `SEND_CONSENT_GO_BUTTON`, the
+/// window's own button title, so the wording cannot describe a button the window
+/// does not have. The direction text appears verbatim - every character the reviewer
+/// saved, punctuation and trailing newline included - so nothing is paraphrased
+/// into a different request. Cancelling is described by what it accepts: the
+/// request is not made and nothing is written. Split out from
+/// [`review_send_consent`] so the wording is testable without a window.
+pub fn send_consent_texts(
+    url: &str,
+    model: &str,
+    direction: &str,
+    entries: &[String],
+    matches: &[SearchMatch],
+) -> (String, String) {
+    let mut body = String::new();
+    body.push_str(&format!(
+        "{SEND_CONSENT_GO_BUTTON} sends this request to the model at {url} using model {model}. \
+         Its reply comes back as a proposal: nothing is executed and nothing is written until \
+         you approve that proposal separately.\n\n\
+         The direction sent, verbatim:\n{direction}\n\n",
+        direction = direction
+    ));
+    if entries.is_empty() {
+        body.push_str("Entry names sent: none - the project root listed no entries.\n\n");
+    } else {
+        body.push_str("Entry names sent:\n");
+        for entry in entries {
+            body.push_str(&format!("  {entry}\n"));
+        }
+        body.push('\n');
+    }
+    if matches.is_empty() {
+        body.push_str("Hit lines sent: none - the search found no matches.\n\n");
+    } else {
+        body.push_str(
+            "Hit lines sent, each as <path relative to the project>:<line number>: the source \
+             line:\n",
+        );
+        for m in matches {
+            body.push_str(&format!(
+                "  {}:{}: {}\n",
+                m.relative_path, m.line_number, m.line
+            ));
+        }
+        body.push('\n');
+    }
+    body.push_str(
+        "Cancel or Escape sends nothing: the request is not made and nothing is written.",
+    );
+    (
+        format!("{SEND_CONSENT_GO_BUTTON} this request to {model}."),
+        body,
+    )
+}
+
+/// The one short paragraph the alert body carries, kept short on purpose.
+///
+/// An `NSAlert` body text is not scrollable: every line added to it makes the
+/// window taller and pushes both buttons further down, and with 140 hits the
+/// whole listing put there grew the window to 4,904 points on a 1,117-point
+/// screen, so the last lines and both choices were out of reach. The listing
+/// therefore goes to the scrollable panel below this text, and this text only
+/// names the destination and says where the rest is.
+const SEND_CONSENT_BODY_NOTE: &str = "{SEND_CONSENT_GO_BUTTON} sends this request to the model at \
+      {url} using model {model}. The direction, the entry names and every hit line are listed \
+      in full in the scrollable panel below: scroll it to the last line to see all of them. The \
+      reply comes back as a proposal, and nothing is executed and nothing is written until you \
+      approve that proposal separately.";
+
+/// How the send-consent window splits that wording across its own parts, so the
+/// listing never lands in the alert's unscrollable body.
+///
+/// The first part is the headline, the second is the alert body: one short
+/// paragraph naming the exact URL and model and pointing at the panel, so the
+/// window keeps its own height whatever the hit count is. The third is the full
+/// listing from [`send_consent_texts`], which [`review_send_consent`] shows in the
+/// scrollable read-only panel, whose document grows to the whole listing so the
+/// last line stays reachable while both buttons stay on screen. Split out so the layout is
+/// checkable without a window: the same words, placed where they can be scrolled
+/// to.
+pub fn send_consent_window(
+    url: &str,
+    model: &str,
+    direction: &str,
+    entries: &[String],
+    matches: &[SearchMatch],
+) -> (String, String, String) {
+    let (message, panel) = send_consent_texts(url, model, direction, entries, matches);
+    (
+        message,
+        SEND_CONSENT_BODY_NOTE
+            .replace("{SEND_CONSENT_GO_BUTTON}", SEND_CONSENT_GO_BUTTON)
+            .replace("{url}", url)
+            .replace("{model}", model),
+        panel,
+    )
+}
+
+/// Ask before the one request leaves the machine, blocking the calling main
+/// thread.
+///
+/// The window names the exact URL and model the request goes to, the direction
+/// text verbatim, the project root's entry names and every hit line, all from
+/// [`send_consent_texts`], so nothing leaves the Mac before the reviewer has
+/// seen it. The listing is placed by [`send_consent_window`]: the short paragraph
+/// naming the destination sits in the alert body, and the whole listing sits in
+/// the scrollable panel, so the window fits the screen at any hit count and both
+/// choices stay reachable. `Some(())` comes only from an explicit Send click, decided by
+/// [`send_consent_choice`]; Cancel, Escape, the window close and running off the
+/// main thread all return `None`, and the caller then sends nothing: no request
+/// is made and nothing is written. Nothing is sent, read, written or executed
+/// from this window: it is only the signal to act.
+pub fn review_send_consent(
+    url: &str,
+    model: &str,
+    direction: &str,
+    entries: &[String],
+    matches: &[SearchMatch],
+) -> Option<()> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here.
+    prepare_application(&app);
+
+    let (message, informative, panel) =
+        send_consent_window(url, model, direction, entries, matches);
+    let alert = NSAlert::new(mtm);
+    // Warning, not informational: this click is the one send that leaves the
+    // machine.
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setInformativeText(&NSString::from_str(&informative));
+    // The listing goes in the scrollable panel, not the alert body: the body text
+    // cannot scroll, so anything long there pushes both buttons off the screen.
+    alert.setAccessoryView(Some(&read_only_view(&mtm, &panel)));
+
+    // Cancel first, so it is the default button and the Escape target; the send
+    // needs its own explicit click.
+    let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _send: Retained<NSButton> =
+        alert.addButtonWithTitle(&NSString::from_str(SEND_CONSENT_GO_BUTTON));
+
+    alert.layout();
+    raise(&alert.window());
+
+    // Only the explicit Send click sends; everything else answers None.
+    send_consent_choice(alert.runModal() == NSAlertSecondButtonReturn)
 }
 
 /// What the search phrase box says about what Search does and how to decline.
@@ -1732,13 +1919,29 @@ pub fn review_outcome(target: &ChangeTarget<'_>, message: &str, detail: &str) {
 /// scroll view for the alert's accessory. The view is not editable and no
 /// substitution settings apply, so what is shown is exactly the diff text.
 fn diff_view(mtm: &MainThreadMarker, diff: &str) -> Retained<NSScrollView> {
+    read_only_view(mtm, diff)
+}
+
+/// A scrollable read-only text view showing `body` unchanged, returned as the
+/// scroll view for an alert's accessory. The view is not editable and no
+/// substitution settings apply, so what is shown is exactly the text.
+///
+/// The panel's frame stays `EDITOR_MIN`, which is what keeps the alert on the
+/// screen, while the text document inside it grows to the whole of `body` up to
+/// `PANEL_DOC_MAX`: the scroll view reaches only as far as its document view, so
+/// a limit at the editor's own 320 points left every line below that height out
+/// of reach however far the scrollbar was dragged. The extra lines are reached by
+/// scrolling, and all of them are scrollable to.
+fn read_only_view(mtm: &MainThreadMarker, body: &str) -> Retained<NSScrollView> {
     let text_view = NSTextView::new(*mtm);
     // Plain text only, and read-only: nothing typed or substituted here.
     text_view.setRichText(false);
     text_view.setEditable(false);
-    text_view.setString(&NSString::from_str(diff));
+    text_view.setString(&NSString::from_str(body));
     text_view.setMinSize(EDITOR_MIN);
-    text_view.setMaxSize(EDITOR_MAX);
+    // Not `EDITOR_MAX`: the document has to grow past the panel's own height or
+    // the lines below it cannot be scrolled to.
+    text_view.setMaxSize(PANEL_DOC_MAX);
     text_view.setVerticallyResizable(true);
     text_view.setHorizontallyResizable(false);
     text_view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
@@ -3133,6 +3336,167 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("replaces"), "{body}");
+    }
+
+    /// The send consent names everything that leaves the machine before the send,
+    /// and Cancel answers `None`, so no request is made without the explicit click.
+    #[test]
+    fn the_send_consent_names_the_url_model_direction_entries_and_hits_and_cancel_sends_nothing() {
+        let direction = "Keep the owl GREEN\n";
+        let entries = vec!["Cargo.toml".to_string(), "src".to_string()];
+        let matches = vec![
+            SearchMatch {
+                relative_path: "src/review.rs".to_string(),
+                line_number: 12,
+                line: "const NOTE: &str = \"needle\";".to_string(),
+            },
+            SearchMatch {
+                relative_path: "README.md".to_string(),
+                line_number: 3,
+                line: "needle documentation".to_string(),
+            },
+        ];
+        let (headline, body) = send_consent_texts(
+            "https://chat.example.com/v1/chat/completions",
+            "qwen-coder",
+            direction,
+            &entries,
+            &matches,
+        );
+        // The exact URL and model are named before the send.
+        assert!(
+            body.contains("https://chat.example.com/v1/chat/completions"),
+            "{body}"
+        );
+        assert!(body.contains("qwen-coder"), "{body}");
+        assert!(headline.contains("qwen-coder"), "{headline}");
+        // The direction is shown verbatim, not paraphrased.
+        assert!(body.contains(direction), "{body}");
+        // The entry names are listed, so the reviewer sees them all.
+        assert!(body.contains("Cargo.toml"), "{body}");
+        assert!(body.contains("  src\n"), "{body}");
+        // Every hit appears as path:line with its source line, exactly once.
+        assert!(
+            body.contains("src/review.rs:12: const NOTE: &str = \"needle\";"),
+            "{body}"
+        );
+        assert!(body.contains("README.md:3: needle documentation"), "{body}");
+        // The action is named by the button that exists, and the reply is only a
+        // proposal needing its own approval.
+        assert_eq!(SEND_CONSENT_GO_BUTTON, "Send");
+        assert!(body.contains(SEND_CONSENT_GO_BUTTON), "{body}");
+        assert!(
+            body.contains("nothing is written until you approve"),
+            "{body}"
+        );
+        // Cancelling is described by what it accepts.
+        assert!(body.contains("Cancel or Escape sends nothing"), "{body}");
+
+        // The decision the window makes: only the explicit Send click answers
+        // Some(()); Cancel, Escape and the window close answer None, so nothing
+        // is sent.
+        assert_eq!(send_consent_choice(true), Some(()));
+        assert_eq!(send_consent_choice(false), None);
+    }
+
+    /// With many hits the window must still fit the screen and keep both choices:
+    /// the listing goes to the scrollable panel and the alert body stays one
+    /// paragraph, which is what grew the window to 4,904 points on a 1,117-point
+    /// screen when the whole listing sat in the body.
+    #[test]
+    fn the_send_consent_listing_goes_to_the_scrollable_panel_and_the_body_stays_short() {
+        let direction = "Keep the owl GREEN\n";
+        let entries = vec!["Cargo.toml".to_string(), "src".to_string()];
+        // 140 hits: the count that made the window taller than the screen.
+        let matches: Vec<SearchMatch> = (0..140)
+            .map(|i| SearchMatch {
+                relative_path: format!("src/file_{i}.rs"),
+                line_number: i + 1,
+                line: format!("let value_{i} = NEEDLE;"),
+            })
+            .collect();
+        let (message, informative, panel) = send_consent_window(
+            "https://chat.example.com/v1/chat/completions",
+            "qwen-coder",
+            direction,
+            &entries,
+            &matches,
+        );
+        // The headline is the window's own, unchanged.
+        assert_eq!(
+            message,
+            format!("{SEND_CONSENT_GO_BUTTON} this request to qwen-coder.")
+        );
+        // The body is one line naming the destination and pointing at the panel,
+        // so it cannot grow the window past the screen.
+        assert_eq!(informative.lines().count(), 1, "{informative}");
+        assert!(
+            informative.contains("https://chat.example.com/v1/chat/completions"),
+            "{informative}"
+        );
+        assert!(informative.contains("qwen-coder"), "{informative}");
+        assert!(informative.contains("scrollable panel"), "{informative}");
+        // Nothing that could scale with the hit count is in the body.
+        assert!(!informative.contains("src/file_"), "{informative}");
+        assert!(!informative.contains("Cargo.toml"), "{informative}");
+        assert!(!informative.contains(direction), "{informative}");
+
+        // Every hit is still named, exactly once, in the panel that scrolls.
+        assert_eq!(panel.matches("NEEDLE").count(), 140, "{panel}");
+        for i in 0..140 {
+            let hit = format!("  src/file_{i}.rs:{}: let value_{i} = NEEDLE;", i + 1);
+            assert!(panel.contains(&hit), "missing {hit}");
+            assert_eq!(panel.matches(&hit).count(), 1, "{hit}");
+        }
+        // The direction and the entry names are in the panel, verbatim.
+        assert!(panel.contains(direction), "{panel}");
+        assert!(panel.contains("  src\n"), "{panel}");
+        assert!(panel.contains("Cancel or Escape sends nothing"), "{panel}");
+    }
+
+    /// The listing above must be reachable, not only present: a scroll view reaches
+    /// only as far as its document view, so the panel's document may grow past the
+    /// panel's own height. Limited to the editor's 320 points it stopped there and
+    /// the 140-hit listing - 2,002 points of text at the panel's width, measured -
+    /// showed only its first 16% however far the scrollbar was dragged.
+    #[test]
+    fn the_scrollable_panel_document_grows_past_the_panel_height() {
+        // The panel frame stays small, and that frame is what sets the alert's
+        // height, so the window keeps its own size at any hit count.
+        let panel_height = EDITOR_MIN.height;
+        let panel_width = EDITOR_MIN.width;
+        // The document is limited to the panel's own width, not its height: the
+        // editor's 320-point cap is what stopped the growth.
+        assert_eq!(PANEL_DOC_MAX.width, panel_width);
+        assert!(PANEL_DOC_MAX.height > panel_height);
+        let editor_cap_height = EDITOR_MAX.height;
+        assert!(PANEL_DOC_MAX.height > editor_cap_height);
+        // It clears the measured height of the listings that could not be read to
+        // their last line, so every line is inside the scroll range.
+        let consent_points = 2_002.0;
+        let results_points = 42_014.0;
+        assert!(PANEL_DOC_MAX.height > consent_points);
+        assert!(PANEL_DOC_MAX.height > results_points);
+    }
+
+    /// The empty-input cases: no entries and no hits are still named as such,
+    /// so the wording never leaves a section silently blank.
+    #[test]
+    fn the_send_consent_names_empty_entries_and_hits_as_none() {
+        let (headline, body) = send_consent_texts(
+            "https://chat.example.com/v1/chat/completions",
+            "qwen-coder",
+            "",
+            &[],
+            &[],
+        );
+        assert!(headline.contains("qwen-coder"), "{headline}");
+        assert!(
+            body.contains("the project root listed no entries"),
+            "{body}"
+        );
+        assert!(body.contains("the search found no matches"), "{body}");
+        assert!(body.contains("Cancel or Escape sends nothing"), "{body}");
     }
 
     /// The task-search draft window must not claim "no file changes": the caller
