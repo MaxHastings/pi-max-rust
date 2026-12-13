@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${PI_MAX_CHAT_URL:?Set the trusted chat completions endpoint}"
+: "${PI_MAX_CHAT_MODEL:?Set the Qwen model}"
+app="${1:?Specify a new absolute path ending in .app}"
+[[ "$app" = /*.app && ! -e "$app" && ! -L "$app" ]] || exit 1
+export MACOSX_DEPLOYMENT_TARGET=26.0
+cargo rustc --locked --offline --release --features chat --lib --crate-type staticlib
+mkdir -p "$app/Contents/MacOS"
+cp mac/Info.plist "$app/Contents/"
+swiftc -import-objc-header mac/Bridge.h -O -parse-as-library mac/App.swift target/release/libpi_max.a -framework Security -framework SystemConfiguration -o "$app/Contents/MacOS/PiMaxAlpha"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"

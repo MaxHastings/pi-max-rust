@@ -1367,3 +1367,6 @@ mod tests {
         assert!(listed.iter().any(|name| name == "src"));
     }
 }
+
+#[cfg(all(feature = "chat", target_os = "macos"))]
+mod desktop;

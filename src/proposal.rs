@@ -344,7 +344,7 @@ pub fn build_prompt(goal: &ProjectGoal, entries: &[OsString]) -> String {
 /// at all. Where it is carried, an answer that only settles a question keeps the
 /// ordinary task guidance, so neither a non-edit question nor ordinary planning is
 /// pushed off a task line for lack of an edit.
-fn prompt(
+pub(crate) fn prompt(
     goal: &ProjectGoal,
     entries: &[OsString],
     intent: Intent,
