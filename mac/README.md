@@ -12,6 +12,20 @@ entry names from Rust project inspection. Review the full prompt, destination
 and model. Cancel discards it. Send makes one request. Responses are untrusted
 text. Chat, Build and Maintain have no write or command tools.
 
+## Inspecting sources before a proposal
+
+In the review for Build, Maintain or Build from plan, choose **Inspect
+sources** to start from an editable task based on Direction. This closes
+the first request without sending it. Choose source folders and extensions
+as for Create task. Review the task and scope, then choose Allow and propose
+to let Qwen investigate and suggest a change. No command or edit is approved.
+
+Build from plan includes the saved plan as untrusted background on each
+investigation request. Check the full first request before sharing.
+A long plan can reduce the number of lookups or leave too little room for
+evidence. Build and Maintain omit it. Clarifications, fresh task retries
+and edit requests do not automatically attach the plan.
+
 ## Investigating a question
 
 Type a new question with Include saved plan off and choose Investigate.
@@ -246,6 +260,11 @@ send time. It never runs the script. The current personal endpoint uses HTTP,
 so only use it on a trusted connection with non-sensitive project information.
 
 ## Returning to a plan
+
+When a project has a saved plan, the empty conversation shows the full
+scrollable note on opening. It is a local record that may be stale.
+View plan opens it for editing. Once conversation starts, the sidebar
+shows a short preview with the same actions.
 
 After a successful write, Add to plan opens a draft with the relative file
 name, the readback result and the previous plan. This records what happened

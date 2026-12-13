@@ -14,6 +14,8 @@ const MAX_BYTES: usize = 512 * 1024;
 const REQUESTS: usize = 6;
 const MAX_PROMPT: usize = 16_000;
 const LOOKUP_BYTES: usize = 2200;
+// Leave space for one returned excerpt, its lookup and framing.
+const LOOKUP_RESERVE: usize = LOOKUP_BYTES + 1024;
 const WINDOW: Duration = Duration::from_secs(90);
 const TASK_RESULT: &str = r#"After inspecting lines, propose one focused change with {"file":number,"line":number,"change":"short instruction for the editor","reason":"supporting location and a check","support":[[file_number,line_number]]}. For support, cite up to two inspected nonblank lines from other files whose lookup excerpts the editor needs, or []. Choose a nonblank original line you inspected as the center of the edit. If unsupported, return {"blocked":"describe what is missing and why it matters"}."#;
 
@@ -333,6 +335,27 @@ impl Snapshot {
         )
     }
 
+    pub(super) fn include_plan(
+        &self,
+        details: &mut Value,
+        plan: &super::plan::Plan<'_>,
+        revision: &str,
+    ) -> Result<(), String> {
+        if !self.plan_edit {
+            return Err("Only tasks can use a plan during investigation.".into());
+        }
+        let mut prompt = details["prompt"]
+            .as_str()
+            .ok_or("Missing task.")?
+            .to_owned();
+        plan.include(&mut prompt, revision)?;
+        if prompt.len() + LOOKUP_RESERVE > MAX_PROMPT {
+            return Err("This plan leaves too little room for evidence. Start a task without the plan or shorten it.".into());
+        }
+        details["prompt"] = json!(prompt);
+        Ok(())
+    }
+
     pub(super) fn matches(&self, id: &str) -> bool {
         self.id == id
     }
@@ -425,7 +448,7 @@ impl Snapshot {
         let mut step = format!("Files in scope · {}", self.files.len());
         let mut finish = false;
         for round in 1..=REQUESTS {
-            if finish || round == REQUESTS {
+            if finish || round == REQUESTS || prompt.len() + LOOKUP_RESERVE > MAX_PROMPT {
                 finish = true;
                 if self.plan_edit {
                     let (_, context) = prompt.split_once("\nQuestion: ").ok_or("Missing task.")?;
@@ -559,6 +582,53 @@ mod tests {
         assert_eq!(result["suggestedFile"], "note.rs");
         assert!(prompt.contains("1: fn failed_check"));
         assert!(!result["change"].as_str().unwrap().contains("malicious"));
+    }
+
+    #[test]
+    fn scoped_plan_is_opt_in_checked_and_leaves_room_for_a_lookup() {
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        fs::write(root.join("a.txt"), "actual evidence").unwrap();
+        let open = || super::super::plan::Plan::open(profile.path(), &root).unwrap();
+        let empty = open().fields();
+        let saved = open()
+            .save(&"p".repeat(10800), empty["revision"].as_str().unwrap())
+            .unwrap();
+        let rev = saved["revision"].as_str().unwrap();
+        let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+        let mut ordinary = snap.preview("question", "").unwrap();
+        assert!(snap.include_plan(&mut ordinary, &open(), rev).is_err());
+        snap.plan_edit = true;
+        let mut task = snap.preview("goal", "").unwrap();
+        assert!(snap.include_plan(&mut task, &open(), "stale").is_err());
+        assert!(!task["prompt"].as_str().unwrap().contains("<saved_plan>"));
+        snap.include_plan(&mut task, &open(), rev).unwrap();
+        let mut count = 0;
+        snap.investigate(
+            task["prompt"].as_str().unwrap(),
+            &mut Evidence::default(),
+            |prompt, _, structured| {
+                assert!(structured);
+                assert_eq!(prompt.matches("<saved_plan>").count(), 1);
+                assert!(prompt.len() <= MAX_PROMPT);
+                count += 1;
+                if prompt.starts_with("No more lookups") {
+                    assert!(prompt.contains("actual evidence"));
+                    Ok(r#"{"blocked":"Need another folder"}"#.into())
+                } else {
+                    Ok(r#"{"lookup":["read",1,1]}"#.into())
+                }
+            },
+        )
+        .unwrap();
+        assert!((2..=REQUESTS).contains(&count));
+        let bigger = open().save(&"z".repeat(14500), rev).unwrap();
+        let mut fresh = snap.preview("goal", "").unwrap();
+        assert!(snap
+            .include_plan(&mut fresh, &open(), bigger["revision"].as_str().unwrap())
+            .is_err());
+        assert!(!fresh["prompt"].as_str().unwrap().contains("<saved_plan>"));
     }
 
     #[test]

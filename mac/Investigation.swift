@@ -6,12 +6,14 @@ struct InvestigationDraft: Identifiable {
     let task: Bool
     var output = ""
     var reuse: String?
+    var planRevision: String?
 }
 
 struct InvestigationSheet: View {
     let root: String
     let task: Bool
     let reuse: String?
+    let planRevision: String?
     @State var question: String
     @State var output: String
     let begin: (String, String, String, String) -> Void
@@ -26,7 +28,7 @@ struct InvestigationSheet: View {
     @State private var error = ""
 
     private func read() {
-        let input = ["op":"snapshot", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let input = ["op":"snapshot", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
         error = ""
@@ -91,10 +93,13 @@ struct InvestigationSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(task ? "Create task" : "Investigate").font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
+            if planRevision != nil {
+                Text("Includes the saved plan as background on every lookup. Clarifications and edit requests omit the plan.").bold()
+            }
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
-                Text("Up to 6 requests of 16,000 bytes each, including earlier results. No new requests after 90 seconds. No commands or changes. This starts a separate conversation without Direction or the saved plan.")
+                Text("Up to 6 requests of 16,000 bytes each, including earlier results. No new requests after 90 seconds. No commands or changes. Only the task or question and the context reviewed here are included.")
                 HStack(alignment: .top, spacing: 12) {
                     List(selection: $selection) {
                         Text("First request").tag(-1)

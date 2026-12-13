@@ -46,88 +46,12 @@ private struct Turn: Identifiable {
     var originalRequest: String?
 }
 
-private struct PlanDraft: Identifiable {
-    let id = UUID()
-    let text: String
-    var originalRequest: String?
-}
-
-private struct PlanEditor: View {
-    let root: String
-    @Binding var plan: Fields
-    @State var planDraft: String
-    var originalRequest: String?
-    @State private var planError = ""
-    private enum Mode { case editing, stale, comparing }
-    @State private var mode = Mode.editing
-    @Environment(\.dismiss) private var dismiss
-    private var planText: String { plan["text"] ?? "" }
-
-    private func comparePlan() {
-        let latest = call(["op": "read_plan", "root": root])
-        if let message = latest["error"] { planError = message; return }
-        plan = latest
-        planError = ""
-        mode = .comparing
-    }
-
-    private func savePlan() {
-        let result = call(["op": "save_plan", "root": root, "text": planDraft,
-                           "revision": plan["revision"] ?? ""])
-        if let message = result["error"] {
-            planError = message
-            if result["conflict"] == "stale" { mode = .stale }
-            return
-        }
-        plan = result
-        dismiss()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Project plan").font(.title2.bold())
-            Text("Saving keeps only your draft on this Mac. Remove anything private. Nothing is sent or approved.")
-            if mode == .comparing {
-                Text("Saved version").font(.headline)
-                ScrollView {
-                    Text(verbatim: planText.isEmpty ? "No saved plan" : planText)
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.padding(8).frame(height: 110).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                Text("Your draft").font(.headline)
-            }
-            if let originalRequest {
-                Button("Include original edit request") {
-                    planDraft += "\nRequested change\n" + originalRequest
-                }.disabled(planDraft.contains(originalRequest))
-            }
-            TextEditor(text: $planDraft).font(.body).padding(10)
-                .background(.background, in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityLabel("Plan text")
-            Text(verbatim: plan["path"] ?? "").textSelection(.enabled)
-                .foregroundStyle(.secondary).font(.caption)
-            if !planError.isEmpty { Text(planError).foregroundStyle(.red) }
-            HStack {
-                if !planText.isEmpty && mode != .stale { Text("Replaces the saved version.").foregroundStyle(.secondary) }
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                if mode == .stale {
-                    Button("Compare with saved plan", action: comparePlan).buttonStyle(.borderedProminent)
-                } else {
-                    Button(planText.isEmpty ? "Save plan" : "Replace plan", action: savePlan)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(planDraft == planText || planDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }.padding(24).frame(width: 625, height: mode == .comparing ? 560 : 475)
-    }
-
-}
-
 struct RequestReview: View {
     let action: String
     let request: Fields
     let prompt: String
     let cancel: () -> Void
+    var inspect: (() -> Void)? = nil
     let send: () -> Void
 
     var body: some View {
@@ -152,7 +76,11 @@ struct RequestReview: View {
                 Text(verbatim: prompt).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding()
             }.background(.background)
+            if inspect != nil {
+                Text("Need project evidence? Inspect sources prepares a separate task for review without sending this request.").font(.callout)
+            }
             HStack {
+                if let inspect { Button("Inspect sources…", action: inspect) }
                 Spacer()
                 Button(action == "Revise" ? "Back to change" : action == "Clarification" ? "Back" : "Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 Button("Send", action: send).buttonStyle(.borderedProminent)
@@ -363,14 +291,18 @@ private struct Workspace: View {
             Text(problem).font(.caption).foregroundStyle(.secondary)
         } else if planText.isEmpty {
             Button("Write a plan…") { editingPlan = PlanDraft(text: "") }
-        } else {
+        } else if !turns.isEmpty {
             Label("Saved plan", systemImage: "bookmark.fill").font(.headline)
             Text(verbatim: planText).lineLimit(3).font(.callout).textSelection(.enabled)
-            HStack {
-                Button("View plan…") { editingPlan = PlanDraft(text: planText) }
-                Button("Build from plan") { prepare("Resume") }.disabled(dirty || saved.isEmpty)
-            }
+            planActions
         }
+    }
+
+    private var planActions: some View {
+        HStack {
+            Button("View plan…") { editingPlan = PlanDraft(text: planText) }
+            Button("Build from plan") { prepare("Resume") }.disabled(dirty || saved.isEmpty)
+        }.disabled(busy || editingFile || !answer.isEmpty)
     }
 
     private func chooseTarget() {
@@ -830,7 +762,9 @@ private struct Workspace: View {
                     }.disabled(busy || editingFile || dirty || saved.isEmpty || !answer.isEmpty)
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-                if turns.isEmpty {
+                if turns.isEmpty && !planText.isEmpty {
+                    PlanOverview(planText: planText) { planActions }.id(root)
+                } else if turns.isEmpty {
                     Spacer()
                     VStack(alignment: .leading, spacing: 12) {
                         Image(systemName: "folder.badge.gearshape").font(.largeTitle).foregroundStyle(.tint)
@@ -863,7 +797,7 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, question: draft.text, output: draft.output) { prompt, scope, text, output in
+            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, planRevision: draft.planRevision, question: draft.text, output: draft.output) { prompt, scope, text, output in
                 investigation = nil
                 action = draft.task ? "Task" : "Investigate"
                 answer = text
@@ -900,7 +834,13 @@ private struct Workspace: View {
         }
         .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
             if let request, let prompt = request["prompt"] {
-                RequestReview(action: action, request: request, prompt: prompt, cancel: cancel) { send(prompt) }
+                let inspect: (() -> Void)? = request["scopedTask"].map { goal in
+                    {
+                        cancel()
+                        investigation = InvestigationDraft(text: goal, task: true, planRevision: request["scopedPlan"])
+                    }
+                }
+                RequestReview(action: action, request: request, prompt: prompt, cancel: cancel, inspect: inspect) { send(prompt) }
             }
         }
     }

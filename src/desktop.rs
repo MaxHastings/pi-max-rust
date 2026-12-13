@@ -235,7 +235,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             previous,
         )?;
         snapshot.plan_edit = input["purpose"] == "task";
-        let details = snapshot.preview(field("answer")?, field("output").unwrap_or_default())?;
+        let mut details =
+            snapshot.preview(field("answer")?, field("output").unwrap_or_default())?;
+        if let Some(revision) = input["planRevision"].as_str().filter(|s| !s.is_empty()) {
+            let plan = plan::Plan::open(&profile, &PathBuf::from(field("root")?))?;
+            snapshot.include_plan(&mut details, &plan, revision)?;
+        }
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
         state.investigation = Some(snapshot);
         return Ok(details);
@@ -483,7 +488,18 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         plan.include(&mut prompt, field("planRevision")?)?;
     }
     state.fresh = true;
-    state.preview(prompt)
+    let mut review = state.preview(prompt)?;
+    let objective = match intent {
+        Intent::Build => "Find a useful next change toward this direction and how to verify it.",
+        Intent::Maintain => {
+            "Find a concrete obstacle to this direction and propose a focused repair with a check."
+        }
+    };
+    review["scopedTask"] = json!(format!("{objective}\n\n{}", goal.text));
+    if op == "resume" {
+        review["scopedPlan"] = json!(field("planRevision")?);
+    }
+    Ok(review)
 }
 
 // SAFETY: the linked Swift shell passes a live UTF-8 C string for the duration
