@@ -40,6 +40,13 @@ required-features = ["chat"]
 name = "review_change"
 required-features = ["macos-review"]
 
+# The review-direction example seeds the direction window from the saved goal,
+# saves the typed text with that revision only on a Save click, and prints the
+# revision; it needs only the native window and no chat transport.
+[[example]]
+name = "review_direction_window"
+required-features = ["macos-review"]
+
 # The native file-edit example proposes an edit for one chosen file, shows its diff
 # in the native window, and writes it only on Approve. It needs both.
 [[example]]
