@@ -1382,5 +1382,5 @@ mod tests {
     }
 }
 
-#[cfg(all(feature = "chat", target_os = "macos"))]
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 mod desktop;

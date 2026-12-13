@@ -12,6 +12,8 @@ chat = ["dep:ureq"]
 # rest of the library never links a UI framework.
 macos-review = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit"]
 
+desktop = ["chat", "dep:syn", "dep:proc-macro2", "dep:pulldown-cmark"]
+
 [dependencies]
 serde_json = "1"
 sha2 = "0.10"
@@ -110,6 +112,11 @@ name = "review_approved_file_edit"
 required-features = ["chat", "macos-review"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The Mac conversation can outline one chosen file without evaluating it.
+syn = { version = "3", default-features = false, features = ["full", "parsing"], optional = true }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"], optional = true }
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
+
 # Minimal features: just what an NSAlert with a scrollable plain NSTextView
 # needs, plus the activation policy and window access that make the alert take
 # keyboard focus.

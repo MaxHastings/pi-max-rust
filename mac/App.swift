@@ -1,7 +1,7 @@
 import SwiftUI
 
-private typealias Fields = [String: String]
-private func call(_ input: Fields) -> Fields {
+typealias Fields = [String: String]
+func call(_ input: Fields) -> Fields {
     do {
         let bytes = try JSONEncoder().encode(input)
         let result = String(decoding: bytes, as: UTF8.self).withCString { pm_call($0) }
@@ -92,6 +92,7 @@ private struct Workspace: View {
     @State private var action = ""
     @State private var turns: [Turn] = []
     @State private var answer = ""
+    @State private var outlining = false
     @State private var phase = ""
     @State private var canReply = false
     @State private var following = true
@@ -263,7 +264,10 @@ private struct Workspace: View {
                     TextField(busy ? "Draft a follow-up while Qwen writes…" : "Answer Qwen or correct the proposal…", text: $answer, axis: .vertical)
                         .lineLimit(1...5).textFieldStyle(.plain).accessibilityLabel("Your reply")
                     HStack {
-                        Text(busy ? "Your draft stays here. Review it after Qwen finishes." : canReply ? "Reply to the last completed turn using its original snapshot." : "No completed turn. Copy your draft before clearing it.")
+                        if canReply && !busy {
+                            Button("File outline…") { outlining = true }
+                        }
+                        Text(busy ? "Review your draft after Qwen finishes." : canReply ? "Uses the original request and your reply." : "No completed turn. Copy your draft before clearing it.")
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         if !answer.isEmpty { Button("Clear") { answer = "" } }
@@ -330,6 +334,7 @@ private struct Workspace: View {
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
+        .sheet(isPresented: $outlining) { OutlineEditor(root: root, answer: $answer) }
         .sheet(item: $editingPlan) { draft in
             PlanEditor(root: root, plan: $plan, planDraft: draft.text)
         }
