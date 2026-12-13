@@ -16,7 +16,7 @@ fn check_path(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn folder(root: &Path, name: &str) -> Result<String, String> {
+fn directory(root: &Path, name: &str) -> Result<std::path::PathBuf, String> {
     let mut dir = root.to_owned();
     if !name.is_empty() {
         check_path(name)?;
@@ -28,6 +28,11 @@ pub(super) fn folder(root: &Path, name: &str) -> Result<String, String> {
             }
         }
     }
+    Ok(dir)
+}
+
+pub(super) fn folder(root: &Path, name: &str) -> Result<String, String> {
+    let dir = directory(root, name)?;
     let mut names = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -58,6 +63,54 @@ pub(super) fn folder(root: &Path, name: &str) -> Result<String, String> {
         "Folder {folder}/ (names only, untrusted):\n{}",
         names.join("\n")
     ))
+}
+
+pub(super) fn locate(
+    root: &Path,
+    folder: &str,
+    suffix: &str,
+    query: &str,
+) -> Result<String, String> {
+    let suffix = suffix.trim_start_matches('.');
+    if suffix.is_empty() || !suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("Enter one file extension such as rs or swift.".into());
+    }
+    if query.trim().is_empty() || query.chars().any(char::is_control) {
+        return Err("Enter one literal search term.".into());
+    }
+    if folder.is_empty() {
+        return Err("Name a folder or type . for the whole project.".into());
+    }
+    let folder = if folder == "." { "" } else { folder };
+    let dir = directory(root, folder)?;
+    let hits = crate::search_files(
+        &dir,
+        query,
+        |path| {
+            path.extension().and_then(|s| s.to_str()) == Some(suffix)
+                && path
+                    .to_str()
+                    .is_some_and(|s| !s.contains('\\') && !s.chars().any(char::is_control))
+        },
+        |_| String::new(),
+    )
+    .map_err(|e| e.to_string())?;
+    if hits.is_empty() {
+        return Err("No matches in the searchable files in this scope.".into());
+    }
+    if hits.len() >= crate::MAX_SEARCH_MATCHES {
+        return Err("At least 200 matches. Narrow the folder or search term.".into());
+    }
+    let prefix = if folder.is_empty() {
+        String::new()
+    } else {
+        format!("{folder}/")
+    };
+    let locations = hits
+        .into_iter()
+        .map(|hit| format!("{prefix}{}:{}", hit.relative_path, hit.line_number))
+        .collect::<Vec<_>>();
+    bounded(locations.join("\n"))
 }
 
 fn bounded(text: String) -> Result<String, String> {
@@ -150,6 +203,36 @@ mod tests {
         fs::write(root.join("src/a.rs"), "changed").unwrap();
         assert!(!snapshot.contains("changed"));
     }
+    #[test]
+    fn locate_lists_only_scoped_locations() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        fs::create_dir_all(r.join("a/sub")).unwrap();
+        fs::create_dir_all(r.join("a/target")).unwrap();
+        for name in [
+            "other.rs",
+            "a/.private.rs",
+            "a/sub/part.rs",
+            "a/sub/part.md",
+            "a/target/b.rs",
+        ] {
+            fs::write(r.join(name), "skip\nprivate marker\n").unwrap();
+        }
+        std::os::unix::fs::symlink(r.join("other.rs"), r.join("a/sub/link.rs")).unwrap();
+        std::os::unix::fs::symlink(r.join("a/sub"), r.join("alias")).unwrap();
+        assert_eq!(locate(r, "a", ".rs", "marker").unwrap(), "a/sub/part.rs:2");
+        assert_eq!(
+            locate(r, ".", "rs", "marker").unwrap(),
+            "a/sub/part.rs:2\nother.rs:2"
+        );
+        for path in ["alias", "../outside", "", "a/target"] {
+            assert!(locate(r, path, "rs", "marker").is_err());
+        }
+        assert!(locate(r, "a", "*", "marker").is_err());
+        assert!(locate(r, "a", "rs", "").is_err());
+        assert!(locate(r, "a", "rs", "MARKER").is_err());
+    }
+
     #[test]
     fn never_silently_shortens_a_selection() {
         let t = tempfile::tempdir().unwrap();

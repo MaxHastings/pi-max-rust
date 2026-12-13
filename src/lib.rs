@@ -654,6 +654,17 @@ pub struct SearchMatch {
 /// (`symlink_metadata`), so a link resolving outside the root is simply not
 /// read. Files at or over the search ceiling are skipped too.
 pub fn search_workspace_text(workspace_root: &Path, needle: &str) -> io::Result<Vec<SearchMatch>> {
+    search_files(workspace_root, needle, |_| true, str::to_owned)
+}
+
+// Filter paths before opening them. Location-only searches need not retain
+// source lines after the match has been identified.
+fn search_files(
+    workspace_root: &Path,
+    needle: &str,
+    eligible: impl Fn(&Path) -> bool,
+    keep: impl Fn(&str) -> String,
+) -> io::Result<Vec<SearchMatch>> {
     let root = fs::canonicalize(workspace_root)?;
     let mut matches = Vec::new();
     let mut dirs = vec![root.clone()];
@@ -676,7 +687,7 @@ pub fn search_workspace_text(workspace_root: &Path, needle: &str) -> io::Result<
             }
             // Skip files at or over the search ceiling: search is bounded at
             // MAX_SEARCH_FILE_BYTES rather than the preview ceiling.
-            if meta.len() >= MAX_SEARCH_FILE_BYTES as u64 {
+            if meta.len() >= MAX_SEARCH_FILE_BYTES as u64 || !eligible(&path) {
                 continue;
             }
             // Skip non-UTF-8 files: the same UTF-8 rule, without an error.
@@ -697,7 +708,7 @@ pub fn search_workspace_text(workspace_root: &Path, needle: &str) -> io::Result<
                     matches.push(SearchMatch {
                         relative_path: relative.clone(),
                         line_number: index + 1,
-                        line: line.to_string(),
+                        line: keep(line),
                     });
                     if matches.len() >= MAX_SEARCH_MATCHES {
                         matches.sort_by(|a, b| {

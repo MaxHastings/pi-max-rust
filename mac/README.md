@@ -64,6 +64,14 @@ directory without reading file contents. It skips links, hidden entries and
 target. Choose Outline for Markdown headings or Rust declarations. The
 parser skips macro-generated items and never runs project code.
 
+Find in folder searches visible files under a folder you name. Specify one
+extension and a case-sensitive search term. Type a dot for the entire project.
+Search locally reads matching file types recursively and returns locations
+only. It skips links, hidden entries, target, files at or above 1 MiB and files
+it cannot read as UTF-8. At 200 hits, narrow your search. The displayed
+locations can be added without the search term or any code. Selecting one
+prefills Line range. Read locally loads the current lines for separate review.
+
 Find text and Line range show up to ten numbered lines from a named file.
 A literal search is case sensitive. Narrow the selection if there are more
 than ten hits. Each explicit local read opens one UTF-8 file under 1 MiB.
