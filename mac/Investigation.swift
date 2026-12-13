@@ -27,14 +27,95 @@ struct InvestigationSheet: View {
     @State private var adding = false
     @State private var error = ""
 
+    @State private var catalog: Fields = [:]
+    @State private var choices: [[String]] = []
+    @State private var selected = Set<String>()
+    @State private var suggesting = false
+
+    private func listNames() {
+        let input = ["op":"list_sources", "root":root, "folder":folder, "suffix":suffix, "answer":question]
+        error = ""
+        reading = true
+        Task {
+            let result = await Task.detached { call(input) }.value
+            reading = false
+            if let problem = result["error"] { error = problem }
+            else { catalog = result }
+        }
+    }
+
+    private func suggest(_ prompt: String, _ id: String) {
+        suggesting = true
+        Task {
+            let reply = await Task.detached { call(["op":"send", "scope":id, "prompt":prompt]) }.value
+            suggesting = false
+            guard let raw = reply["choices"],
+                  let rows = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)),
+                  !rows.isEmpty, rows.allSatisfy({ $0.count == 2 }) else {
+                forget()
+                error = reply["error"] ?? "Unable to suggest files."
+                return
+            }
+            choices = rows
+            selected = Set(rows.map { $0[0] })
+            catalog["reason"] = reply["reason"]
+        }
+    }
+
+    @ViewBuilder private func sourceNames(_ prompt: String, _ id: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if suggesting {
+                ProgressView("Choosing files from names and sizes…")
+                Text("No project contents have been requested. Stopping cannot recall the names request.")
+                Button("Stop") { _ = call(["op":"stop"]) }
+            } else if choices.isEmpty {
+                Text("Review source names").font(.title2.bold())
+                Text(verbatim: (catalog["model"] ?? "") + " · " + (catalog["url"] ?? "")).textSelection(.enabled)
+                Text("Review the goal, relative names and sizes for private information. This one request includes no attached file contents, check output or saved plan.").bold()
+                ScrollView {
+                    Text(verbatim: prompt).font(.callout.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                Text("Suggested files").font(.title2.bold())
+                ScrollView { Text(verbatim: catalog["reason"] ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 100)
+                Text("Select files to read locally. Review the snapshot before sharing any contents.")
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(choices.indices, id: \.self) { i in
+                            let row = choices[i]
+                            Toggle(isOn: Binding(get: { selected.contains(row[0]) }, set: { include in
+                                if include { selected.insert(row[0]) } else { selected.remove(row[0]) }
+                            })) { Text(verbatim: row[1]) }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if !suggesting {
+                HStack {
+                    Button("Back", action: forget)
+                    Spacer()
+                    Button("Cancel") { forget(); dismiss() }
+                    if choices.isEmpty {
+                        Button("Send names and goal") { suggest(prompt, id) }.buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Read selected locally") { read() }.disabled(selected.isEmpty).buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+        }.padding(22).frame(width: 735, height: 510).disabled(reading).interactiveDismissDisabled()
+    }
+
     private func read() {
         let input = ["op":"snapshot", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+                     "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
         error = ""
         Task {
             let result = await Task.detached { call(input) }.value
             reading = false
+            clearCatalog()
             guard let raw = result["files"],
                   let items = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)),
                   !items.isEmpty, items.allSatisfy({ $0.count == 2 }) else {
@@ -48,7 +129,14 @@ struct InvestigationSheet: View {
         }
     }
 
+    private func clearCatalog() {
+        catalog = [:]
+        choices = []
+        selected = []
+    }
+
     private func forget() {
+        clearCatalog()
         _ = call(["op":"cancel"])
         review = [:]
         files = []
@@ -63,7 +151,9 @@ struct InvestigationSheet: View {
     }
 
     var body: some View {
-        if let reuse {
+        if let prompt = catalog["prompt"], let id = catalog["scope"] {
+            sourceNames(prompt, id)
+        } else if let reuse {
             if let prompt = review["prompt"] {
                 RequestReview(action: "Clarification", request: review, prompt: prompt,
                               cancel: forget, send: { begin(prompt, reuse, question, output) })
@@ -138,8 +228,11 @@ struct InvestigationSheet: View {
                 if adding {
                     Text("Keeping \(files.count) files as previously read. Review the combined scope before sharing.").bold()
                 }
-                Text("Choose one folder and file extension. Read locally takes an in-memory snapshot of matching text files directly in that folder. Use . for the project root.")
-                Text("Across all folders, up to 12 files and 512 KiB total. Skips hidden files and links. No subfolders. Nothing goes to Qwen until you review and allow the scope.").foregroundStyle(.secondary)
+                if !adding {
+                    Text("List source names locally for Qwen to suggest files. Starts at the project root unless you choose a folder. Includes up to three levels of subfolders and common source types unless you enter an extension.")
+                }
+                Text("For a direct read, enter a folder and extension. Read locally skips subfolders. Use . for the project root.")
+                Text("Across all folders, up to 12 files and 512 KiB total. Skips hidden files and links. Review before sending.").foregroundStyle(.secondary)
                 HStack {
                     TextField("Project folder", text: $folder).accessibilityLabel("Investigation folder")
                     TextField("Extension, e.g. rs", text: $suffix).accessibilityLabel("Investigation extension")
@@ -147,6 +240,10 @@ struct InvestigationSheet: View {
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                 Spacer()
                 HStack {
+                    if !adding {
+                        Button("List source names", action: listNames)
+                            .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                     if reading { ProgressView().controlSize(.small) }
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }

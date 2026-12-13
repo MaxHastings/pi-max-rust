@@ -16,8 +16,8 @@ text. Chat, Build and Maintain have no write or command tools.
 
 In the review for Build, Maintain or Build from plan, choose **Inspect
 sources** to start from an editable task based on Direction. This closes
-the first request without sending it. Choose source folders and extensions
-as for Create task. Review the task and scope, then choose Allow and propose
+the first request without sending it. List source names or choose source folders and
+extensions as for Create task. Review the task and scope, then choose Allow and propose
 to let Qwen investigate and suggest a change. No command or edit is approved.
 
 Build from plan includes the saved plan as untrusted background on each
@@ -26,10 +26,27 @@ A long plan can reduce the number of lookups or leave too little room for
 evidence. Build and Maintain omit it. Clarifications, fresh task retries
 and edit requests do not automatically attach the plan.
 
+## Getting file suggestions
+
+In an investigation or task, **List source names** scans locally from the
+project root or the folder you enter, including three levels of subfolders.
+It looks for common source types and Markdown and TOML unless you specify an
+extension. It skips hidden entries, target, node_modules, vendor, build and
+dist during traversal. Narrow the folder if the scan exceeds 500 entries,
+or filter by extension if the request exceeds 16,000 bytes.
+
+Review the exact request before **Send names and goal**. This optional
+request shares the task or question, relative names and sizes, which can
+themselves be sensitive. No files, plan or test logs are attached. Qwen
+suggests file numbers from this list. Deselect unwanted suggestions before
+**Read selected locally**. Changed or unavailable selections can require a
+fresh list. Review the resulting snapshot separately before authorizing
+any investigation. Back returns to manual selection with your draft intact.
+
 ## Investigating a question
 
 Type a new question with Include saved plan off and choose Investigate.
-Choose one project folder and one extension. Read locally takes a snapshot
+For a direct read, choose one project folder and one extension. Read locally takes a snapshot
 of the matching direct children. No network call happens at this stage.
 Use Add folder to include another folder or extension from this project.
 Each Read locally keeps earlier snapshots unchanged. Back to review keeps

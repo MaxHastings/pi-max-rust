@@ -23,6 +23,7 @@ struct Session {
     applied: std::collections::HashMap<String, edit::Applied>,
     preview: Option<String>,
     investigation: Option<investigation::Snapshot>,
+    catalog: Option<investigation::catalog::Catalog>,
     last_task: Option<(String, investigation::Evidence)>,
     reconsider: Option<String>,
     edit: Option<edit::Edit>,
@@ -217,6 +218,27 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("Finish reviewing the clarification first.".into());
     }
     let reconsider = state.reconsider.take();
+    if state.catalog.is_some() && !matches!(op, "cancel" | "load" | "send" | "snapshot") {
+        return Err("Finish reviewing source names first.".into());
+    }
+    if op == "snapshot" && state.catalog.is_some() && state.preview.is_some() {
+        return Err("Review the source suggestion first.".into());
+    }
+    let catalog = state.catalog.take();
+    if op == "list_sources" {
+        if state.review.is_some() || state.edit.is_some() || state.preview.is_some() {
+            return Err("Finish the current review first.".into());
+        }
+        let names = investigation::catalog::Catalog::list(
+            &PathBuf::from(field("root")?),
+            field("folder")?,
+            field("suffix")?,
+        )?;
+        let mut result = state.preview(names.prompt(field("answer")?)?)?;
+        result["scope"] = json!(names.id());
+        state.catalog = Some(names);
+        return Ok(result);
+    }
     if op == "clarify_task" {
         if state.review.is_some() || state.edit.is_some() || state.preview.is_some() {
             return Err("Finish the current review first.".into());
@@ -242,17 +264,20 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if !previous.map_or_else(|| scope.is_empty(), |s| s.matches(scope)) {
             return Err("Review the scope again.".into());
         }
-        let mut snapshot = investigation::Snapshot::read(
-            PathBuf::from(field("root")?).as_path(),
-            field("folder")?,
-            field("suffix")?,
-            previous,
-        )?;
+        let root = PathBuf::from(field("root")?);
+        if catalog.is_none() && input["catalog"].as_str().is_some_and(|id| !id.is_empty()) {
+            return Err("File suggestions expired. Review names again.".into());
+        }
+        let mut snapshot = if let Some(names) = catalog {
+            names.read(&root, field("catalog")?, field("approved")?)?
+        } else {
+            investigation::Snapshot::read(&root, field("folder")?, field("suffix")?, previous)?
+        };
         snapshot.plan_edit = input["purpose"] == "task";
         let mut details =
             snapshot.preview(field("answer")?, field("output").unwrap_or_default())?;
         if let Some(revision) = input["planRevision"].as_str().filter(|s| !s.is_empty()) {
-            let plan = plan::Plan::open(&profile, &PathBuf::from(field("root")?))?;
+            let plan = plan::Plan::open(&profile, &root)?;
             snapshot.include_plan(&mut details, &plan, revision)?;
         }
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
@@ -317,10 +342,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .filter(|p| Some(p.as_str()) == input["prompt"].as_str())
             .ok_or("Review a new request first.")?;
         let scope = input["scope"].as_str().unwrap_or_default();
-        if !snapshot.as_ref().map_or_else(
-            || reconsider.as_deref().unwrap_or_default() == scope,
-            |s| s.matches(scope),
-        ) {
+        let pending_scope = catalog
+            .as_ref()
+            .map(|names| names.id())
+            .or(reconsider.as_deref())
+            .unwrap_or_default();
+        if !snapshot
+            .as_ref()
+            .map_or_else(|| scope == pending_scope, |s| s.matches(scope))
+        {
             return Err("Review this snapshot again.".into());
         }
         let edit = edit.or_else(|| review.map(edit::Review::into_target));
@@ -368,7 +398,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             }
             return Ok(reply);
         }
-        let structured = edit.is_some() || reconsider.is_some();
+        let structured = edit.is_some() || reconsider.is_some() || catalog.is_some();
         let response = chat::stream::stream(URL, MODEL, token, &prompt, structured, |piece| {
             session().is_ok_and(|mut current| current.update(&run, piece))
         });
@@ -378,6 +408,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         state.stop();
         let reply = response.map_err(|e| e.to_string())?;
+        if let Some(mut names) = catalog {
+            let result = names.suggest(&reply)?;
+            state.catalog = Some(names);
+            return Ok(result);
+        }
         if let Some(id) = reconsider {
             let (_, evidence) = state
                 .last_task

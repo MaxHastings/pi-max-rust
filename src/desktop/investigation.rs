@@ -1,5 +1,6 @@
 //! Local acquisition ends before disclosure. Model actions operate only on
 //! these immutable strings and cannot address the workspace or run commands.
+pub(super) mod catalog;
 use super::{edit::displayable, evidence};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -174,6 +175,41 @@ impl Evidence {
     }
 }
 
+static ID: AtomicU64 = AtomicU64::new(1);
+
+fn read_file(
+    path: &Path,
+    count: usize,
+    remaining: &mut usize,
+    expected: Option<&catalog::Identity>,
+) -> Result<Option<String>, String> {
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let meta = input.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Ok(None);
+    }
+    if expected.is_some_and(|old| old != &catalog::Identity::of(&meta)) {
+        return Err("Suggested file changed. Review the names again.".into());
+    }
+    if count >= 12 || meta.len() > *remaining as u64 {
+        return Err("Narrow the scope to 12 files and 512 KiB combined.".into());
+    }
+    let mut text = String::new();
+    input
+        .take(*remaining as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() > *remaining || !displayable(&text) {
+        return Err("Choose smaller LF text files without unsupported control characters.".into());
+    }
+    *remaining -= text.len();
+    Ok(Some(text))
+}
+
 impl Snapshot {
     pub(super) fn read(
         root: &Path,
@@ -201,7 +237,12 @@ impl Snapshot {
         if previous.is_some_and(|prior| prior.project != project) {
             return Err("Project changed. Start a new investigation.".into());
         }
-        let dir = evidence::directory(root, prefix)?;
+        let dir = evidence::directory(root, prefix)?
+            .canonicalize()
+            .map_err(fail)?;
+        if !dir.starts_with(root) {
+            return Err("Choose a folder within this project.".into());
+        }
         let mut files = previous
             .map(|prior| prior.files.clone())
             .unwrap_or_default();
@@ -231,36 +272,20 @@ impl Snapshot {
                 .and_then(Path::to_str)
                 .filter(|s| displayable(s) && !s.chars().any(char::is_control))
                 .ok_or("Unsupported file name.")?;
-            let input = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
-                .open(&path)
-                .map_err(fail)?;
-            let meta = input.metadata().map_err(fail)?;
-            if !meta.is_file() || meta.nlink() != 1 {
+            // Adding a folder may overlap an earlier individual selection.
+            if files[..kept].iter().any(|(prior, _)| prior == name) {
                 continue;
             }
-            if files.len() >= 12 || meta.len() > remaining as u64 {
-                return Err("Narrow the scope to 12 files and 512 KiB combined.".into());
-            }
-            let mut text = String::new();
-            input
-                .take(remaining as u64 + 1)
-                .read_to_string(&mut text)
-                .map_err(fail)?;
-            if text.len() > remaining || !displayable(&text) {
-                return Err(
-                    "Choose smaller LF text files without unsupported control characters.".into(),
-                );
-            }
-            remaining -= text.len();
+            let Some(text) = read_file(&path, files.len(), &mut remaining, None)? else {
+                continue;
+            };
             files.push((name.to_owned(), text));
         }
         if files.len() == kept {
             return Err("No matching files in that folder.".into());
         }
         files[kept..].sort_unstable();
-        static ID: AtomicU64 = AtomicU64::new(1);
+
         Ok(Self {
             files,
             project,
