@@ -57,6 +57,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSUTF8StringEncoding};
 
 use crate::proposal::{ApprovedTask, Draft};
+use crate::SearchMatch;
 
 /// What the window says about what approving does and does not do.
 const APPROVAL_NOTE: &str =
@@ -255,6 +256,159 @@ pub fn review_change(diff: &str) -> Option<()> {
 pub fn review_file_change(target: &ChangeTarget<'_>, diff: &str) -> Option<()> {
     let (message, informative) = file_change_texts(target);
     show_change(&message, Some(informative.as_str()), diff)
+}
+
+/// What the search window says, decided without a window: a headline reporting
+/// how many matches the phrase had, and a body listing every match as
+/// `<path relative to the project>:<line number>: <the source line>`, or saying
+/// the phrase was not found. Both cases state that nothing was changed, so the
+/// wording is testable and identical in the real window.
+pub fn search_texts(needle: &str, matches: &[SearchMatch]) -> (String, String) {
+    let headline = if matches.is_empty() {
+        format!("No matches for \"{needle}\" in the project")
+    } else if matches.len() == 1 {
+        format!("1 match for \"{needle}\" in the project")
+    } else {
+        format!("{} matches for \"{needle}\" in the project", matches.len())
+    };
+    if matches.is_empty() {
+        return (
+            headline,
+            "The phrase was not found in the files that were searched under the project. The \
+             `.git`, `target` and other dot files and dot folders were not searched, and \
+             symlinked, binary and oversized files were skipped, so this claim covers only \
+             the files actually read. Nothing was changed."
+                .to_string(),
+        );
+    }
+    let mut body = String::from(
+        "Each line is <path relative to the project>:<line number>: the source line.\n",
+    );
+    for m in matches {
+        body.push_str(&format!(
+            "{}:{}: {}\n",
+            m.relative_path, m.line_number, m.line
+        ));
+    }
+    if matches.len() >= crate::MAX_SEARCH_MATCHES {
+        body.push_str(&format!(
+            "Results are capped at {} matches.\n",
+            crate::MAX_SEARCH_MATCHES
+        ));
+    }
+    body.push_str("Done or Cancel closes this window; nothing was changed.");
+    (headline, body)
+}
+
+/// Review the results of one project-wide phrase search in a native macOS
+/// window, blocking the calling main thread.
+///
+/// The window is read-only: the matched source lines and their locations
+/// (from [`search_texts`]) are shown in a scrollable text view, and the only
+/// buttons are Cancel (first, the Escape target) and Done. `Some(())` comes
+/// only from an explicit Done click; Cancel, Escape, closing the window and
+/// running off the main thread return `None`. The no-matches case shows the
+/// same window shape with the wording from [`search_texts`]. Nothing is read,
+/// written or executed here: the search itself already happened, read-only,
+/// in [`crate::search_workspace_text`].
+pub fn review_search(needle: &str, matches: &[SearchMatch]) -> Option<()> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as the other windows, so the alert is visible and
+    // takes keyboard focus even from a terminal launch.
+    prepare_application(&app);
+
+    let (message, informative) = search_texts(needle, matches);
+    // The same read-only scrollable view the change windows use: plain text,
+    // not editable, so what is shown is exactly the search results. The body
+    // is shown only here, never as the informative text, so every match
+    // appears exactly once in the window.
+    let scroll_view = diff_view(&mtm, &informative);
+
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setAccessoryView(Some(&scroll_view));
+
+    // Cancel is the cancel button and the Escape target; Done is the only way
+    // to acknowledge the results. As in the change windows, no key equivalent
+    // is rebound, so Return activates nothing and the window stays open.
+    let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _done: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Done"));
+
+    alert.layout();
+    raise(&alert.window());
+
+    // Only the explicit Done click acknowledges; everything else returns None.
+    if alert.runModal() == NSAlertSecondButtonReturn {
+        Some(())
+    } else {
+        None
+    }
+}
+
+/// What the search phrase box says about what Search does and how to decline.
+///
+/// One account of the search, by its button: the phrase typed here is looked for,
+/// case-sensitively, in the UTF-8 files under the project, and the skips are named.
+/// Offline and read-only are stated, so the reviewer knows nothing leaves this
+/// machine and nothing is written before the phrase is confirmed.
+const SEARCH_PHRASE_NOTE: &str = "Search looks for the phrase you type, case-sensitively, in \
+     the UTF-8 files under the project, skipping `.git`, `target`, other dot files and dot \
+     folders, and symlinked, binary and oversized files. Nothing is written and nothing leaves \
+     this machine; the phrase and the matches are only shown in the results window.";
+
+/// The words the search phrase box uses: a short headline naming the project being
+/// searched, and a body that answers what Search does, what is skipped, how an
+/// empty phrase is treated and how to end before anything is searched.
+///
+/// The project is named once, in the headline, and the search is described by its
+/// button, so nothing here claims a search that has not run yet. Cancelling is
+/// described as ending the run *before anything is searched*, which is exactly what
+/// the cancel button does: the read-only search only runs after the phrase is
+/// confirmed. Split out from [`review_search_phrase`] so the wording is testable
+/// without a window.
+pub fn search_phrase_texts(project: &str) -> (String, String) {
+    (
+        format!("Search for a phrase in {project}."),
+        format!(
+            "{SEARCH_PHRASE_NOTE}\n\nAn empty phrase keeps this box open. Cancel or Escape ends \
+             the run before anything is searched, and nothing is changed."
+        ),
+    )
+}
+
+/// Type the phrase to search for in a native macOS window, blocking the calling
+/// main thread, and return it when it is confirmed.
+///
+/// The same editable send box as the instruction and follow-up boxes, built by the
+/// shared send box helper, starting empty, with Cancel first as the Escape target
+/// and Search second. The
+/// phrase is typed here because the search example launches with only the project
+/// directory: nothing is searched until the Search click.
+///
+/// `Some(phrase)` comes only from an explicit Search click with a non-blank phrase,
+/// exactly as typed. Cancel, Escape, the window close and running off the main
+/// thread all return `None`, so the caller ends the run before searching. Nothing
+/// is searched from this window and nothing here reads or writes a file: the phrase
+/// is only returned to the caller, which runs the read-only search.
+pub fn review_search_phrase(project: &str) -> Option<String> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here.
+    prepare_application(&app);
+    let (message, informative) = search_phrase_texts(project);
+    send_box(
+        &mtm,
+        &message,
+        &informative,
+        "Search",
+        "No search run",
+        "Nothing was searched.",
+        SEARCH_PHRASE_NOTE,
+    )
 }
 
 /// Show one read-only diff window with `message` as the headline and `informative`
@@ -925,6 +1079,7 @@ fn instruction_box(mtm: &MainThreadMarker, target: &ChangeTarget<'_>) -> Option<
         &informative,
         "Send instruction",
         "No instruction sent",
+        "Nothing was sent.",
         INSTRUCTION_BOX_NOTE,
     )
 }
@@ -957,15 +1112,17 @@ fn show_direction_feedback(mtm: &MainThreadMarker, heading: &str, message: &str)
 }
 
 /// One editable send box, shared by every form where the send carries only the
-/// reviewer's own typed text: the fresh instruction box and the follow-up box.
+/// reviewer's own typed text: the fresh instruction box, the follow-up box and the
+/// search phrase box.
 ///
-/// One loop, so the two accounts cannot drift. Cancel is added first, so it is the
+/// One loop, so the accounts cannot drift. Cancel is added first, so it is the
 /// default button and the Escape target, and `send_label` is added second and needs
 /// its own explicit click; the editor holds the keyboard focus. `Some(text)` comes
 /// only from that send click with a non-blank text, exactly as typed. Cancel, Escape
-/// and the window close all return `None`, so nothing is sent. A blank
-/// send is refused with a window headed `not_sent_heading` over `note`, and the
-/// typed edits are kept for the next attempt instead of being dropped.
+/// and the window close all return `None`, so nothing is sent. A blank send is
+/// refused with a window headed `not_sent_heading` saying `nothing_line` over
+/// `note`, and the typed edits are kept for the next attempt instead of being
+/// dropped.
 ///
 /// Nothing here sends anything or reads or writes a file: the text is only returned.
 fn send_box(
@@ -974,6 +1131,7 @@ fn send_box(
     informative: &str,
     send_label: &str,
     not_sent_heading: &str,
+    nothing_line: &str,
     note: &str,
 ) -> Option<String> {
     // Every form starting here opens empty: nothing pre-seeded - no saved direction,
@@ -1010,7 +1168,7 @@ fn send_box(
             None => show_keep_editing(
                 mtm,
                 not_sent_heading,
-                &format!("Nothing was sent.\n\n{note}\n\nYour edits were kept."),
+                &format!("{nothing_line}\n\n{note}\n\nYour edits were kept."),
             ),
         }
     }
@@ -1323,6 +1481,7 @@ fn follow_up_box(mtm: &MainThreadMarker, target: &ChangeTarget<'_>) -> FollowUp 
         &informative,
         "Send next request",
         "No follow-up sent",
+        "Nothing was sent.",
         FOLLOW_UP_NOTE,
     ) {
         Some(follow_up) => FollowUp::Sent(follow_up),
@@ -1516,6 +1675,57 @@ fn show_feedback(mtm: &MainThreadMarker, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_texts_list_every_location_and_report_the_no_hits_case() {
+        // The no-hits case: the headline and body say the phrase was not
+        // found, and nothing was changed.
+        let (headline, body) = search_texts("needle", &[]);
+        assert_eq!(headline, "No matches for \"needle\" in the project");
+        assert!(body.contains("not found"), "{body}");
+        // The no-hits claim is scoped to the files actually searched: the
+        // skipped directories and file classes must be named.
+        assert!(body.contains("not searched"), "{body}");
+        assert!(body.contains("skipped"), "{body}");
+        assert!(body.contains("Nothing was changed"), "{body}");
+
+        // The hit case: every match appears with its path and 1-based line,
+        // and the body says what the lines are.
+        let matches = vec![
+            SearchMatch {
+                relative_path: "src/lib.rs".to_string(),
+                line_number: 2,
+                line: "    let needle = HERE;".to_string(),
+            },
+            SearchMatch {
+                relative_path: "README.md".to_string(),
+                line_number: 1,
+                line: "needle doc".to_string(),
+            },
+        ];
+        let (headline, body) = search_texts("needle", &matches);
+        assert_eq!(headline, "2 matches for \"needle\" in the project");
+        assert!(
+            body.contains("src/lib.rs:2:     let needle = HERE;"),
+            "{body}"
+        );
+        assert!(body.contains("README.md:1: needle doc"), "{body}");
+        assert!(body.contains("nothing was changed"), "{body}");
+    }
+
+    #[test]
+    fn search_phrase_box_names_the_project_and_ends_before_searching_when_cancelled() {
+        // The headline names the project once; the body describes the search by
+        // its button, states it is offline and read-only, and says cancelling
+        // ends the run before anything is searched.
+        let (headline, body) = search_phrase_texts("some/project");
+        assert_eq!(headline, "Search for a phrase in some/project.");
+        assert!(body.contains("case-sensitive"), "{body}");
+        assert!(body.contains("Nothing is written"), "{body}");
+        assert!(body.contains("nothing leaves this machine"), "{body}");
+        assert!(body.contains("before anything is searched"), "{body}");
+        assert!(body.contains("nothing is changed"), "{body}");
+    }
 
     #[test]
     fn file_change_note_names_the_file_and_says_approving_writes_now() {

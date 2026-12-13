@@ -29,7 +29,8 @@ pub mod review;
 #[cfg(all(feature = "macos-review", target_os = "macos"))]
 pub use review::{
     review_change, review_draft, review_draft_for_file, review_file_change,
-    review_file_change_with_fix, review_outcome, ChangeTarget, FixReview,
+    review_file_change_with_fix, review_outcome, review_search, review_search_phrase, ChangeTarget,
+    FixReview,
 };
 
 pub use proposal::{
@@ -329,6 +330,17 @@ fn is_hidden_entry(name: &OsStr) -> bool {
     name == ".git" || name == "target"
 }
 
+/// Entry names that [`search_workspace_text`] stays out of: `.git` and
+/// `target`, plus every other dot file and dot folder (for example `.env`,
+/// `.stuff/`). The search promises the window that hidden files are skipped,
+/// so a leading dot is skipped here rather than read.
+///
+/// [`inspect_project`] keeps the narrower rule: a dot file that is not `.git`
+/// stays a listed project entry.
+fn is_hidden_search_entry(name: &OsStr) -> bool {
+    is_hidden_entry(name) || name.to_string_lossy().starts_with('.')
+}
+
 /// List the project root's immediate entries, skipping `.git` and `target`,
 /// returned sorted by native name.
 pub fn inspect_project(workspace_path: &Path) -> io::Result<Vec<OsString>> {
@@ -604,8 +616,9 @@ pub struct SearchMatch {
 /// case-sensitive) and return at most [`MAX_SEARCH_MATCHES`] matches sorted by
 /// relative path and line number.
 ///
-/// Read-only: nothing is created, modified or deleted. `.git` and `target`
-/// directories are never entered. Per file, the same rules as
+/// Read-only: nothing is created, modified or deleted. `.git`, `target` and
+/// every other dot file or dot folder (`is_hidden_search_entry`) are never
+/// entered. Per file, the same rules as
 /// [`read_workspace_file`] apply: regular files only (the handle is rechecked
 /// after open) and non-UTF-8 files are refused. Unlike the preview reader, the
 /// byte ceiling is `MAX_SEARCH_FILE_BYTES` rather than `MAX_PREVIEW_BYTES`, so
@@ -622,7 +635,7 @@ pub fn search_workspace_text(workspace_root: &Path, needle: &str) -> io::Result<
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            if is_hidden_entry(&name) {
+            if is_hidden_search_entry(&name) {
                 continue;
             }
             let path = entry.path();
@@ -694,7 +707,7 @@ fn too_large_error() -> io::Error {
 mod tests {
     use std::ffi::OsStr;
 
-    use super::is_hidden_entry;
+    use super::{is_hidden_entry, is_hidden_search_entry};
 
     #[test]
     fn hidden_entry_matches_git_and_target_only() {
@@ -704,5 +717,40 @@ mod tests {
         for name in [".gitignore", "target.txt"] {
             assert!(!is_hidden_entry(OsStr::new(name)));
         }
+    }
+
+    #[test]
+    fn search_skips_dot_files_and_dot_folders_but_listing_does_not() {
+        for name in [".git", "target", ".env", ".stuff", ".hidden.rs"] {
+            assert!(is_hidden_search_entry(OsStr::new(name)), "{name:?}");
+        }
+        for name in ["src", "README.md", "stuff.txt"] {
+            assert!(!is_hidden_search_entry(OsStr::new(name)), "{name:?}");
+        }
+        // The narrower listing rule is unchanged: only `.git` and `target`.
+        assert!(!is_hidden_entry(OsStr::new(".stuff")));
+
+        // The real case: a dot folder in the project is not searched, while an
+        // ordinary project directory next to it still is.
+        let parent = tempfile::tempdir().expect("temp dir");
+        let root = parent.path();
+        std::fs::create_dir_all(root.join(".stuff/source")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join(".stuff/source/notes.md"), b"needle hidden\n").unwrap();
+        std::fs::write(root.join("src/lib.rs"), b"needle in source\n").unwrap();
+
+        let matches = super::search_workspace_text(root, "needle").unwrap();
+        assert_eq!(
+            matches,
+            vec![super::SearchMatch {
+                relative_path: "src/lib.rs".to_string(),
+                line_number: 1,
+                line: "needle in source".to_string(),
+            }]
+        );
+        // Inspection still lists the dot folder as a project entry.
+        let listed = super::inspect_project(root).unwrap();
+        assert!(listed.iter().any(|name| name == ".stuff"));
+        assert!(listed.iter().any(|name| name == "src"));
     }
 }

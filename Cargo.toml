@@ -47,6 +47,14 @@ required-features = ["macos-review"]
 name = "review_direction_window"
 required-features = ["macos-review"]
 
+# The search example looks up one phrase across a whole project (no file name), keeps the phrase and
+# every match location in the window only - nothing about either is printed in the terminal - shows
+# the matching source lines read-only in the native window, once each; no-matches and Cancel are both
+# reported and change nothing. It needs only the native window.
+[[example]]
+name = "review_search"
+required-features = ["macos-review"]
+
 # The native file-edit example proposes an edit for one chosen file, shows its diff
 # in the native window, and writes it only on Approve. It needs both.
 [[example]]
