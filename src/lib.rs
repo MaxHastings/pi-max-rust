@@ -13,7 +13,10 @@
 //! `<data_dir>/project-directions/<sha256(realpath(workspace))>.approved-task.json`
 //! holds `{"text": "..."}`, next to the direction file for that same project.
 
+pub mod diff;
 pub mod proposal;
+
+pub use diff::unified_diff;
 
 #[cfg(feature = "chat")]
 pub mod chat;
