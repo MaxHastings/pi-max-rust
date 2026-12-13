@@ -15,8 +15,10 @@
 
 pub mod diff;
 pub mod proposal;
+pub mod workspace_pin;
 
 pub use diff::unified_diff;
+pub use workspace_pin::{pin_workspace_file, verify_workspace_pin, WorkspacePin};
 
 #[cfg(feature = "chat")]
 pub mod chat;
@@ -25,7 +27,7 @@ pub mod chat;
 pub mod review;
 
 #[cfg(all(feature = "macos-review", target_os = "macos"))]
-pub use review::{review_change, review_draft};
+pub use review::{review_change, review_draft, review_file_change, ChangeTarget};
 
 pub use proposal::{
     approve_and_save, build, build_prompt, clarify, create_task, discover, save_and_build,

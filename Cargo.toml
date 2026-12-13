@@ -40,6 +40,12 @@ required-features = ["chat"]
 name = "review_change"
 required-features = ["macos-review"]
 
+# The native file-edit example proposes an edit for one chosen file, shows its diff
+# in the native window, and writes it only on Approve. It needs both.
+[[example]]
+name = "review_file_edit"
+required-features = ["chat", "macos-review"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Minimal features: just what an NSAlert with a scrollable plain NSTextView
 # needs, plus the activation policy and window access that make the alert take

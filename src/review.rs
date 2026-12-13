@@ -8,6 +8,11 @@
 //! read-only diff with no default button, where Cancel is only the cancel
 //! button and the Escape target, and approval needs an explicit Approve click.
 //! It reads and writes no file.
+//! [`review_file_change`] shows the same window for a change bound to one named
+//! project file: the headline names that file, and the body says the resolved
+//! path it will be written to and that Approve writes it right away, so the
+//! reviewer can tell two files holding identical text apart and know what
+//! approving does even when the launching terminal is not visible.
 //!
 //! The window only offers approval: the message text states that Start task
 //! approves the task and that nothing is executed here. The proposal
@@ -29,6 +34,8 @@
 //! connection, spawns a process, installs a shortcut or has any effect beyond the
 //! single window and [`Draft::start_task`]. The only thread check is the safe
 //! `MainThreadMarker::new`, so this module contains no `unsafe` code.
+
+use std::path::Path;
 
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
@@ -110,6 +117,38 @@ pub fn review_draft(mut draft: Draft) -> Option<ApprovedTask> {
 const CHANGE_NOTE: &str =
     "Approve accepts this change. Cancel or Escape accepts nothing and changes nothing.";
 
+/// The project file a proposed change is about.
+pub struct ChangeTarget<'a> {
+    /// The path as the caller named it, e.g. `notes.txt`.
+    pub label: &'a str,
+    /// The file `label` resolves to: the canonical path the write would replace.
+    pub resolved: &'a Path,
+}
+
+/// The words a file-change window uses: a short headline naming the file and the
+/// write, and a body that names where the file is and what approving does next.
+///
+/// The resolved path appears exactly once, in the body, so a long project path is
+/// not repeated across two paragraphs and pushes the buttons off screen. The
+/// headline stays short enough to read at a glance, and the body keeps the two
+/// facts that decide the answer: Approve writes right away, and a file that
+/// changed since the diff was shown is refused.
+pub fn file_change_texts(target: &ChangeTarget<'_>) -> (String, String) {
+    let resolved = target.resolved.display().to_string();
+    (
+        format!("Approve writes this change to {} now.", target.label),
+        format!(
+            "Approve replaces {resolved} as soon as you click, with no further \
+             confirmation. If that file changed since this diff was shown, the \
+             write is refused and nothing is written.
+
+\
+             Cancel, Escape or closing this window accepts nothing and changes nothing.",
+            resolved = resolved
+        ),
+    )
+}
+
 /// Review a proposed change shown as a read-only diff in a native macOS window,
 /// blocking the calling main thread.
 ///
@@ -122,6 +161,30 @@ const CHANGE_NOTE: &str =
 /// thread all return `None`. Nothing is executed and no file is read or written
 /// here: the result is only a signal for the caller to act on.
 pub fn review_change(diff: &str) -> Option<()> {
+    show_change(CHANGE_NOTE, None, diff)
+}
+
+/// Review a proposed change to one named project file in a native macOS window,
+/// blocking the calling main thread.
+///
+/// Same window as [`review_change`], but the headline names the file in `target`
+/// and the body names the resolved path it would be written to and states that
+/// Approve writes it immediately with no further confirmation. That is what lets a
+/// reviewer pick out the file being changed when two files hold identical text,
+/// and what happens next, without having to read the terminal that launched it.
+///
+/// As with [`review_change`], nothing here reads or writes a file: `Some(())` comes
+/// only from an explicit Approve click, and it is a signal for the caller to act.
+pub fn review_file_change(target: &ChangeTarget<'_>, diff: &str) -> Option<()> {
+    let (message, informative) = file_change_texts(target);
+    show_change(&message, Some(informative.as_str()), diff)
+}
+
+/// Show one read-only diff window with `message` as the headline and `informative`
+/// as the body when there is one, returning `Some(())` only for an explicit
+/// Approve click. Both review windows come through here, so they cannot drift apart
+/// in how they are built, raised or answered.
+fn show_change(message: &str, informative: Option<&str>, diff: &str) -> Option<()> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
     // The shared application owns the modal loop the alert runs in.
@@ -134,7 +197,12 @@ pub fn review_change(diff: &str) -> Option<()> {
 
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Informational);
-    alert.setMessageText(&NSString::from_str(CHANGE_NOTE));
+    alert.setMessageText(&NSString::from_str(message));
+    // The body text carries the file identity and what approving does next; it is
+    // only set when the caller has something specific to say.
+    if let Some(informative) = informative {
+        alert.setInformativeText(&NSString::from_str(informative));
+    }
     alert.setAccessoryView(Some(&scroll_view));
 
     // Cancel is the cancel button and the Escape target; this window has no
@@ -265,4 +333,65 @@ fn show_feedback(mtm: &MainThreadMarker, message: &str) {
     alert.layout();
     raise(&alert.window());
     alert.runModal();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_change_note_names_the_file_and_says_approving_writes_now() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = file_change_texts(&target);
+        assert_eq!(message, "Approve writes this change to notes.txt now.");
+        assert!(
+            informative.contains("as soon as you click"),
+            "{informative}"
+        );
+        assert!(
+            informative.contains("no further confirmation"),
+            "{informative}"
+        );
+        assert!(informative.contains("refused"), "{informative}");
+        assert!(informative.contains("Cancel"), "{informative}");
+    }
+
+    #[test]
+    fn the_long_path_is_shown_once_across_the_window() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let (message, informative) = file_change_texts(&target);
+        // The path is not repeated in the headline, so the buttons stay near the
+        // top of the window even for a deeply nested project.
+        assert_eq!(
+            message.matches("/tmp/demo/project/notes.txt").count(),
+            0,
+            "{message}"
+        );
+        assert_eq!(
+            informative.matches("/tmp/demo/project/notes.txt").count(),
+            1,
+            "{informative}"
+        );
+    }
+
+    #[test]
+    fn two_files_with_identical_text_get_distinct_change_notes() {
+        let first = ChangeTarget {
+            label: "a/notes.txt",
+            resolved: Path::new("/tmp/demo/project/a/notes.txt"),
+        };
+        let second = ChangeTarget {
+            label: "b/notes.txt",
+            resolved: Path::new("/tmp/demo/project/b/notes.txt"),
+        };
+        // The diff text is identical for both files, so it cannot tell them apart;
+        // the notes must, or the reviewer is guessing which one gets written.
+        assert_ne!(file_change_texts(&first), file_change_texts(&second));
+    }
 }

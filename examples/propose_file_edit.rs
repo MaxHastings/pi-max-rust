@@ -15,12 +15,13 @@
 //! one file is sent with the caller's instruction.
 //!
 //! One original throughout: that first read is the original for the whole run. The
-//! file's resolved path and inode are pinned alongside it, the diff is rendered
-//! against those same bytes (never against a fresh read), and the apply step is given
-//! that exact text as its `previewed_text`. If the file's bytes differ afterwards, or
-//! its path stops resolving to the same file - for instance because it was replaced
-//! by a symlink to another file - the run stops with an error before anything is
-//! shown or written, so the target cannot silently switch under the approval.
+//! file is pinned with `pin_workspace_file` - the same pinning the native-window
+//! example uses - the diff is rendered against those same bytes (never against a
+//! fresh read), and the apply step is given that exact text as its
+//! `previewed_text`. If the file's bytes differ afterwards, or its path stops
+//! resolving to the same file - for instance because it was replaced by a symlink
+//! to another file - the run stops with an error before anything is shown or
+//! written, so the target cannot silently switch under the approval.
 //!
 //! Approval is bound to the proposal: the diff is followed by a token derived from
 //! this file, these original bytes and this proposed text, and only that exact
@@ -44,7 +45,10 @@ use sha2::{Digest, Sha256};
 
 use pi_max::chat::complete;
 use pi_max::proposal::propose_file_edit;
-use pi_max::{apply_workspace_change, read_workspace_file, unified_diff};
+use pi_max::{
+    apply_workspace_change, pin_workspace_file, read_workspace_file, unified_diff,
+    verify_workspace_pin,
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -84,7 +88,7 @@ fn run() -> Result<(), String> {
     // the file the bytes came from, are the one original the rest of the run uses.
     let current = read_workspace_file(&project, &relative)
         .map_err(|err| format!("could not read workspace file {}: {err}", args[1]))?;
-    let pinned = pin_of(&project, &relative)
+    let pinned = pin_workspace_file(&project, &relative)
         .map_err(|err| format!("could not pin workspace file {}: {err}", args[1]))?;
     println!(
         "Current contents of {} ({} characters).",
@@ -99,7 +103,7 @@ fn run() -> Result<(), String> {
         complete(&url, &model, &token, prompt)
     })
     .map_err(|err| err.to_string())?;
-    check_pinned(&project, &relative, &pinned, &current)?;
+    verify_workspace_pin(&project, &relative, &pinned, &current).map_err(|err| err.to_string())?;
 
     // Read-only review: the diff is rendered against the pinned original - not against
     // a fresh read - so it always describes exactly the change the apply step
@@ -123,7 +127,8 @@ fn run() -> Result<(), String> {
         Some(typed) if typed == approval => {
             // Recheck at the approval moment: the same file, and the same bytes the
             // reviewer just saw, or nothing is written.
-            check_pinned(&project, &relative, &pinned, &current)?;
+            verify_workspace_pin(&project, &relative, &pinned, &current)
+                .map_err(|err| err.to_string())?;
             apply_workspace_change(&project, &relative, &current, &proposed)
                 .map_err(|err| format!("could not apply workspace change: {err}"))?;
             let after = read_workspace_file(&project, &relative)
@@ -138,66 +143,6 @@ fn run() -> Result<(), String> {
                 .map_err(|err| format!("could not re-read workspace file: {err}"))?;
             println!("Re-read of {} is unchanged: {}", args[1], after == current);
         }
-    }
-    Ok(())
-}
-
-/// Which file a chosen relative path resolves to: the canonical path inside the root
-/// plus, on Unix, the device and inode it resolves to. Two paths with the same name
-/// can name different files, so the identity is the inode, not the name.
-struct Pinned {
-    resolved: PathBuf,
-    identity: Option<(u64, u64)>,
-}
-
-/// Resolve `relative` inside the canonical root and record which file it is.
-fn pin_of(root: &Path, relative: &Path) -> Result<Pinned, String> {
-    let root = fs::canonicalize(root).map_err(|err| format!("project root unreadable: {err}"))?;
-    let resolved = fs::canonicalize(root.join(relative))
-        .map_err(|err| format!("workspace file unreadable: {err}"))?;
-    if !resolved.starts_with(&root) {
-        return Err("the path resolves outside the project root".to_owned());
-    }
-    let meta = fs::metadata(&resolved).map_err(|err| format!("file metadata unreadable: {err}"))?;
-    Ok(Pinned {
-        resolved,
-        identity: identity_of(&meta),
-    })
-}
-
-#[cfg(unix)]
-fn identity_of(meta: &fs::Metadata) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    Some((meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-fn identity_of(_meta: &fs::Metadata) -> Option<(u64, u64)> {
-    None
-}
-
-/// Refuse to carry on when the chosen file is not the file that was reviewed: a
-/// different resolved path, a different inode, or different bytes. A path swapped to a
-/// symlink of another file is caught here, before any diff or write, so the rename
-/// that apply performs cannot land on a file nobody reviewed.
-fn check_pinned(
-    root: &Path,
-    relative: &Path,
-    pinned: &Pinned,
-    original: &str,
-) -> Result<(), String> {
-    let now = pin_of(root, relative)?;
-    if now.resolved != pinned.resolved || now.identity != pinned.identity {
-        return Err(format!(
-            "{} no longer resolves to the file that was reviewed, so nothing was written",
-            relative.display()
-        ));
-    }
-    if read_workspace_file(root, relative).map_err(|err| err.to_string())? != original {
-        return Err(format!(
-            "{} changed since it was read, so nothing was written",
-            relative.display()
-        ));
     }
     Ok(())
 }
