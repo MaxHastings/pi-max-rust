@@ -47,6 +47,26 @@
 //! exits with failure; a cancel ends the run with `file bytes unchanged` and exits
 //! with success, proving the reviewed change was never applied.
 //!
+//! A failed re-read is never allowed to end the run silently, and it is never
+//! reported as either of the other two. When the file cannot be read back after an
+//! approved write, the write may have happened, so the run says the change is
+//! unverified - not refused, not saved - with the read error - and exits with
+//! failure. The same holds when a refused write cannot be confirmed by re-reading:
+//! the refusal stays the reason the run gives, and the failed re-read is added to
+//! it instead of replacing it or being dropped.
+//!
+//! Each of those outcomes is also reported in one native window right after the
+//! decision, so it is visible with the launching terminal hidden: `review_outcome`
+//! says the change was Saved and verified, that the decision was Declined and
+//! nothing was written, that no change was needed, that the write is Unverified
+//! because the re-read could not be done, or that the run was Blocked - with the
+//! reason - whether the block came from a conflict, a failed request, a pin recheck
+//! that caught an outside edit, or a readback that does not verify.
+//! Even a decline after the file changed outside the run gets an honest window:
+//! nothing was written by this run, and the bytes no longer match. No approval or
+//! pin check is changed: the windows only report what the branches already
+//! decided.
+//!
 //! Check the result by running the command:
 //!
 //! * Choose Request fix, type a note, Send fix: the output echoes the note as
@@ -61,6 +81,11 @@
 //!   request is made, so the newer bytes are never sent and the file is untouched.
 //! * Choose Cancel or Escape in any window: the output ends with
 //!   `file bytes unchanged`, proving nothing was written.
+//! * Make the re-read after a write fail (remove the file, or take away read
+//!   permission): the run does not end silently and does not claim a refusal or a
+//!   save. It prints the read error, shows the Unverified outcome, and exits with
+//!   failure; a conflict on the way out prints the refusal reason and the failed
+//!   re-read together.
 //!
 //! Printed text is display-escaped: control characters, ESC among them, are shown
 //! as `\xNN` so a reply cannot reconfigure the terminal or hide what it changed.
@@ -74,7 +99,7 @@ use pi_max::chat::complete;
 use pi_max::proposal::{propose_file_edit, revise_file_edit};
 use pi_max::{
     apply_workspace_change, pin_workspace_file, read_workspace_file, review_file_change_with_fix,
-    unified_diff, verify_workspace_pin, ChangeTarget, FixReview,
+    review_outcome, unified_diff, verify_workspace_pin, ChangeTarget, FixReview,
 };
 
 fn main() -> ExitCode {
@@ -147,7 +172,14 @@ fn run() -> Result<(), String> {
         // ends here with no request made, so the bytes that landed in the meantime
         // are never sent to the endpoint.
         verify_workspace_pin(&project, &relative, &pinned, &current)
-            .map_err(|err| format!("stopping before proposing: {err}"))?;
+            .map_err(|err| {
+                blocked(
+                    &target,
+                    &format!(
+                        "The run was blocked before proposing because {err}. Nothing was sent and nothing was written."
+                    ),
+                )
+            })?;
 
         // The first round proposes from the caller's opening instruction. Every later
         // round is a correction of the proposal that was on screen, carrying that
@@ -165,7 +197,14 @@ fn run() -> Result<(), String> {
                 let revised = revise_file_edit(&relative, &request, &current, previous, note, {
                     |prompt| complete(&url, &model, &token, prompt)
                 })
-                .map_err(|err| err.to_string())?;
+                .map_err(|err| {
+                    blocked(
+                        &target,
+                        &format!(
+                            "The correction request failed: {err}. Nothing was written by this run."
+                        ),
+                    )
+                })?;
                 // Printed only once the reply is in hand, so the terminal never says
                 // a correction was sent when the request failed or was never made.
                 println!("Correction reply received. Nothing has been approved or written yet.");
@@ -174,10 +213,24 @@ fn run() -> Result<(), String> {
             None => propose_file_edit(&project, &relative, &request, |prompt| {
                 complete(&url, &model, &token, prompt)
             })
-            .map_err(|err| err.to_string())?,
+            .map_err(|err| {
+                blocked(
+                    &target,
+                    &format!(
+                        "The proposal request failed: {err}. Nothing was written by this run."
+                    ),
+                )
+            })?,
         };
         verify_workspace_pin(&project, &relative, &pinned, &current)
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| {
+                blocked(
+                    &target,
+                    &format!(
+                        "The run was blocked after the proposal arrived because {err}. Nothing was written by this run."
+                    ),
+                )
+            })?;
 
         // The diff is rendered against the pinned original, not a fresh read, so
         // the window shows exactly the change the apply step rechecks against.
@@ -185,8 +238,26 @@ fn run() -> Result<(), String> {
         if diff.is_empty() {
             // Nothing to approve, so nothing is written: the file keeps its bytes.
             println!("Proposed text equals the current contents: no diff, nothing was written.");
-            report_unchanged(&project, &relative, args[1].as_str(), &current)?;
-            return Ok(());
+            match report_unchanged(&project, &relative, args[1].as_str(), &current) {
+                Ok(()) => {
+                    review_outcome(
+                        &target,
+                        "No change",
+                        "The proposed text equals the current contents, so there was nothing to approve and nothing was written.",
+                    );
+                    return Ok(());
+                }
+                Err(err) => {
+                    // No change was proposed, but the file changed outside this
+                    // run anyway; the window must say both, honestly.
+                    review_outcome(
+                        &target,
+                        "Blocked",
+                        &format!("No change was proposed, but {err}"),
+                    );
+                    return Err(err);
+                }
+            }
         }
         println!("Proposed change to {}:", args[1]);
         print!("{}", display_safe(&diff));
@@ -199,9 +270,11 @@ fn run() -> Result<(), String> {
             Some(FixReview::Approved) => {
                 // Recheck at the approval moment: the same file, and the same
                 // bytes the reviewer just saw, or nothing is written. This is the
-                // second guard; `apply_workspace_change` rechecks it again.
+                // second guard; `apply_workspace_change` rechecks it again. An
+                // outside edit caught here gets a Blocked window with the reason,
+                // so the click is never left without an answer.
                 verify_workspace_pin(&project, &relative, &pinned, &current)
-                    .map_err(|err| err.to_string())?;
+                    .map_err(|err| blocked(&target, &format!("Approve was not applied: {err}")))?;
                 match apply_workspace_change(&project, &relative, &current, &proposed) {
                     Ok(()) => {
                         println!(
@@ -210,16 +283,64 @@ fn run() -> Result<(), String> {
                         );
                         // The write is only reported as applied once the readback
                         // proves it landed: a readback that differs from the
-                        // approved proposal is a failed save, not a success.
-                        let saved = report_after(&project, &relative, args[1].as_str(), &proposed)?;
-                        if saved {
-                            println!("The change was applied.");
-                        } else {
-                            return Err(format!(
-                                "the write to {} did not match the approved proposal on readback, \
-                                 so it is not confirmed as saved",
-                                args[1]
-                            ));
+                        // approved proposal is a failed save, not a success, and a
+                        // readback that cannot be done is neither a save nor a
+                        // refusal. All three answers get a window and an exit code.
+                        match report_after(&project, &relative, args[1].as_str(), &proposed) {
+                            Readback::Verified => {
+                                println!("The change was applied.");
+                                // One outcome window, after the decision: the exact
+                                // edit reviewed was saved and the readback proved it
+                                // landed.
+                                review_outcome(
+                                    &target,
+                                    "Saved and verified",
+                                    &format!(
+                                        "The change to {} was written, and the re-read equals the approved proposal.",
+                                        pinned.resolved().display()
+                                    ),
+                                );
+                            }
+                            Readback::Mismatched => {
+                                // The write did not verify: reported as blocked, with
+                                // the reason, before the run exits with failure.
+                                review_outcome(
+                                    &target,
+                                    "Blocked",
+                                    &format!(
+                                        "The write to {} did not match the approved proposal on readback, so it is not confirmed as saved.",
+                                        pinned.resolved().display()
+                                    ),
+                                );
+                                return Err(format!(
+                                    "the write to {} did not match the approved proposal on readback, \
+                                     so it is not confirmed as saved",
+                                    args[1]
+                                ));
+                            }
+                            Readback::Unreadable(err) => {
+                                // The write may have happened, so this is not a
+                                // refusal, and it is not proved, so it is not a save:
+                                // it is reported as unverified with the read error,
+                                // and the run exits with failure rather than ending
+                                // silently.
+                                println!(
+                                    "The change could not be verified: {err}. It is neither \
+                                     confirmed as saved nor known to have been refused."
+                                );
+                                review_outcome(
+                                    &target,
+                                    "Unverified",
+                                    &format!(
+                                        "The write to {} was approved but cannot be confirmed: {err}. Nothing else was written by this run.",
+                                        pinned.resolved().display()
+                                    ),
+                                );
+                                return Err(format!(
+                                    "the write to {} could not be verified: {err}",
+                                    args[1]
+                                ));
+                            }
                         }
                     }
                     Err(err) => {
@@ -227,11 +348,34 @@ fn run() -> Result<(), String> {
                         // the write was refused and nothing was written by this run.
                         println!("Conflict: could not apply the change to {}: {err}", args[1]);
                         println!("nothing was written by this run.");
-                        report_unchanged(&project, &relative, args[1].as_str(), &current)?;
-                        return Err(format!(
-                            "the approved change to {} was refused: {err}",
-                            args[1]
-                        ));
+                        // The refusal is the answer whatever the re-read says, since
+                        // nothing landed; a re-read that now fails is added to the
+                        // account instead of ending the run with no window.
+                        let recheck =
+                            report_unchanged(&project, &relative, args[1].as_str(), &current);
+                        let (detail, failure) = match &recheck {
+                            Ok(()) => (
+                                format!(
+                                    "The write to {} was refused: {err}. Nothing was written by this run.",
+                                    pinned.resolved().display()
+                                ),
+                                format!("the approved change to {} was refused: {err}", args[1]),
+                            ),
+                            Err(again) => (
+                                format!(
+                                    "The write to {} was refused: {err}. Nothing was written by this run. However, {again}",
+                                    pinned.resolved().display()
+                                ),
+                                format!(
+                                    "the approved change to {} was refused: {err}; also, {again}",
+                                    args[1]
+                                ),
+                            ),
+                        };
+                        // One outcome window, after the decision: the write was
+                        // blocked by the conflict, and the reason is shown.
+                        review_outcome(&target, "Blocked", &detail);
+                        return Err(failure);
                     }
                 }
                 return Ok(());
@@ -257,13 +401,47 @@ fn run() -> Result<(), String> {
             Some(FixReview::Cancelled) | None => {
                 // Cancel, Escape or the window close in either window ends the
                 // whole run: no approval, no fix, no write. The re-read proves the
-                // file still holds its own bytes.
+                // file still holds its own bytes, or reports that it changed
+                // outside this run while a window was open - and both answers get
+                // a window of their own.
                 println!("Cancel or Escape: nothing approved and nothing was written.");
-                report_unchanged(&project, &relative, args[1].as_str(), &current)?;
-                return Ok(());
+                match report_unchanged(&project, &relative, args[1].as_str(), &current) {
+                    Ok(()) => {
+                        // One outcome window, after the decision: the decision was
+                        // declined and nothing was written, so the terminal-hidden
+                        // reviewer sees it.
+                        review_outcome(
+                            &target,
+                            "Declined",
+                            "Cancel or Escape accepted nothing: nothing was written, and the file still holds its reviewed bytes.",
+                        );
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        // The decline is still true - this run wrote nothing - but
+                        // the bytes no longer match, so the window says both.
+                        review_outcome(
+                            &target,
+                            "Declined",
+                            &format!(
+                                "Cancel or Escape accepted nothing and this run wrote nothing. However, {err}"
+                            ),
+                        );
+                        return Err(err);
+                    }
+                }
             }
         }
     }
+}
+
+/// Report a blocked outcome in the native window, then return the detail as the
+/// run's error. Every failure after the review target exists comes through here,
+/// so the reason is visible in a window even when the launching terminal is
+/// hidden; nothing about the checks themselves is changed.
+fn blocked(target: &ChangeTarget<'_>, detail: &str) -> String {
+    review_outcome(target, "Blocked", detail);
+    detail.to_string()
 }
 
 /// Read the file back after a round that wrote nothing and report that its bytes
@@ -288,22 +466,39 @@ fn report_unchanged(
     }
 }
 
+/// What the readback after an approved write proves, so a save, a failed save and
+/// a readback that could not be done stay three different answers.
+enum Readback {
+    /// The re-read was done and equals the proposal: the write is confirmed.
+    Verified,
+    /// The re-read was done and differs: the write did not land as approved.
+    Mismatched,
+    /// The re-read could not be done: the write may have happened, so neither a
+    /// save nor a refusal can be claimed, and the read error is why.
+    Unreadable(String),
+}
+
 /// Read the file back after the decision and print whether its bytes equal the
-/// proposal, so the reviewer can see what is on disk after a write. Returns
-/// whether the re-read equals the proposal, so the caller can tell a saved change
-/// from a failed one.
-fn report_after(
-    project: &Path,
-    relative: &Path,
-    label: &str,
-    proposed: &str,
-) -> Result<bool, String> {
-    let after = read_workspace_file(project, relative)
-        .map_err(|err| format!("could not re-read workspace file: {err}"))?;
+/// proposal, so the reviewer can see what is on disk after a write. The read error
+/// is returned in the result rather than dropped, so the caller can report a write
+/// that happened but could not be verified instead of ending the run silently.
+fn report_after(project: &Path, relative: &Path, label: &str, proposed: &str) -> Readback {
+    let after = match read_workspace_file(project, relative) {
+        Ok(after) => after,
+        Err(err) => {
+            let reason = format!("could not re-read workspace file: {err}");
+            println!("Re-read of {label} failed: {reason}.");
+            return Readback::Unreadable(reason);
+        }
+    };
     println!("Re-read of {label} ({} characters):", after.chars().count());
     print!("{}", display_safe(&after));
     println!("Re-read equals the proposal: {}", after == proposed);
-    Ok(after == proposed)
+    if after == proposed {
+        Readback::Verified
+    } else {
+        Readback::Mismatched
+    }
 }
 
 /// Render text for printing with every control character escaped as `\xNN`.

@@ -408,6 +408,48 @@ fn fix_box(mtm: &MainThreadMarker, target: &ChangeTarget<'_>) -> FixBox {
     }
 }
 
+/// The outcome window's headline and body: the headline is the decision with the
+/// file it is about, and the body is the caller's `detail` verbatim. Split out
+/// from [`review_outcome`] so all three outcomes can be checked without a window.
+fn outcome_texts(target: &ChangeTarget<'_>, message: &str, detail: &str) -> (String, String) {
+    (format!("{message}: {}", target.label), detail.to_string())
+}
+
+/// Show one native outcome window after a decision, blocking the calling main
+/// thread.
+///
+/// Exactly one alert is shown per call: a headline stating the decision and the
+/// file it is about, and a body stating what happened to the reviewed edit and,
+/// when it did not land, why. There is no diff, no editor and no further choice
+/// - the decision is final - and the single OK button only dismisses the window.
+///
+/// Off the main thread nothing is shown. Nothing here reads or writes a file; it
+/// only reports what the caller already decided.
+pub fn review_outcome(target: &ChangeTarget<'_>, message: &str, detail: &str) {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = match MainThreadMarker::new() {
+        Some(mtm) => mtm,
+        None => return,
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here, so the outcome is
+    // visible even when the launching terminal is hidden.
+    prepare_application(&app);
+
+    let (message, detail) = outcome_texts(target, message, detail);
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setInformativeText(&NSString::from_str(&detail));
+
+    // One final acknowledgement: the decision behind this window is already made.
+    let _ok: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("OK"));
+
+    alert.layout();
+    raise(&alert.window());
+    alert.runModal();
+}
+
 /// A scrollable read-only text view showing `diff` unchanged, returned as the
 /// scroll view for the alert's accessory. The view is not editable and no
 /// substitution settings apply, so what is shown is exactly the diff text.
@@ -730,6 +772,114 @@ mod tests {
             0,
             "{informative}"
         );
+    }
+
+    #[test]
+    fn the_three_outcomes_tell_saved_declined_and_blocked_apart() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        // The exact message and detail each branch of the fix example passes.
+        let saved = outcome_texts(
+            &target,
+            "Saved and verified",
+            "The change to /tmp/demo/project/notes.txt was written, and the re-read equals the approved proposal.",
+        );
+        let declined = outcome_texts(
+            &target,
+            "Declined",
+            "Cancel or Escape accepted nothing: nothing was written, and the file still holds its reviewed bytes.",
+        );
+        let blocked = outcome_texts(
+            &target,
+            "Blocked",
+            "The write to /tmp/demo/project/notes.txt was refused: workspace file changed since the preview. Nothing was written by this run.",
+        );
+
+        // Saved and verified: the decision and the file in the headline, the
+        // write and the matching readback in the body.
+        assert_eq!(saved.0, "Saved and verified: notes.txt");
+        assert!(saved.1.contains("was written"), "{saved:?}");
+        assert!(
+            saved.1.contains("re-read equals the approved proposal"),
+            "{saved:?}"
+        );
+        // Declined: nothing accepted, nothing written, no save claimed.
+        assert_eq!(declined.0, "Declined: notes.txt");
+        assert!(declined.1.contains("nothing was written"), "{declined:?}");
+        assert!(!declined.1.contains("verified"), "{declined:?}");
+        // Blocked: the reason is stated, and no write is claimed.
+        assert_eq!(blocked.0, "Blocked: notes.txt");
+        assert!(blocked.1.contains("refused"), "{blocked:?}");
+        assert!(blocked.1.contains("Nothing was written"), "{blocked:?}");
+
+        // The three headlines never mix outcomes, so the window cannot say a
+        // change was both saved and declined or blocked.
+        assert_ne!(saved.0, declined.0);
+        assert_ne!(saved.0, blocked.0);
+        assert_ne!(declined.0, blocked.0);
+        // Each outcome is one sentence of decision plus one body, kept short
+        // enough to read at a glance.
+        for text in [&saved, &declined, &blocked] {
+            assert!(text.0.chars().count() <= 60, "{text:?}");
+            assert!(text.1.chars().count() <= 220, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_unverified_write_is_told_apart_from_a_refused_one() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        // The re-read after an approved write could not be done: the write may have
+        // happened, so neither a save nor a refusal may be claimed.
+        let unverified = outcome_texts(
+            &target,
+            "Unverified",
+            "The write to /tmp/demo/project/notes.txt was approved but cannot be confirmed: could not re-read workspace file: no such file. Nothing else was written by this run.",
+        );
+        // A refused write: the reason is known and nothing landed.
+        let refused = outcome_texts(
+            &target,
+            "Blocked",
+            "The write to /tmp/demo/project/notes.txt was refused: workspace file changed since the preview. Nothing was written by this run.",
+        );
+        // A refused write whose confirming re-read then failed keeps both accounts.
+        let refused_unread = outcome_texts(
+            &target,
+            "Blocked",
+            "The write to /tmp/demo/project/notes.txt was refused: workspace file changed since the preview. Nothing was written by this run. However, could not re-read workspace file: permission denied",
+        );
+
+        // Unverified states the read error and claims no write and no refusal.
+        assert_eq!(unverified.0, "Unverified: notes.txt");
+        assert!(
+            unverified.1.contains("cannot be confirmed"),
+            "{unverified:?}"
+        );
+        assert!(unverified.1.contains("no such file"), "{unverified:?}");
+        assert!(!unverified.1.contains("refused"), "{unverified:?}");
+        assert!(!unverified.1.contains("was written, and"), "{unverified:?}");
+        // Refusal and unverified never mix: the same window cannot say both.
+        assert_ne!(unverified.0, refused.0);
+        assert_ne!(unverified.0, refused_unread.0);
+        // The refused account stays about the refusal, with nothing written.
+        assert!(refused.1.contains("refused"), "{refused:?}");
+        assert!(refused.1.contains("Nothing was written"), "{refused:?}");
+        assert!(!refused.1.contains("cannot be confirmed"), "{refused:?}");
+        // The failed re-read on the way out is added to the refusal, not dropped.
+        assert_eq!(refused_unread.0, "Blocked: notes.txt");
+        assert!(refused_unread.1.contains("refused"), "{refused_unread:?}");
+        assert!(
+            refused_unread.1.contains("permission denied"),
+            "{refused_unread:?}"
+        );
+        // Headlines stay a decision plus the file, short enough to read at a glance.
+        for text in [&unverified, &refused, &refused_unread] {
+            assert!(text.0.chars().count() <= 60, "{text:?}");
+        }
     }
 
     #[test]

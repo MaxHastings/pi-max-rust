@@ -28,8 +28,8 @@ pub mod review;
 
 #[cfg(all(feature = "macos-review", target_os = "macos"))]
 pub use review::{
-    review_change, review_draft, review_file_change, review_file_change_with_fix, ChangeTarget,
-    FixReview,
+    review_change, review_draft, review_file_change, review_file_change_with_fix, review_outcome,
+    ChangeTarget, FixReview,
 };
 
 pub use proposal::{
