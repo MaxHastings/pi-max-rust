@@ -25,7 +25,7 @@ investigation request. Check the full first request before sharing.
 A long plan can reduce the number of lookups or leave too little room for
 evidence. Build and Maintain omit it. A retry or clarification starts with
 the plan revision used for that task.
-You can switch it off before previewing. Edit requests omit the plan.
+You can switch it off before previewing.
 
 ## Getting file suggestions
 
@@ -109,7 +109,10 @@ proposal must still point to an inspected line. Clarifying a task leaves
 Direction unchanged and grants no permission to edit.
 
 Draft edit fills in the file and your original task without investigation
-excerpts. Qwen’s proposed approach appears separately as untrusted
+excerpts. When the task used a saved plan, its revision is selected for
+the edit too. Deselect it to omit the plan. Review the full request before
+sending. If you request a correction, it uses the plan shown in the initial
+edit request even if you have since updated the note. Qwen’s proposed approach appears separately as untrusted
 background in the request. Use Remove suggestion to leave it out.
 When Qwen cites inspected lines elsewhere in the same file or in other
 files, **Draft with
@@ -209,7 +212,7 @@ limit disclosure and edits to that line with up to 40 lines on each side.
 Check the current contents even if the location came from a task. Files
 can change since investigation. The local file and result must each fit
 48,000 bytes. Review edit request shows the numbered source, relative name and instruction
-to send, without Direction, saved plan or previous messages. A successful edit
+to send and any attached plan. Standalone edits omit Direction, the plan and previous messages. A successful edit
 proposal ends the prior reply context. Send does not authorize a write.
 
 Review the diff and Proposed file. For a correction, type what needs changing

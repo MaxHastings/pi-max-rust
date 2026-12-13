@@ -193,7 +193,7 @@ struct InvestigationSheet: View {
             if priorPlan != nil && review["prompt"] == nil {
                 Toggle("Include this saved plan in file suggestions and lookups", isOn: $includePlan)
             } else if planRevision != nil {
-                Text("Includes the saved plan on every lookup. Edit requests omit it.").bold()
+                Text("Includes the saved plan on every lookup. Review it again before sharing with the editor.").bold()
             }
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)

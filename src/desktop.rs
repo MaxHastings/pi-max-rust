@@ -453,7 +453,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return state.preview(prompt);
     }
     if op == "edit" {
-        let target = edit::Edit::open(
+        let mut target = edit::Edit::open(
             &root,
             field("file")?,
             field("answer")?,
@@ -464,6 +464,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             field("references").unwrap_or_default(),
             field("suggestion").unwrap_or_default(),
         )?;
+        if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)? {
+            target = target.with_plan(&plan, revision)?;
+        }
         let prompt = target.prompt();
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
             return Err("Edit request exceeds 16,000 UTF-16 units. Choose a focus line, remove attachments or shorten the request.".into());

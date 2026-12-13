@@ -64,8 +64,8 @@ struct RequestReview: View {
             Text("One request over HTTP with your saved Strata credential. Check for sensitive information.")
             Group {
                 switch action {
-                case "Revise": Text("Resends the original instruction, any attached model suggestion, output and investigation excerpts, reviewed source lines, previous replacement and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
-                case "Edit": Text("Sends the instruction, any attached model suggestion, output and investigation excerpts, and the numbered source shown below to propose a change. No previous chat or Direction. A successful proposal ends the previous reply context. Writing requires separate approval.")
+                case "Revise": Text("Resends the original instruction, any selected plan from that request, attached model suggestion, output and investigation excerpts, reviewed source lines, previous replacement and correction. Sending retires the current proposal. Any replacement needs fresh approval.")
+                case "Edit": Text("Sends the instruction, numbered source and any selected plan, suggestion, output or excerpts shown below. A proposal starts a new conversation. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
                 case "Clarification with plan": Text("Sends the saved plan, revised goal, any attached output and earlier lookup excerpts. Evidence may be stale. No new searches or changes.")
                 case "Clarification": Text("Sends the revised goal, any attached output and earlier lookup excerpts. These may be stale. No new lookups, project reads or changes.")
@@ -198,12 +198,15 @@ private struct Workspace: View {
     @State private var pickingExcerpts = false
     @State private var selectedExcerpts = Set<String>()
     @State private var taskSuggestion = ""
+    @State private var taskPlanRevision: String?
 
     private func clearEdit() {
         editingFile = false
         checkOutput = ""
         selectedExcerpts.removeAll()
         taskSuggestion = ""
+        taskPlanRevision = nil
+        includePlan = false
     }
 
     private func draft(_ turn: Turn, _ file: String, _ instruction: String, _ selected: Set<String>) {
@@ -211,7 +214,8 @@ private struct Workspace: View {
         focus = turn.focus
         checkOutput = turn.taskOutput
         selectedExcerpts = selected
-        includePlan = false
+        taskPlanRevision = turn.taskPlan
+        includePlan = turn.taskPlan != nil
         editingFile = true
         answer = turn.message
         taskSuggestion = instruction
@@ -251,7 +255,6 @@ private struct Workspace: View {
         text = saved
         revision = result["revision"] ?? ""
         clearEdit()
-        includePlan = false
         target = ""
         focus = ""
         recentFiles = []
@@ -370,7 +373,6 @@ private struct Workspace: View {
         clearEdit()
         target = file
         focus = ""
-        includePlan = false
         editingFile = true
         checkOutput = output
         let fix = "Fix the reported failure while preserving unrelated work."
@@ -392,11 +394,12 @@ private struct Workspace: View {
 
     private func prepare(_ label: String) {
         let withPlan = label == "Ask" && includePlan
+        let planForRequest = label == "Edit" ? (includePlan ? taskPlanRevision : nil) : plan["revision"]
         let references = label == "Edit"
             ? excerpts.filter { selectedExcerpts.contains($0.id) }.map(\.result.text).joined(separator: "\n")
             : ""
         let result = call(["op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
-                           "answer": answer, "file": target, "focus": focus, "output": checkOutput, "references": references, "suggestion": label == "Edit" ? taskSuggestion : "", "planRevision": plan["revision"] ?? ""])
+                           "answer": answer, "file": target, "focus": focus, "output": checkOutput, "references": references, "suggestion": label == "Edit" ? taskSuggestion : "", "planRevision": planForRequest ?? ""])
         if let message = result["error"] { error = message; return }
         action = withPlan ? "Ask with plan" : label
         error = ""
@@ -677,6 +680,9 @@ private struct Workspace: View {
                 HStack {
                     TextField("Focus line", text: $focus).accessibilityLabel("Focus line").frame(width: 105)
                     Text(focus.isEmpty ? "Entire file. Enter a line number to share less." : "Editable range · this line and up to 40 lines on each side.")
+                }
+                if taskPlanRevision != nil {
+                    Toggle("Include the task’s saved plan in this request and corrections", isOn: $includePlan)
                 }
                 if !taskSuggestion.isEmpty {
                     HStack {
