@@ -31,6 +31,9 @@ private struct Turn: Identifiable {
     let message: String
     var response = ""
     var failure = ""
+    var task: String?
+    var suggestedFile: String?
+    var instruction: String?
     var activity = ""
     var shared = ""
     var suggestion: EvidenceSelection?
@@ -269,7 +272,7 @@ private struct Workspace: View {
     @State private var action = ""
     @State private var turns: [Turn] = []
     @State private var answer = ""
-    @State private var investigating = false
+    @State private var investigation: InvestigationDraft?
     @State private var evidence: EvidenceSelection?
     @State private var includePlan = false
     @State private var phase = ""
@@ -419,7 +422,7 @@ private struct Workspace: View {
         let stopped = call(["op": "stop"])
         guard stopped["error"] == nil else { return }
         if let shared = stopped["evidence"], !shared.isEmpty { turns[index].shared = shared }
-        if ["Ask", "Ask with plan", "Reply", "Edit", "Investigate", "Explanation"].contains(turns[index].label) && answer.isEmpty {
+        if ["Ask", "Ask with plan", "Reply", "Edit", "Task", "Investigate", "Explanation"].contains(turns[index].label) && answer.isEmpty {
             answer = turns[index].message
         }
         turns[index].response = ""
@@ -430,7 +433,7 @@ private struct Workspace: View {
     private func send(_ prompt: String, scope: String = "", correction: String? = nil) {
         let question = request?["question"]
         request = nil
-        let typed = ["Ask", "Ask with plan", "Reply", "Edit", "Investigate"].contains(action)
+        let typed = ["Ask", "Ask with plan", "Reply", "Edit", "Task", "Investigate"].contains(action)
         let message = correction ?? question ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
         turns.append(Turn(label: action, message: message))
         let index = turns.count - 1
@@ -472,6 +475,11 @@ private struct Workspace: View {
             } else if let reply = result["reply"] {
                 includePlan = false
                 turns[index].response = reply
+                if ["Build", "Resume", "Maintain", "Reply"].contains(turns[index].label) {
+                    turns[index].task = result["task"]
+                }
+                turns[index].suggestedFile = result["suggestedFile"]
+                turns[index].instruction = result["change"]
                 if let suffix = result["suffix"], let query = result["query"] {
                     turns[index].suggestion = EvidenceSelection(suffix: suffix, query: query)
                 }
@@ -524,7 +532,7 @@ private struct Workspace: View {
                                     }
                                     if active {
                                         ProgressView().controlSize(.small)
-                                        Text(turn.label == "Investigate" ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
+                                        Text(["Investigate", "Task"].contains(turn.label) ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
                                     }
                                 }.font(.callout).padding(.top, 5)
                                 if let suggestion = turn.suggestion {
@@ -540,6 +548,11 @@ private struct Workspace: View {
                                             .help("Use output from a check you ran separately.")
                                     }
                                 }
+                                if let task = turn.task {
+                                    Button("Use as task…") {
+                                        investigation = InvestigationDraft(text: task, task: true)
+                                    }.disabled(busy || editingFile || !answer.isEmpty)
+                                }
                                 if !turn.activity.isEmpty {
                                     Text(verbatim: turn.activity).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
@@ -547,6 +560,15 @@ private struct Workspace: View {
                                     DisclosureGroup("Latest investigation request") {
                                         Text(verbatim: turn.shared).font(.callout.monospaced()).textSelection(.enabled)
                                     }
+                                }
+                                if let file = turn.suggestedFile, let instruction = turn.instruction {
+                                    Text(verbatim: "Suggested file · " + file).textSelection(.enabled)
+                                    Button("Draft edit…") {
+                                        target = file
+                                        includePlan = false
+                                        editingFile = true
+                                        answer = turn.message + "\n\n" + instruction
+                                    }.disabled(busy || editingFile || !answer.isEmpty)
                                 }
                                 if !turn.failure.isEmpty {
                                     Text(verbatim: turn.failure).foregroundStyle(.red)
@@ -637,7 +659,7 @@ private struct Workspace: View {
                 } else {
                     Button("Project files…") { evidence = EvidenceSelection() }
                     if asking && !includePlan && !answer.isEmpty {
-                        Button("Investigate…") { investigating = true }
+                        Button("Investigate…") { investigation = InvestigationDraft(text: answer, task: false) }
                     }
                     Button("Edit file…") { includePlan = false; target = ""; editingFile = true }
                 }
@@ -671,7 +693,10 @@ private struct Workspace: View {
                         if dirty { Button("Revert") { text = saved; error = "" } }
                         else if !saved.isEmpty { Text("Saved").foregroundStyle(.secondary) }
                     }
-                    Button("Library tests…") { reviewTests() }
+                    HStack {
+                        Button("Create task…") { investigation = InvestigationDraft(text: "", task: true) }
+                        Button("Library tests…") { reviewTests() }
+                    }
                     planSection
                 }
                 Spacer(minLength: 0)
@@ -718,10 +743,11 @@ private struct Workspace: View {
                 send(prompt, correction: note)
             }
         }
-        .sheet(isPresented: $investigating) {
-            InvestigationSheet(root: root, question: answer) { prompt, scope in
-                investigating = false
-                action = "Investigate"
+        .sheet(item: $investigation) { draft in
+            InvestigationSheet(root: root, task: draft.task, question: draft.text) { prompt, scope, text in
+                investigation = nil
+                action = draft.task ? "Task" : "Investigate"
+                answer = text
                 send(prompt, scope: scope)
             }
         }

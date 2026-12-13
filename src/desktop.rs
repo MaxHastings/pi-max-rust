@@ -206,12 +206,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if !previous.map_or_else(|| scope.is_empty(), |s| s.matches(scope)) {
             return Err("Review the scope again.".into());
         }
-        let snapshot = investigation::Snapshot::read(
+        let mut snapshot = investigation::Snapshot::read(
             PathBuf::from(field("root")?).as_path(),
             field("folder")?,
             field("suffix")?,
             previous,
         )?;
+        snapshot.plan_edit = input["purpose"] == "task";
         let details = snapshot.preview(field("answer")?)?;
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
         state.investigation = Some(snapshot);
@@ -331,7 +332,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Ok(result);
         }
         state.finish(prompt, &reply);
-        return Ok(evidence::reply_fields(&reply));
+        let mut fields = evidence::reply_fields(&reply);
+        if let Some(task) = proposal::parse_reply(&reply).task() {
+            fields["task"] = json!(task);
+        }
+        return Ok(fields);
     }
     let root = PathBuf::from(field("root")?);
     if !root.is_absolute() || !root.is_dir() {

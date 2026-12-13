@@ -1,9 +1,16 @@
 import SwiftUI
 
+struct InvestigationDraft: Identifiable {
+    let id = UUID()
+    let text: String
+    let task: Bool
+}
+
 struct InvestigationSheet: View {
     let root: String
-    let question: String
-    let begin: (String, String) -> Void
+    let task: Bool
+    @State var question: String
+    let begin: (String, String, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var folder = ""
     @State private var suffix = ""
@@ -16,7 +23,7 @@ struct InvestigationSheet: View {
 
     private func read() {
         let input = ["op":"snapshot", "root":root, "folder":folder, "suffix":suffix, "answer":question,
-                     "scope": review["scope"] ?? ""]
+                     "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
         error = ""
         Task {
@@ -43,7 +50,7 @@ struct InvestigationSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Investigate").font(.title2.bold())
+            Text(task ? "Create task" : "Investigate").font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
@@ -72,13 +79,18 @@ struct InvestigationSheet: View {
                     Button("Start over", action: forget)
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
-                    Button("Allow and investigate") { begin(prompt, scope) }.buttonStyle(.borderedProminent)
+                    Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question) }.buttonStyle(.borderedProminent)
                 }
             } else {
-                Text("Question").bold()
-                ScrollView {
-                    Text(verbatim: question).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 115)
+                if task && !adding {
+                    Text("Describe the outcome. Qwen will investigate and suggest one file to change. You review the edit separately.")
+                    TextEditor(text: $question).font(.body).frame(height: 86).accessibilityLabel("Task description")
+                } else {
+                    Text(task ? "Task" : "Question").bold()
+                    ScrollView {
+                        Text(verbatim: question).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 95)
+                }
                 if adding {
                     Text("Keeping \(files.count) files as previously read. Review the combined scope before sharing.").bold()
                 }
@@ -96,7 +108,7 @@ struct InvestigationSheet: View {
                     Button("Cancel") { forget(); dismiss() }
                     if adding { Button("Back to review") { adding = false; error = "" } }
                     Button("Read locally", action: read).buttonStyle(.borderedProminent)
-                        .disabled(folder.isEmpty || suffix.isEmpty)
+                        .disabled(folder.isEmpty || suffix.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }.padding(22).frame(width: 735, height: 510).disabled(reading).interactiveDismissDisabled()

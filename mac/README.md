@@ -48,6 +48,22 @@ changed. The request may contain only a catalog if the search stopped
 early. Send shares the reviewed text again. It makes no new project reads
 or lookups. A completed retry starts a chat with that evidence.
 
+## Create task
+
+Describe an outcome in Create task, or choose Use as task on a proposal
+with a recognized final task line. Edit the description and select folders
+as for Investigate. Read locally prepares a preview. Allow and propose
+authorizes the bounded investigation above. Qwen can suggest one file
+by number only after receiving nonblank lines from it. The suggestion
+may still be wrong. Retry answer produces an explanation only.
+
+Draft edit fills in the file and request for review. Check both before
+continuing. Review edit reads the current file again and prepares a
+separate request containing the full file. The 16,000 UTF-16 unit
+prompt limit still applies. Sending that request and applying the
+resulting change each require separate approval. Task turns clear
+with the conversation.
+
 ## Local Rust library tests
 
 For a **trusted** Cargo project, choose Library tests or Test project on

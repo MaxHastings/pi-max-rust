@@ -1533,7 +1533,7 @@ impl SavedTask {
 /// single final `Task: ` line becomes editable task text; everything before it
 /// is the explanation. Malformed replies (questions, tool-call shaped text,
 /// duplicate task lines, over-long tasks) yield no task at all.
-fn parse_reply(text: &str) -> Proposal {
+pub(crate) fn parse_reply(text: &str) -> Proposal {
     // Matches the reference `text.trimEnd()` and `text.split(/\r?\n/)`.
     let body = js_trim_end(text);
     // Matches the reference `text.split(/\r?\n/)`, applied after the trim.
