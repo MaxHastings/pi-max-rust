@@ -59,12 +59,13 @@ private struct ChangeReview: Identifiable {
     let fields: Fields
     let index: Int
     var retry: Int?
+    var diffOnly = false
 }
 
 private struct ReviewEditor: View {
     let fields: Fields
     let decide: (Bool) -> Void
-    let revise: (String, String) -> Void
+    let revise: (String, String, Bool) -> Void
     let recordCheck: (String, String?) -> Void
     @State private var testing = false
     @State private var checkStatus = ""
@@ -72,6 +73,7 @@ private struct ReviewEditor: View {
     let failure: String?
     let previousCorrection: String?
     @State var note: String
+    @State var diffOnly: Bool
     @State private var problem = ""
     @State private var outbound: Fields?
 
@@ -80,7 +82,7 @@ private struct ReviewEditor: View {
             RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: {
                 _ = call(["op": "back"])
                 self.outbound = nil
-            }) { revise(prompt, note) }.interactiveDismissDisabled()
+            }) { revise(prompt, note, diffOnly) }.interactiveDismissDisabled()
         } else {
             editor
         }
@@ -135,6 +137,10 @@ private struct ReviewEditor: View {
             TextField("What should change in this proposal?", text: $note, axis: .vertical)
                 .lineLimit(1...3).accessibilityLabel("Correction")
                 .onChange(of: note) { problem = "" }
+            if !note.isEmpty {
+                Toggle("Limit correction to editable lines in the diff, including context", isOn: $diffOnly)
+                    .onChange(of: diffOnly) { problem = "" }
+            }
             if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
             if let failure {
                 Text("Previous change retired. Review your correction to retry or discard. " + failure)
@@ -156,7 +162,7 @@ private struct ReviewEditor: View {
                     Button(fields["diagnostic"] == nil ? "Apply reviewed change" : "Apply despite syntax error") { decide(true) }.buttonStyle(.borderedProminent)
                 } else {
                     Button("Review correction") {
-                        let result = call(["op": "revise", "review": fields["review"] ?? "", "note": note])
+                        let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no", "review": fields["review"] ?? "", "note": note])
                         if let error = result["error"] { problem = error } else { outbound = result }
                     }.buttonStyle(.borderedProminent).disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -424,7 +430,7 @@ private struct Workspace: View {
     private func recoverCorrection(_ index: Int) {
         guard let prior = revising else { return }
         revising = nil
-        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index)
+        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index, diffOnly: prior.diffOnly)
     }
 
     private func stopReply() {
@@ -828,10 +834,11 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0) }, revise: { prompt, note in
+            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0) }, revise: { prompt, note, limited in
                 guard change?.id == review.id else { return }
                 change = nil
                 revising = review
+                revising?.diffOnly = limited
                 if review.retry == nil {
                     turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
                     if !turns[review.index].proposalChecks.isEmpty {
@@ -846,7 +853,7 @@ private struct Workspace: View {
                 turns[review.index].response += "\n\nProposal check · " + record
             }, failure: review.retry.map { turns[$0].failure },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index].message : nil,
-            note: review.retry.map { turns[$0].message } ?? "")
+            note: review.retry.map { turns[$0].message } ?? "", diffOnly: review.diffOnly)
         }
         .sheet(isPresented: $pickingExcerpts) {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }

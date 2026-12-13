@@ -275,13 +275,23 @@ for example a function and its regression test. Each range refers to the
 original file. Native rejects overlapping or out-of-order edits. Review
 the entire diff and Proposed file. Testing, correction and approval cover
 the whole proposal together. For a correction, type what needs changing
-and choose Review correction. Check the original instruction, reviewed source,
-previous replacement ranges and lines, and your correction. Back to change keeps your note without
+and choose Review correction. Check the instruction, attached context,
+numbered proposal lines and correction. Line numbers follow the current
+proposal, so they agree with checks run on that copy. Qwen can repair one
+line without repeating earlier edits. Unshared lines remain out of scope
+as the proposal grows or shrinks. If a proposal removed every editable
+line, review starts again from the original scope as shown in the request.
+For a smaller request, limit the correction to editable lines in the diff.
+This keeps the proposed side of the displayed changes and their context,
+within the existing scope. Other proposed lines stay intact. Attachments
+are still included. Check the numbered lines before sending.
+The final diff always compares all changes with the original on disk.
+Back to change keeps your note without
 sending. Send retires the displayed proposal, even if the next request fails.
 If sending fails or you stop the reply, the retired diff and your note
 return for reference in this window. Review the request again to retry,
 or discard it. Only a new proposal can be approved. Larger files may fit the initial request
-but exceed the limit when the prior proposal is included.
+but exceed the limit after proposed additions or a long correction.
 
 To give the editor background from a completed investigation or task,
 choose **Investigation excerpts** in an edit draft. Each selection includes
@@ -353,9 +363,9 @@ sending. Further revisions include the attached output again. Saving an
 applied turn to a plan omits the attachment. Every write needs new approval.
 Run the check again separately after applying.
 
-Native accepts nonempty plain LF text. Qwen proposes a single replacement
-using an inclusive line range in the numbered original. Native checks the
-range against the reviewed snapshot. A valid range can still target the
+Native accepts nonempty plain LF text. Qwen proposes replacements using
+inclusive ranges of numbered lines. Native checks each range against the
+reviewed snapshot. A valid range can still target the
 wrong lines. Native reconstructs the full proposed file
 locally and preserves whether it ends in a newline. Lines may be inserted or
 removed. Check both line counts and the entire diff for unintended omissions.

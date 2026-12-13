@@ -799,10 +799,16 @@ fn only_returned_read_lines_can_expand_a_proposal_and_its_corrections() {
     let note = review
         .revision(review.fields()["review"].as_str().unwrap(), "again")
         .unwrap();
-    assert!(note.contains("63|extra\n64|\n"));
+    assert!(note.contains("63|other\n"));
     assert!(!note.contains("search_only") && !note.contains("42|gap"));
     let next = review.retire();
-    assert!(next.review(&reply).is_ok());
+    assert!(next
+        .clone()
+        .review(r#"{"first":64,"last":64,"lines":["outside"]}"#)
+        .is_err());
+    assert!(next
+        .review(r#"{"first":63,"last":63,"lines":["fixed"]}"#)
+        .is_ok());
 }
 
 #[test]

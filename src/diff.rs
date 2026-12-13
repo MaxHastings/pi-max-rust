@@ -73,6 +73,8 @@ impl ChangedLines {
 pub(crate) struct DiffStats {
     removed: ChangedLines,
     added: ChangedLines,
+    /// Zero-based rows on the proposed side of each displayed hunk.
+    pub(crate) proposed_rows: Vec<std::ops::Range<usize>>,
 }
 
 impl std::fmt::Display for DiffStats {
@@ -147,6 +149,7 @@ fn render(ops: &[Op], a: &[Line<'_>], b: &[Line<'_>]) -> (String, DiffStats) {
                 Op::Add => b_count += 1,
             }
         }
+        stats.proposed_rows.push(bi..bi + b_count);
         let _ = writeln!(
             out,
             "@@ -{},{} +{},{} @@",
