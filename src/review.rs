@@ -558,10 +558,17 @@ pub fn send_consent_choice(send_clicked: bool) -> Option<()> {
 }
 
 /// What the send-consent window says: the exact URL and model the request goes
-/// to, the direction text sent verbatim, the project root's entry names, and
-/// every hit as `<path relative to the project>:<line number>: the source line`,
-/// all named before the send, so the reviewer sees exactly which project
-/// information would leave the machine.
+/// to, the direction text sent verbatim, the project root's entry names, and the
+/// hits that would be sent as `<path relative to the project>:<line number>: the
+/// source line`, all named before the send, so the reviewer sees exactly which
+/// project information would leave the machine.
+///
+/// What the search found and what would be sent are counted apart: `matches` is
+/// only the selected hits and `dropped` is how many hits did not fit under the
+/// excerpt limit and will not be sent, so the hits found are
+/// `matches.len() + dropped`. The wording reports both numbers and never equates
+/// them: a search whose hits all failed to fit is not called a search that found
+/// nothing, and a search with omissions does not claim that every hit is listed.
 ///
 /// The action is named by the private constant `SEND_CONSENT_GO_BUTTON`, the
 /// window's own button title, so the wording cannot describe a button the window
@@ -576,6 +583,7 @@ pub fn send_consent_texts(
     direction: &str,
     entries: &[String],
     matches: &[SearchMatch],
+    dropped: usize,
 ) -> (String, String) {
     let mut body = String::new();
     body.push_str(&format!(
@@ -594,13 +602,24 @@ pub fn send_consent_texts(
         }
         body.push('\n');
     }
-    if matches.is_empty() {
+    // Found and sent are different numbers: the listed lines are only the
+    // selected hits, and `dropped` is the rest. Both are named, so a selection
+    // of nothing is not reported as a search that found nothing.
+    let found = matches.len() + dropped;
+    if found == 0 {
         body.push_str("Hit lines sent: none - the search found no matches.\n\n");
+    } else if matches.is_empty() {
+        body.push_str(&format!(
+            "Hit lines sent: none - the search found {found} hit line(s), but every one of \
+             them is over the excerpt limit, so none is listed or sent.\n\n"
+        ));
     } else {
-        body.push_str(
-            "Hit lines sent, each as <path relative to the project>:<line number>: the source \
-             line:\n",
-        );
+        body.push_str(&format!(
+            "Hit lines sent, {listed} of the {found} hit line(s) the search found, each as \
+             <path relative to the project>:<line number>: the source line:\n",
+            listed = matches.len(),
+            found = found
+        ));
         for m in matches {
             body.push_str(&format!(
                 "  {}:{}: {}\n",
@@ -608,6 +627,15 @@ pub fn send_consent_texts(
             ));
         }
         body.push('\n');
+    }
+    if dropped > 0 {
+        body.push_str(&format!(
+            "{dropped} hit line(s) did not fit under the excerpt limit and are neither \
+             listed above nor sent, so {listed} of the {found} hit line(s) the search found \
+             are sent.\n\n",
+            listed = matches.len(),
+            found = found
+        ));
     }
     body.push_str(
         "Cancel or Escape sends nothing: the request is not made and nothing is written.",
@@ -627,10 +655,10 @@ pub fn send_consent_texts(
 /// therefore goes to the scrollable panel below this text, and this text only
 /// names the destination and says where the rest is.
 const SEND_CONSENT_BODY_NOTE: &str = "{SEND_CONSENT_GO_BUTTON} sends this request to the model at \
-      {url} using model {model}. The direction, the entry names and every hit line are listed \
-      in full in the scrollable panel below: scroll it to the last line to see all of them. The \
-      reply comes back as a proposal, and nothing is executed and nothing is written until you \
-      approve that proposal separately.";
+      {url} using model {model}. The direction, the entry names and the hit lines that will be \
+      sent are listed in full in the scrollable panel below: scroll it to the last line to see \
+      them all. The reply comes back as a proposal, and nothing is executed and nothing is \
+      written until you approve that proposal separately.";
 
 /// How the send-consent window splits that wording across its own parts, so the
 /// listing never lands in the alert's unscrollable body.
@@ -649,16 +677,33 @@ pub fn send_consent_window(
     direction: &str,
     entries: &[String],
     matches: &[SearchMatch],
+    dropped: usize,
 ) -> (String, String, String) {
-    let (message, panel) = send_consent_texts(url, model, direction, entries, matches);
-    (
-        message,
-        SEND_CONSENT_BODY_NOTE
-            .replace("{SEND_CONSENT_GO_BUTTON}", SEND_CONSENT_GO_BUTTON)
-            .replace("{url}", url)
-            .replace("{model}", model),
-        panel,
-    )
+    let (message, panel) = send_consent_texts(url, model, direction, entries, matches, dropped);
+    let mut informative = SEND_CONSENT_BODY_NOTE
+        .replace("{SEND_CONSENT_GO_BUTTON}", SEND_CONSENT_GO_BUTTON)
+        .replace("{url}", url)
+        .replace("{model}", model);
+    // The found-versus-sent account stays one line in the body, so the reviewer
+    // cannot miss it by sending without scrolling: it is named before the panel
+    // is read, and it never lets the body claim that every hit is listed.
+    let found = matches.len() + dropped;
+    if dropped > 0 {
+        let sentence = if matches.is_empty() {
+            format!(
+                " {found} hit line(s) were found, but all of them are over the excerpt limit, \
+                 so no hit line is listed or sent."
+            )
+        } else {
+            format!(
+                " {found} hit line(s) were found; {dropped} of them are over the excerpt limit \
+                 and are neither listed nor sent, so only the {listed} listed are sent.",
+                listed = matches.len()
+            )
+        };
+        informative.push_str(&sentence);
+    }
+    (message, informative, panel)
 }
 
 /// Ask before the one request leaves the machine, blocking the calling main
@@ -667,7 +712,8 @@ pub fn send_consent_window(
 /// The window names the exact URL and model the request goes to, the direction
 /// text verbatim, the project root's entry names and every hit line, all from
 /// [`send_consent_texts`], so nothing leaves the Mac before the reviewer has
-/// seen it. The listing is placed by [`send_consent_window`]: the short paragraph
+/// seen it, and `dropped` names how many hits did not fit under the excerpt limit
+/// and will not be sent. The listing is placed by [`send_consent_window`]: the short paragraph
 /// naming the destination sits in the alert body, and the whole listing sits in
 /// the scrollable panel, so the window fits the screen at any hit count and both
 /// choices stay reachable. `Some(())` comes only from an explicit Send click, decided by
@@ -681,6 +727,7 @@ pub fn review_send_consent(
     direction: &str,
     entries: &[String],
     matches: &[SearchMatch],
+    dropped: usize,
 ) -> Option<()> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
@@ -689,7 +736,7 @@ pub fn review_send_consent(
     prepare_application(&app);
 
     let (message, informative, panel) =
-        send_consent_window(url, model, direction, entries, matches);
+        send_consent_window(url, model, direction, entries, matches, dropped);
     let alert = NSAlert::new(mtm);
     // Warning, not informational: this click is the one send that leaves the
     // machine.
@@ -3362,6 +3409,7 @@ mod tests {
             direction,
             &entries,
             &matches,
+            0,
         );
         // The exact URL and model are named before the send.
         assert!(
@@ -3397,6 +3445,19 @@ mod tests {
         // is sent.
         assert_eq!(send_consent_choice(true), Some(()));
         assert_eq!(send_consent_choice(false), None);
+
+        // A positive dropped count is named in the wording, so hits that did not
+        // fit are never dropped silently; at zero it is not mentioned.
+        let (_, body) = send_consent_texts(
+            "https://chat.example.com/v1/chat/completions",
+            "qwen-coder",
+            direction,
+            &entries,
+            &matches,
+            3,
+        );
+        assert!(body.contains("3 hit line(s) did not fit"), "{body}");
+        assert!(body.contains("are neither listed above nor sent"), "{body}");
     }
 
     /// With many hits the window must still fit the screen and keep both choices:
@@ -3421,6 +3482,7 @@ mod tests {
             direction,
             &entries,
             &matches,
+            0,
         );
         // The headline is the window's own, unchanged.
         assert_eq!(
@@ -3489,6 +3551,7 @@ mod tests {
             "",
             &[],
             &[],
+            0,
         );
         assert!(headline.contains("qwen-coder"), "{headline}");
         assert!(
@@ -3497,6 +3560,88 @@ mod tests {
         );
         assert!(body.contains("the search found no matches"), "{body}");
         assert!(body.contains("Cancel or Escape sends nothing"), "{body}");
+    }
+
+    /// Found and sent must be told apart. The reported problem was the window
+    /// saying "the search found no matches" and "1 hit line(s) did not fit" in
+    /// the same paragraph when one oversized hit was found and selected to
+    /// nothing, and the body claiming every hit line is listed in full even
+    /// though some did not fit.
+    #[test]
+    fn the_send_consent_separates_hits_found_from_hits_sent() {
+        let url = "https://chat.example.com/v1/chat/completions";
+        let direction = "Keep the owl GREEN\n";
+        let entries = vec!["src".to_string()];
+        // The reported case: one hit over the limit, so nothing is selected.
+        let oversized = vec![SearchMatch {
+            relative_path: "src/lib.rs".to_string(),
+            line_number: 42,
+            line: "x".repeat(crate::proposal::MAX_EXCERPT_LENGTH + 1),
+        }];
+        let (selected, dropped) = crate::proposal::select_matches_for_excerpt(&oversized);
+        assert!(selected.is_empty(), "an oversized hit cannot be selected");
+        assert_eq!(dropped, 1);
+
+        let (_, body) =
+            send_consent_texts(url, "qwen-coder", direction, &entries, &selected, dropped);
+        // The search did find a hit, so it is not called a search that found
+        // nothing, and the omission is named with the count that was found.
+        assert!(!body.contains("the search found no matches"), "{body}");
+        assert!(body.contains("the search found 1 hit line(s)"), "{body}");
+        assert!(body.contains("1 hit line(s) did not fit"), "{body}");
+        assert!(
+            body.contains("0 of the 1 hit line(s) the search found are sent"),
+            "{body}"
+        );
+        // The body never claims every hit is listed in full when none is.
+        let (_, informative, panel) =
+            send_consent_window(url, "qwen-coder", direction, &entries, &selected, dropped);
+        assert!(!informative.contains("every hit line"), "{informative}");
+        assert_eq!(informative.lines().count(), 1, "{informative}");
+        assert!(
+            informative.contains(
+                "1 hit line(s) were found, but all of them are over the excerpt limit, so no \
+                 hit line is listed or sent"
+            ),
+            "{informative}"
+        );
+        assert!(!panel.contains("the search found no matches"), "{panel}");
+
+        // A mixed search names how many of the hits found are sent.
+        let mixed = vec![
+            SearchMatch {
+                relative_path: "README.md".to_string(),
+                line_number: 3,
+                line: "needle docs".to_string(),
+            },
+            oversized[0].clone(),
+        ];
+        let (selected, dropped) = crate::proposal::select_matches_for_excerpt(&mixed);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(dropped, 1);
+        let (_, body) =
+            send_consent_texts(url, "qwen-coder", direction, &entries, &selected, dropped);
+        assert!(
+            body.contains("Hit lines sent, 1 of the 2 hit line(s) the search found"),
+            "{body}"
+        );
+        assert!(body.contains("README.md:3: needle docs"), "{body}");
+        assert!(
+            body.contains("1 of the 2 hit line(s) the search found are sent"),
+            "{body}"
+        );
+        let (_, informative, _) =
+            send_consent_window(url, "qwen-coder", direction, &entries, &selected, dropped);
+        assert!(!informative.contains("every hit line"), "{informative}");
+        assert_eq!(informative.lines().count(), 1, "{informative}");
+        assert!(
+            informative.contains("2 hit line(s) were found"),
+            "{informative}"
+        );
+        assert!(
+            informative.contains("only the 1 listed are sent"),
+            "{informative}"
+        );
     }
 
     /// The task-search draft window must not claim "no file changes": the caller

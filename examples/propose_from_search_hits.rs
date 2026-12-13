@@ -21,14 +21,16 @@
 //!    (`review_search`) shows every hit as `<path>:<line>: <source line>`. Cancel
 //!    there ends the run: nothing is sent and nothing is written. Only an explicit
 //!    Done click continues.
-//! 3. The acknowledged hits are joined with `excerpt_from_matches` into exactly
-//!    the `path:line: text` lines the window showed - nothing else - and an
-//!    over-long join is refused before any window or request, so nothing can be
-//!    sent from hits that did not fit.
+//! 3. The acknowledged hits are selected with `select_matches_for_excerpt`: the
+//!    selection fills `MAX_EXCERPT_LENGTH` without exceeding it, and the hits
+//!    that did not fit are counted and named - never dropped silently. The
+//!    selected hits are then joined with `excerpt_from_matches` into exactly the
+//!    `path:line: text` lines that fit.
 //! 4. The send-consent window (`review_send_consent`) names the exact URL and
-//!    model, the saved direction verbatim, the project root's entry names and
-//!    every hit line, so the reviewer sees exactly which project information
-//!    would leave the machine. Only an explicit Send click continues; Cancel,
+//!    model, the saved direction verbatim, the project root's entry names, every
+//!    hit line that will be sent and how many hits did not fit and will not be
+//!    sent, so the reviewer sees exactly which project information would leave
+//!    the machine. Only an explicit Send click continues; Cancel,
 //!    Escape or the window close sends nothing: no request is made and nothing
 //!    is written, and the run ends with success.
 //! 5. On Send, one discovery turn runs over the very snapshot the window named -
@@ -52,7 +54,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use pi_max::chat::complete;
-use pi_max::proposal::{discover_from_snapshot, excerpt_from_matches, Intent, Proposal};
+use pi_max::proposal::{
+    discover_from_snapshot, excerpt_from_matches, select_matches_for_excerpt, Intent, Proposal,
+};
 use pi_max::review::{review_search, review_search_phrase, review_send_consent};
 use pi_max::{inspect_project, read_project_goal, search_workspace_text};
 
@@ -123,13 +127,27 @@ fn run() -> Result<(), String> {
         }
     }
 
-    // The acknowledged hits become exactly the lines the window showed, joined in
-    // order. An over-long join is refused here, before any window or request, so
-    // no request can carry hits that did not fit.
-    let excerpt = excerpt_from_matches(&matches).map_err(|err| err.to_string())?;
+    // The acknowledged hits are selected before any window or request: the
+    // selection fills the excerpt limit without exceeding it, and the hits that
+    // did not fit are counted and named, so none is dropped silently and no
+    // request can carry hits that did not fit.
+    let (selected, dropped) = select_matches_for_excerpt(&matches);
+    if dropped > 0 {
+        println!(
+            "Selected {} of {} hit line(s); {dropped} hit line(s) did not fit under the \
+             excerpt limit and are neither sent nor named as hits below.",
+            selected.len(),
+            matches.len()
+        );
+    } else {
+        println!(
+            "All {} hit line(s) fit under the excerpt limit.",
+            matches.len()
+        );
+    }
+    let excerpt = excerpt_from_matches(&selected).map_err(|err| err.to_string())?;
     println!(
-        "Joined {} hit line(s) into one excerpt ({} characters) for discovery.",
-        matches.len(),
+        "Joined the selected hit line(s) into one excerpt ({} characters) for discovery.",
         excerpt.chars().count()
     );
 
@@ -139,13 +157,14 @@ fn run() -> Result<(), String> {
         .map_err(|err| format!("could not list the project root: {err}"))?;
 
     // The one send window: it names the exact URL and model, the saved direction
-    // verbatim, the entry names and every hit line. Only an explicit Send click
+    // verbatim, the entry names, every hit line that will be sent and how many
+    // hits did not fit and will not be sent. Only an explicit Send click
     // continues; Cancel, Escape and the window close send nothing.
     let entries: Vec<String> = entry_names
         .iter()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    match review_send_consent(&url, &model, &goal.text, &entries, &matches) {
+    match review_send_consent(&url, &model, &goal.text, &entries, &selected, dropped) {
         Some(()) => {}
         None => {
             println!(
@@ -158,7 +177,8 @@ fn run() -> Result<(), String> {
     println!("Send clicked: running one discovery turn with the listed hits as the excerpt.");
 
     // One discovery turn over the consented snapshot only: the direction read
-    // before the window opened, those entry names and the joined hit lines. Nothing
+    // before the window opened, those entry names and the joined selected hit
+    // lines. Nothing
     // is read from disk here, so a direction saved or a file added while the window
     // was open stays out of the request - the reviewer consented to what the window
     // named, and that is all that leaves the machine. The reply comes back as a

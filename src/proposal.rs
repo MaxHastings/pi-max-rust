@@ -1312,8 +1312,14 @@ mod tests {
         paths.dedup();
         assert_eq!(paths.len(), 20, "every distinct file must be represented");
         // The dropped count is caller-visible: the subset plus the dropped hits
-        // account for the whole selection, and nothing is dropped silently.
+        // account for the whole selection, and nothing is dropped silently. The
+        // full 200-hit excerpt is over the limit, so some hits must be dropped:
+        // the dropped count is strictly positive here, not merely accounted for.
         assert_eq!(selected.len() + dropped, 200);
+        assert!(
+            dropped > 0,
+            "a 200-hit excerpt over the limit must drop hits"
+        );
         assert!(!selected.is_empty());
         // The subset is a prefix-preserving subsequence of the original order.
         let mut kept = 0;

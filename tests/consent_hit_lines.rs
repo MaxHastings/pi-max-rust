@@ -63,6 +63,7 @@ fn consent_lists_the_same_hit_lines_as_the_excerpt_sent() {
         "the saved direction text\n",
         &entries,
         &matches,
+        0,
     );
 
     let listed = consent_hit_lines(&panel);
