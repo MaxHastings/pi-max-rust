@@ -1,0 +1,9 @@
+[package]
+name = "pi-max"
+version = "0.1.0"
+edition = "2021"
+description = "Desktop app where a saved project direction guides Build proposals"
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
