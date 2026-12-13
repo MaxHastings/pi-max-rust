@@ -186,6 +186,7 @@ private struct Workspace: View {
     private var planText: String { plan["text"] ?? "" }
     @State private var editingFile = false
     @State private var fileLookups = false
+    @State private var readEdits = false
     @State private var target = ""
     @State private var focus = ""
     @State private var comparingFile = false
@@ -199,6 +200,7 @@ private struct Workspace: View {
     private func clearEdit() {
         editingFile = false
         fileLookups = false
+        readEdits = false
         checkOutput = ""
         selectedExcerpts.removeAll()
         taskSuggestion = ""
@@ -404,10 +406,11 @@ private struct Workspace: View {
             ? excerpts.filter { selectedExcerpts.contains($0.id) }.map(\.result.text).joined(separator: "\n")
             : ""
         let lookups = label == "Edit" && !focus.isEmpty && fileLookups
-        let result = call(["lookups": lookups ? "yes" : "no", "op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
+        let result = call(["readEdits": lookups && readEdits ? "yes" : "no", "lookups": lookups ? "yes" : "no", "op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
                            "answer": answer, "file": target, "focus": focus, "output": checkOutput, "references": references, "suggestion": label == "Edit" ? taskSuggestion : "", "planRevision": planForRequest ?? ""])
         if let message = result["error"] { error = message; return }
         fileLookups = false
+        readEdits = false
         action = withPlan ? "Ask with plan" : label
         error = ""
         request = result
@@ -698,6 +701,10 @@ private struct Workspace: View {
                 }
                 if !focus.isEmpty {
                     Toggle("Review optional lookups across this file", isOn: $fileLookups)
+                        .onChange(of: fileLookups) { readEdits = false }
+                    if fileLookups {
+                        Toggle("Also allow proposals on lines Qwen reads", isOn: $readEdits)
+                    }
                 }
                 if taskPlanRevision != nil {
                     Toggle("Include the task’s saved plan in this request and corrections", isOn: $includePlan)

@@ -694,13 +694,14 @@ fn editor_can_consult_a_frozen_file_without_extending_the_edit_window() {
     let open =
         || super::super::edit::Edit::open(root.path(), "code.rs", "use score", "", "90").unwrap();
     let target = open();
-    let (scope, initial) = editor_prompt(&target.prompt()).unwrap();
-    assert_ne!(scope, editor_prompt(&target.prompt()).unwrap().0);
+    let (scope, initial) = editor_prompt(&target.prompt(), false).unwrap();
+    assert_ne!(scope, editor_prompt(&target.prompt(), false).unwrap().0);
     assert!(!initial.contains("const SCORE"));
     let mut activity = String::new();
     let mut calls = 0;
     let reply = edit_with_context(
         target.lookup_file().unwrap(),
+        None,
         &initial,
         &mut activity,
         |prompt, _, structured| {
@@ -733,7 +734,7 @@ fn editor_can_consult_a_frozen_file_without_extending_the_edit_window() {
 #[test]
 fn editor_rejects_unapproved_files_and_excess_lookups() {
     let file = || ("a".to_owned(), "line".to_owned());
-    assert!(editor_prompt(&"🌱".repeat(4000)).is_err());
+    assert!(editor_prompt(&"🌱".repeat(4000), false).is_err());
     for (lookup, expected) in [
         (json!(["read", 2, 1]), 1),
         (json!(["read", 1, 1]), 1),
@@ -742,7 +743,7 @@ fn editor_rejects_unapproved_files_and_excess_lookups() {
         (json!(["read", 1]), EDIT_LOOKUPS + 1),
     ] {
         let mut calls = 0;
-        let result = edit_with_context(file(), "edit", &mut String::new(), |prompt, _, _| {
+        let result = edit_with_context(file(), None, "edit", &mut String::new(), |prompt, _, _| {
             calls += 1;
             assert!(prompt.len() <= MAX_PROMPT);
             if calls > 1 {
@@ -754,4 +755,65 @@ fn editor_rejects_unapproved_files_and_excess_lookups() {
         assert!(result.is_err());
         assert_eq!(calls, expected);
     }
+}
+
+#[test]
+fn only_returned_read_lines_can_expand_a_proposal_and_its_corrections() {
+    let root = tempfile::tempdir().unwrap();
+    let original = format!(
+        "start\n{}search_only\nextra\n\n{}\nend",
+        "gap\n".repeat(60),
+        "x".repeat(LOOKUP_BYTES)
+    );
+    fs::write(root.path().join("item"), original).unwrap();
+    let mut edit = super::super::edit::Edit::open(root.path(), "item", "fix", "", "1").unwrap();
+    edit.read_ranges = Some(Vec::new());
+    let (_, initial) = editor_prompt(&edit.prompt(), true).unwrap();
+    let mut calls = 0;
+    let response = json!({"first":1,"last":1,"lines":["new"],"additional":[{"first":63,"last":64,"lines":["other"]}]});
+    let reply = edit_with_context(
+        edit.lookup_file().unwrap(),
+        edit.read_ranges.as_mut(),
+        &initial,
+        &mut String::new(),
+        |prompt, _, _| {
+            calls += 1;
+            Ok(match calls {
+                1 => json!({"lookup":["find","search_only"]}),
+                2 => json!({"lookup":["read",63]}),
+                _ => {
+                    assert!(prompt.contains("Result truncated."));
+                    response.clone()
+                }
+            }
+            .to_string())
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 3);
+    for (first, last) in [(62, 62), (65, 65), (41, 63), (66, 66)] {
+        let bad = json!({"first":first,"last":last,"lines":["new"]});
+        assert!(edit.clone().review(&bad.to_string()).is_err());
+    }
+    let mut review = edit.review(&reply).unwrap();
+    let note = review
+        .revision(review.fields()["review"].as_str().unwrap(), "again")
+        .unwrap();
+    assert!(note.contains("63|extra\n64|\n"));
+    assert!(!note.contains("search_only") && !note.contains("42|gap"));
+    let next = review.retire();
+    assert!(next.review(&reply).is_ok());
+}
+
+#[test]
+fn separate_read_at_eof_does_not_authorize_removing_a_hidden_newline() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("item"),
+        format!("{}secret\nlast", "ok\n".repeat(60)),
+    )
+    .unwrap();
+    let mut edit = super::super::edit::Edit::open(root.path(), "item", "fix", "", "1").unwrap();
+    edit.read_ranges = Some(vec![59..=60, 62..=62]);
+    assert!(edit.review(r#"{"first":62,"last":62,"lines":[]}"#).is_err());
 }

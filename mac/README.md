@@ -310,12 +310,20 @@ and send**. Any lines in that snapshot may be shared, including private
 material. Other files stay out of reach. Existing attachments are still
 part of the request. There are up to three lookups and four requests of
 16,000 bytes each. Requests can repeat prior results. No new requests
-start after 90 seconds. Only the original focused range is editable.
+start after 90 seconds. By default only the original focus is editable.
+
+For work such as changing a function and its distant tests, also select
+**Also allow proposals on lines Qwen reads** before reviewing the scope.
+This lets Qwen propose edits to additional lines returned by its read
+requests in the same file. Search hits alone and lines cut off by a limit
+do not extend the scope. Review the combined diff before authorizing a write.
 
 The timeline shows lookup activity. Expand the latest request to inspect
 the prepared evidence. Canceling before sending shares nothing. Stopping
 cannot recall a request already sent. A correction is a single separately
-reviewed request without the lookup results or permission for more reads.
+reviewed request with no permission for more reads. With the expanded
+scope it includes the additional editable lines. Otherwise it excludes
+lookup results.
 Applying a change still requires review of the exact replacement.
 
 When available, Qwen’s explanation appears alongside the proposed diff.

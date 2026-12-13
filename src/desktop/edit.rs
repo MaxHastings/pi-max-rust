@@ -3,6 +3,7 @@
 use crate::{pin_workspace_file, verify_workspace_pin, WorkspacePin};
 use serde_json::{json, Value};
 use std::io::Read;
+use std::ops::RangeInclusive;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,7 +14,8 @@ pub(super) struct Edit {
     file: String,
     pin: WorkspacePin,
     original: String,
-    window: std::ops::RangeInclusive<usize>,
+    window: RangeInclusive<usize>,
+    pub(super) read_ranges: Option<Vec<RangeInclusive<usize>>>,
     instruction: String,
     evidence: String,
     references: String,
@@ -96,7 +98,8 @@ pub(super) fn displayable(text: &str) -> bool {
 fn replacement(
     original: &str,
     reply: &str,
-    window: &std::ops::RangeInclusive<usize>,
+    window: &RangeInclusive<usize>,
+    reads: &[RangeInclusive<usize>],
 ) -> Result<(String, String, Option<String>), String> {
     #[derive(serde::Deserialize, serde::Serialize)]
     #[serde(deny_unknown_fields)]
@@ -123,6 +126,8 @@ fn replacement(
     let change: Replacement = serde_json::from_str(reply).map_err(|_| invalid)?;
     let original_lines: Vec<_> = original.split_terminator('\n').collect();
     let mut source = Vec::new();
+    let editable = |n: usize| window.contains(&n) || reads.iter().any(|range| range.contains(&n));
+    let mut protected_tail = false;
     let mut cursor = 0;
     let mut units = 0;
     let spans = std::iter::once((change.first, change.last, &change.lines)).chain(
@@ -135,8 +140,7 @@ fn replacement(
         if first == 0
             || last < first
             || last > original_lines.len()
-            || !window.contains(&first)
-            || !window.contains(&last)
+            || !(first..=last).all(editable)
         {
             return Err("The proposed range is outside the reviewed lines.".into());
         }
@@ -150,14 +154,20 @@ fn replacement(
         if units > crate::MAX_EXCERPT_LENGTH {
             return Err("Replacement lines exceed 16,000 UTF-16 units.".into());
         }
+        if first > cursor + 1 {
+            protected_tail = !editable(first - 1);
+        }
+        if !lines.is_empty() {
+            protected_tail = false;
+        }
         source.extend_from_slice(&original_lines[cursor..first - 1]);
         source.extend(lines.iter().map(String::as_str));
         cursor = last;
     }
     source.extend_from_slice(&original_lines[cursor..]);
     // Even several adjacent deletions must not remove the newline
-    // immediately before a focused window ending at EOF.
-    if !original.ends_with('\n') && source.len() < *window.start() {
+    // of a protected line immediately before the deleted tail.
+    if !original.ends_with('\n') && cursor == original_lines.len() && protected_tail {
         return Err(
             "The deletion would remove a newline outside the reviewed lines or empty the file."
                 .into(),
@@ -225,6 +235,7 @@ impl Edit {
             pin,
             original,
             window,
+            read_ranges: None,
             instruction: instruction.into(),
             evidence: evidence.into(),
             references: String::new(),
@@ -331,22 +342,29 @@ impl Edit {
                 json!(note)
             ));
         }
-        prompt.push_str(&format!("Original lines {first}–{last} of {} (untrusted, line number then | then exact text):\n",self.original.lines().count()));
-        for (index, line) in self
-            .original
-            .split_inclusive('\n')
-            .enumerate()
-            .take(last)
-            .skip(first - 1)
-        {
-            prompt.push_str(&format!("{}|{line}", index + 1));
+        let reads = self.read_ranges.as_deref().unwrap_or_default();
+        let extra = if reads.is_empty() {
+            ""
+        } else {
+            " and additional lines read earlier"
+        };
+        prompt.push_str(&format!("Original lines {first}–{last} of {}{extra} (untrusted, line number then | then exact text):\n",self.original.lines().count()));
+        for (index, line) in self.original.split_inclusive('\n').enumerate() {
+            let n = index + 1;
+            if self.window.contains(&n) || reads.iter().any(|range| range.contains(&n)) {
+                prompt.push_str(&format!("{n}|{line}"));
+            }
         }
         prompt
     }
 
     pub(super) fn review(self, reply: &str) -> Result<Review, String> {
-        let (proposed, replacement, explanation) =
-            replacement(&self.original, reply, &self.window)?;
+        let (proposed, replacement, explanation) = replacement(
+            &self.original,
+            reply,
+            &self.window,
+            self.read_ranges.as_deref().unwrap_or_default(),
+        )?;
         self.check()?;
         let (diff, stats) = crate::diff::reviewed_diff(&self.original, &proposed);
         let syntax = super::syntax::language(&self.file).map(|_| {
@@ -518,6 +536,7 @@ mod tests {
                 })
                 .to_string(),
                 &(2..=4),
+                &[],
             )
         };
         let (text, _, _) = replace(json!({"first":4,"last":4,"lines":["two"]})).unwrap();
@@ -537,7 +556,8 @@ mod tests {
                 "first":2,"last":2,"lines":[],"additional":[{"first":3,"last":3,"lines":[]}]
             })
             .to_string(),
-            &(2..=3)
+            &(2..=3),
+            &[]
         )
         .is_err());
     }
@@ -547,11 +567,13 @@ mod tests {
         assert!(super::replacement(
             "private\na\nb",
             r#"{"first":2,"last":3,"lines":[]}"#,
-            &(2..=3)
+            &(2..=3),
+            &[]
         )
         .is_err());
         let replacement = |text: &str, reply: &str| {
-            super::replacement(text, reply, &(1..=text.lines().count())).map(|(text, _, _)| text)
+            super::replacement(text, reply, &(1..=text.lines().count()), &[])
+                .map(|(text, _, _)| text)
         };
         assert_eq!(
             replacement("a\nc\n", r#"{"first":2,"last":2,"lines":["b","c"]}"#).unwrap(),

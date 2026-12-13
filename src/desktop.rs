@@ -396,7 +396,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if op == "send" {
         // Keep correction context through errors and Stop, never its write authority.
-        let edit = if let Some(mut prior) = review {
+        let mut edit = if let Some(mut prior) = review {
             let target = prior.retire();
             state.review = Some(prior);
             Some(target)
@@ -465,11 +465,16 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         let mut activity = String::new();
         let response = if lookup_scope.is_some() {
-            edit.as_ref()
+            edit.as_mut()
                 .ok_or("Missing edit.".to_owned())
-                .and_then(|target| target.lookup_file())
-                .and_then(|file| {
-                    investigation::edit_with_context(file, &prompt, &mut activity, scoped_request)
+                .and_then(|target| {
+                    investigation::edit_with_context(
+                        target.lookup_file()?,
+                        target.read_ranges.as_mut(),
+                        &prompt,
+                        &mut activity,
+                        scoped_request,
+                    )
                 })
         } else {
             let structured = edit.is_some() || reconsider.is_some() || catalog.is_some();
@@ -555,10 +560,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         let (result, scope) = if input["lookups"] == "yes" {
             let (name, source) = target.lookup_file()?;
-            let (id, initial) = investigation::editor_prompt(&prompt)?;
+            let extend = input["readEdits"] == "yes";
+            target.read_ranges = extend.then(Vec::new);
+            let (id, initial) = investigation::editor_prompt(&prompt, extend)?;
             let mut details = state.preview(initial)?;
             details["scope"] = json!(id);
             details["source"] = json!(source);
+            if extend {
+                details["readEdits"] = json!("yes");
+            }
             details["file"] = json!(name);
             (details, Some(id))
         } else {

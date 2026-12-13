@@ -57,7 +57,12 @@ struct FileLookupReview: View {
             Text("Review edit with file lookups").font(.title2.bold())
             Text(verbatim: (request["model"] ?? "") + "\n" + (request["url"] ?? "")).textSelection(.enabled)
             Text(verbatim: request["file"] ?? "").font(.headline).textSelection(.enabled)
-            Text("Qwen may request any lines from this entire file, including private data. Check the snapshot before sharing. Only the original focused range can be changed, with separate approval.").bold()
+            Text("Qwen may request any lines from this entire file, including private data. Check the snapshot before sharing.").bold()
+            if request["readEdits"] == "yes" {
+                Text("Proposals may also change lines returned by reads. Search hits alone do not expand the focus. Corrections can include these read lines. Review the entire diff before approving a write.").bold()
+            } else {
+                Text("Only the original focused range can be changed, with separate approval.").bold()
+            }
             Text("Up to 3 lookups and 4 HTTP requests with your Strata credential. Each request may repeat the first prompt and lookup results, up to 16,000 bytes. No new requests after 90 seconds. No commands.")
             Picker("Review", selection: $showFile) {
                 Text("First request").tag(false)
