@@ -352,7 +352,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "revise" {
         let review = state.review.as_mut().ok_or("No pending file change.")?;
         review.limit_to_diff(input["diffOnly"] == "yes");
-        let prompt = review.revision(field("review")?, field("note")?)?;
+        let prompt = review.revision(
+            field("review")?,
+            field("note")?,
+            field("checkExcerpt").unwrap_or_default(),
+        )?;
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
             return Err("Correction exceeds 16,000 UTF-16 units. Limit the correction to the diff, shorten the note or remove attachments in a new edit. The current proposal is still available.".into());
         }

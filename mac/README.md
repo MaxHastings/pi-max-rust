@@ -203,11 +203,18 @@ Only run code you trust, including the new proposal.
 
 Close returns to the same diff. A successful exit cannot establish that
 the changed code ran. The result covers only that snapshot. After a failure,
-**Prepare correction** lets you edit an excerpt of the output. Remove
-private details, then **Use excerpt** to put it in the correction draft.
-Review the full request before sending. On a revised proposal, **Reuse
-last correction** restores the previous note to an empty draft, including
-any earlier output you chose to share. Check which details still apply.
+**Prepare correction** lets you edit an excerpt of the output. Native
+substitutes `<check>` and `<project>` for known build and project paths
+in the draft. The local log remains unchanged. Other paths, source and
+secrets can still appear. Review and remove private details.
+
+**Use excerpt** attaches the command, exit status and edited excerpt
+to the correction as untrusted evidence, separate from your instruction.
+Choosing a new excerpt replaces that attachment. Expand it to inspect it
+or choose **Remove output**. Review the full request before sending.
+On a revised proposal, **Reuse last correction** restores the previous
+note and its selected evidence to an empty draft. Check which details
+still apply.
 Nothing is sent by restoring the note. Each new proposal needs its own
 check and separate approval to write. **Test project** after applying
 checks the actual working project.
@@ -261,7 +268,8 @@ unfinished. An incomplete report with only empty or ignored suites
 leaves the execution count unknown. Project code can print arbitrary
 text. Only the process exit determines Cargo status. After failure,
 Prepare correction starts with the last 16 lines. **Add earlier lines**
-prepends up to 16 more at a time, keeping your edits. Edit out private details
+prepends up to 16 more at a time, keeping your edits. Known project and build
+paths are shortened in the draft. Edit out any remaining private details
 before choosing Use excerpt. Review the entire request and target before
 sending. Closing without using an excerpt puts only the command and status
 in the session timeline. Run again explicitly to check a correction.

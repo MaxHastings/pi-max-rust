@@ -101,7 +101,10 @@ struct CheckSheet: View {
             progress = nil
         }
         let record = completed == nil ? status : (details["command"] ?? "") + "\n" + status
-        finish(CheckOutcome(record: record, excerpt: output, progress: progress,
+        let selected = output.map { text in
+            proposal ? [details["command"], result["status"], text].compactMap { $0 }.joined(separator: "\n") : text
+        }
+        finish(CheckOutcome(record: record, excerpt: selected, progress: progress,
                             keepExcerpt: keepExcerpt && output != nil, warning: result["checkWarning"]))
     }
 
@@ -198,7 +201,7 @@ struct CheckSheet: View {
                 }.defaultScrollAnchor(swiftCheck ? .top : .bottom).background(.background)
                 if !excerpt.isEmpty {
                     HStack {
-                        Text("Remove private paths and unrelated output. Review the request before sending.")
+                        Text("Known project and build paths are shortened in this draft. Check for other private data before sharing.")
                         if !remainingLines.isEmpty {
                             Button(swiftCheck ? "Add later lines" : "Add earlier lines") { extendExcerpt() }
                                 .help("Include up to 16 more lines from the local output.")
@@ -213,7 +216,7 @@ struct CheckSheet: View {
                         Button(swiftCheck ? "Stop check" : "Stop Cargo") { stop = true }.disabled(stop)
                     } else {
                         Button("Close") { close() }
-                        if result["failed"] == "true", let output = result["output"], !output.isEmpty {
+                        if result["failed"] == "true", let output = result["excerptSource"], !output.isEmpty {
                             if excerpt.isEmpty {
                                 Button("Prepare correction…") {
                                     remainingLines = output.split(separator: "\n", omittingEmptySubsequences: false)

@@ -434,6 +434,21 @@ impl Output {
     }
 }
 
+// Keep the local log intact. Only the draft for disclosure substitutes
+// these known absolute paths. Project output can contain other private data.
+fn excerpt_source(text: &str, scratch: &Path, root: &Path) -> String {
+    let mut draft = text.to_owned();
+    for (path, label) in [(scratch, "<check>"), (root, "<project>")] {
+        if let Some(path) = path.to_str() {
+            draft = draft.replace(path, label);
+            if let Some(short) = path.strip_prefix("/private/var/") {
+                draft = draft.replace(&format!("/var/{short}"), label);
+            }
+        }
+    }
+    draft
+}
+
 struct Candidate {
     file: String,
     review: String,
@@ -558,11 +573,17 @@ impl Run {
             }
             _ => String::new(),
         };
+        let failed = exit.is_some_and(|code| !code.success());
+        let excerpt = if failed {
+            excerpt_source(&text, &self.scratch, &self.root)
+        } else {
+            String::new()
+        };
         Ok((
             exit.is_some(),
             json!({"status":status,"link":link,"checkWarning":warning.unwrap_or_default(),"output":text,"summary":summary,"scratch":self.scratch,
             "partial":partial.to_string(),
-            "failed":exit.is_some_and(|code| !code.success()).to_string(),
+            "failed":failed.to_string(),"excerptSource":excerpt,
             "done":exit.is_some().to_string()}),
         ))
     }
@@ -571,6 +592,19 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn correction_draft_substitutes_known_paths_only() {
+        let scratch = Path::new("/private/var/runs/test run");
+        let root = Path::new("/home/person/project");
+        let original = "Compiling sample (/private/var/runs/test run/proposal)\n/var/runs/test run/build\n/home/person/project/src/lib.rs:2\nother data";
+        let draft = excerpt_source(original, scratch, root);
+        assert_eq!(draft, "Compiling sample (<check>/proposal)\n<check>/build\n<project>/src/lib.rs:2\nother data");
+        assert_eq!(
+            excerpt_source("error[E0609]", scratch, root),
+            "error[E0609]"
+        );
+    }
+
     #[test]
     fn approval_covers_every_execution_field() {
         let fixture = || Check {

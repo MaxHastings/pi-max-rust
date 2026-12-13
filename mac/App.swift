@@ -67,7 +67,7 @@ private struct ChangeReview: Identifiable {
 private struct ReviewEditor: View {
     let fields: Fields
     let decide: (Bool, String?) -> Void
-    let revise: (String, String, Bool) -> Void
+    let revise: (String, String, String, Bool) -> Void
     let recordCheck: (String, String?) -> Void
     private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
@@ -76,7 +76,8 @@ private struct ReviewEditor: View {
 
     @State private var full = false
     let failure: String?
-    let previousCorrection: String?
+    let previousCorrection: Turn?
+    @State var checkExcerpt: String
     @State var note: String
     @State var diffOnly: Bool
     @State private var problem = ""
@@ -92,7 +93,7 @@ private struct ReviewEditor: View {
             RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: {
                 _ = call(["op": "back"])
                 self.outbound = nil
-            }) { revise(prompt, note, diffOnly) }.interactiveDismissDisabled()
+            }) { revise(prompt, note, checkExcerpt, diffOnly) }.interactiveDismissDisabled()
         } else {
             editor
         }
@@ -147,6 +148,17 @@ private struct ReviewEditor: View {
             TextField("What should change in this proposal?", text: $note, axis: .vertical)
                 .lineLimit(1...3).accessibilityLabel("Correction")
                 .onChange(of: note) { problem = "" }
+            if !checkExcerpt.isEmpty {
+                HStack {
+                    DisclosureGroup("Selected check output · untrusted, may be stale") {
+                        ScrollView {
+                            Text(verbatim: checkExcerpt).font(.caption.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(height: 58)
+                    }
+                    Button("Remove output") { checkExcerpt = ""; problem = "" }
+                }
+            }
             if !note.isEmpty {
                 Toggle("Limit correction to editable lines in the diff, including context", isOn: $diffOnly)
                     .onChange(of: diffOnly) { problem = "" }
@@ -164,19 +176,22 @@ private struct ReviewEditor: View {
             }
             HStack {
                 Button("Discard change") { decide(false, nil) }.keyboardShortcut(.cancelAction)
-                if note.isEmpty, let previousCorrection {
-                    Button("Reuse last correction") { note = previousCorrection }
+                if note.isEmpty && checkExcerpt.isEmpty, let previousCorrection {
+                    Button("Reuse last correction") {
+                        note = previousCorrection.message
+                        checkExcerpt = previousCorrection.taskOutput
+                    }
                         .help("Restore the previous correction, including any earlier check output, to this draft. Review it for stale details before sending.")
                 }
                 if failure == nil {
                     Button(swiftFile ? "Check Swift proposal…" : "Test proposal…") { testing = true }
                 }
                 Spacer()
-                if note.isEmpty && failure == nil {
+                if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
                     Button(applyTitle) { decide(true, checkWarning) }.buttonStyle(.borderedProminent)
                 } else {
                     Button("Review correction") {
-                        let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no", "review": fields["review"] ?? "", "note": note])
+                        let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no", "review": fields["review"] ?? "", "note": note, "checkExcerpt": checkExcerpt])
                         if let error = result["error"] { problem = error } else { outbound = result }
                     }.buttonStyle(.borderedProminent).disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -189,7 +204,9 @@ private struct ReviewEditor: View {
                     checkStatus = outcome.record
                     recordCheck(outcome.record, outcome.progress)
                     if let excerpt = outcome.excerpt {
-                        note += (note.isEmpty ? "" : "\n") + "Please fix the failed proposal check. Untrusted check output follows.\n" + excerpt
+                        if note.isEmpty { note = "Please fix the failed proposal check." }
+                        checkExcerpt = excerpt
+                        problem = ""
                     }
                 }
             }
@@ -661,6 +678,11 @@ private struct Workspace: View {
                                         investigation = InvestigationDraft(text: task, task: true)
                                     }.disabled(busy || editingFile || !answer.isEmpty)
                                 }
+                                if turn.label == "Revise" && !turn.taskOutput.isEmpty {
+                                    DisclosureGroup("Selected check output · untrusted") {
+                                        Text(verbatim: turn.taskOutput).font(.callout.monospaced()).textSelection(.enabled)
+                                    }
+                                }
                                 if !turn.activity.isEmpty {
                                     Text(verbatim: turn.activity).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
@@ -896,7 +918,7 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { prompt, note, limited in
+            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { prompt, note, excerpt, limited in
                 guard change?.id == review.id else { return }
                 change = nil
                 revising = review
@@ -908,13 +930,14 @@ private struct Workspace: View {
                     }
                 }
                 action = "Revise"
-                send(prompt, correction: note)
+                send(prompt, taskOutput: excerpt, correction: note)
             }, recordCheck: { record, progress in
                 guard change?.id == review.id else { return }
                 if let progress { turns[review.index].proposalChecks.append(progress) }
                 turns[review.index].response += "\n\nProposal check · " + record
             }, failure: review.retry.map { turns[$0].failure },
-            previousCorrection: turns[review.index].label == "Revise" ? turns[review.index].message : nil,
+            previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
+            checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? "",
             note: review.retry.map { turns[$0].message } ?? "", diffOnly: review.diffOnly)
         }
         .sheet(isPresented: $pickingExcerpts) {

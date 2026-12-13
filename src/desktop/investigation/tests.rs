@@ -726,7 +726,7 @@ fn editor_can_consult_a_frozen_file_without_extending_the_edit_window() {
     assert!(open().review(r#"{"first":1,"last":1,"lines":[]}"#).is_err());
     let review = open().review(&reply).unwrap();
     let correction = review
-        .revision(review.fields()["review"].as_str().unwrap(), "retry")
+        .revision(review.fields()["review"].as_str().unwrap(), "retry", "")
         .unwrap();
     assert!(!correction.contains("const SCORE") && !correction.contains("Background lookup"));
 }
@@ -797,7 +797,7 @@ fn only_returned_read_lines_can_expand_a_proposal_and_its_corrections() {
     }
     let mut review = edit.review(&reply).unwrap();
     let note = review
-        .revision(review.fields()["review"].as_str().unwrap(), "again")
+        .revision(review.fields()["review"].as_str().unwrap(), "again", "")
         .unwrap();
     assert!(note.contains("63|other\n"));
     assert!(!note.contains("search_only") && !note.contains("42|gap"));
