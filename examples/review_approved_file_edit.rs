@@ -12,6 +12,25 @@
 //!     <data_dir> <project_root> <workspace_file>
 //! ```
 //!
+//! The run opens with the chosen file read and pinned, then the direction step:
+//! `read_project_goal` seeds the native direction window so an existing direction
+//! is there to revise rather than retype, and that window itself names this file
+//! and says what Save leads to - discovery sends the saved direction, the project
+//! root's entry names and this file's contents to the model, and only a proposal
+//! comes back - before the decision is made. Save saves the typed text with
+//! `save_project_goal` under the revision just read (the direction text itself is
+//! never printed, only the revision), and the run then continues into the existing
+//! discovery call with no second launch. Cancel or Escape in the direction window
+//! returns before `discover`: nothing was saved, no discovery request was sent,
+//! nothing was written, and the run ends with success.
+//!
+//! While the direction window is open the reviewer can still be editing, so the
+//! run does not trust what it read before the Save click: the file is rechecked
+//! against its pinned bytes and the save carries the revision that was just read.
+//! If either moved while the direction was being typed, the run stops before
+//! `discover` - no request is sent, nothing is written, the outside edit is kept -
+//! and the window says why. Cancel and an unchanged Save behave as before.
+//!
 //! The flow is one run from the saved direction to the diff: `discover` reads the
 //! direction saved under `<data_dir>` and the project root's entry names, with the
 //! chosen file's text as the excerpt, and proposes a task. The draft window is the
@@ -63,10 +82,11 @@ use std::process::ExitCode;
 
 use pi_max::chat::complete;
 use pi_max::proposal::{discover, propose_file_edit, revise_file_edit, Intent};
+use pi_max::review::{review_direction_for_file, stale_direction_texts, StaleWhileDeciding};
 use pi_max::{
-    apply_workspace_change, pin_workspace_file, read_workspace_file, review_draft_for_file,
-    review_file_change_with_fix, review_outcome, unified_diff, verify_workspace_pin, ChangeTarget,
-    FixReview,
+    apply_workspace_change, pin_workspace_file, read_project_goal, read_workspace_file,
+    review_draft_for_file, review_file_change_with_fix, review_outcome, save_project_goal,
+    unified_diff, verify_workspace_pin, ChangeTarget, FixReview,
 };
 
 // The reporting helpers are shared with the fix-path example so both flows carry
@@ -126,12 +146,69 @@ fn run() -> Result<(), String> {
     println!("Reviewing {} as {}.", args[2], pinned.resolved().display());
 
     // Which file the whole run is about, so every window that follows can name it:
-    // the draft window says which file Start task sends to the model, and each
-    // round says which file Approve would write.
+    // the direction window says what Save sends to the model about this file, the
+    // draft window says which file Start task sends, and each round says which file
+    // Approve would write.
     let target = ChangeTarget {
         label: args[2].as_str(),
         resolved: pinned.resolved(),
     };
+
+    // The direction step: seed the window from the saved direction so an existing
+    // one is there to revise, and the window itself names this file and says what
+    // Save leads to before the decision is made. Save keeps the typed text under
+    // the revision just read, so a stale revision is rejected instead of
+    // overwriting. The direction text stays private: only revisions are reported.
+    let goal = read_project_goal(&data_dir, &project).map_err(|err| err.to_string())?;
+    if goal.text.is_empty() {
+        println!("No direction saved for this project yet; the window starts empty.");
+    } else {
+        println!(
+            "Seeded with the saved direction (revision {}).",
+            goal.revision
+        );
+    }
+    // The native window blocks this main thread. Some(text) comes only from an
+    // explicit Save click with a non-blank direction, and it is exactly what was
+    // typed; Cancel, Escape and the close all return None, and the run ends here
+    // before discovery: no request is sent and nothing is written.
+    match review_direction_for_file(&target, &goal.text) {
+        Some(text) => {
+            // The save carries the revision just read, so a direction saved by
+            // something else while this window was open is refused rather than
+            // overwritten, and the run stops there with a window instead of
+            // proposing from a direction nobody reviewed.
+            let saved = match save_project_goal(&data_dir, &project, &text, &goal.revision) {
+                Ok(saved) => saved,
+                Err(err) => {
+                    // A refused save is reported as a refused save: the reason says
+                    // why (revision conflict, read-only store), and the window adds
+                    // no claim that the saved direction changed.
+                    return stopped_while_deciding(
+                        &target,
+                        false,
+                        false,
+                        &format!("the direction could not be saved: {err}"),
+                    );
+                }
+            };
+            println!("Saved direction, revision: {}", saved.revision);
+
+            // The file may have been edited while the direction was typed. Without
+            // this recheck the next request would carry contents the reviewer never
+            // saw, and every later round would be refused as stale anyway.
+            if let Err(err) = verify_workspace_pin(&project, &relative, &pinned, &current) {
+                return stopped_while_deciding(&target, true, true, &err.to_string());
+            }
+        }
+        None => {
+            println!(
+                "Cancel or Escape in the direction window: no direction was entered or saved, \
+                 no discovery request was sent, and nothing was written."
+            );
+            return Ok(());
+        }
+    }
 
     // One read-only discovery turn from the saved direction: the prompt carries
     // the direction, the root's entry names and the chosen file's text.
@@ -443,6 +520,35 @@ fn run() -> Result<(), String> {
             }
         }
     }
+}
+
+/// Stop the run before anything is sent, because the reviewed file moved or the
+/// typed direction was not saved while the direction window was open, and say what
+/// happened and why in the window.
+///
+/// The outside edit is kept: the caller only reports what already happened. The
+/// reason - a refused save's error or the pin mismatch - is added to the report so
+/// a reviewer sees which check stopped the run, and the same text is the run's
+/// error; the window itself never invents a cause beyond it.
+fn stopped_while_deciding(
+    target: &ChangeTarget<'_>,
+    file_changed: bool,
+    direction_saved: bool,
+    reason: &str,
+) -> Result<(), String> {
+    let check = StaleWhileDeciding {
+        target,
+        file_changed,
+        direction_saved,
+    };
+    let (headline, detail) = match stale_direction_texts(&check) {
+        Some(texts) => texts,
+        // Unreachable: one of the two flags is always true here.
+        None => return Err(reason.to_string()),
+    };
+    println!("{detail}");
+    review_outcome(target, &headline, &format!("{detail} {reason}"));
+    Err(reason.to_string())
 }
 
 fn print_proposal(proposal: &pi_max::proposal::Proposal) {

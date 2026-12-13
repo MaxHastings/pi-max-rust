@@ -541,7 +541,82 @@ pub fn direction_outcome(save_clicked: bool, typed: &str) -> Option<String> {
 ///
 /// This function reads and writes no file: the direction is only returned to the
 /// caller, which decides what to do with it.
+///
+/// The file-bound variant [`review_direction_for_file`] carries the wording from
+/// [`direction_file_texts`] instead, so the window names the file and what Save
+/// leads to before the decision is made.
 pub fn review_direction(current: &str) -> Option<String> {
+    let (message, informative) = direction_texts();
+    show_direction(&message, &informative, current)
+}
+
+/// What happened to the reviewed file and the typed direction before the run
+/// stopped, decided without a window.
+///
+/// The reviewer types a direction while the file they chose stays on disk, so
+/// either can move under them: another program can edit the file, and the save can
+/// be refused (a revision conflict, a read-only store). Sending on then would carry
+/// contents nobody reviewed, so the caller reports what happened and stops before
+/// the model is called. Only these two facts are reported here: whether the file
+/// moved and whether the typed direction landed. *Why* the save was refused is the
+/// caller's `reason`, added to the window alongside this text - the window must not
+/// invent a cause such as "the saved direction changed" for a refusal like
+/// Permission denied.
+pub struct StaleWhileDeciding<'a> {
+    /// The file the window named, so the report can say which one moved.
+    pub target: &'a ChangeTarget<'a>,
+    /// The chosen file no longer holds the bytes that were read.
+    pub file_changed: bool,
+    /// Whether the typed direction was saved before the run stopped.
+    pub direction_saved: bool,
+}
+
+/// The headline and body of the window shown when the run stopped before sending
+/// because the reviewed file moved or the typed direction was not saved.
+///
+/// `None` only when the file did not move and the direction was saved - nothing
+/// stopped, so there is nothing to report and no window may claim otherwise.
+/// Otherwise the body says exactly three things: whether the typed direction was
+/// saved, that nothing was sent to the model, and what happened to the file. The
+/// "nothing was written" claim is only made when nothing at all was written, so a
+/// saved direction is never paired with "nothing was written"; when the file moved
+/// the write claim is scoped to that file. The caller's `reason` states why the run
+/// stopped. The resolved path is named once, in the body, and nothing here reads or
+/// writes a file.
+pub fn stale_direction_texts(check: &StaleWhileDeciding<'_>) -> Option<(String, String)> {
+    if !check.file_changed && check.direction_saved {
+        return None;
+    }
+    let direction = if check.direction_saved {
+        "Your typed direction was saved."
+    } else {
+        "Your typed direction was not saved."
+    };
+    let detail = if check.file_changed {
+        format!(
+            "{resolved} changed while you were deciding, so nothing was sent to the model: no task \
+             was proposed and nothing was written to it. The file keeps the bytes it holds now. \
+             {direction}",
+            resolved = check.target.resolved.display(),
+            direction = direction
+        )
+    } else {
+        format!(
+            "{direction} Nothing was sent to the model and nothing was written: the file was not \
+             read again and the project file keeps its bytes.",
+            direction = direction
+        )
+    };
+    Some(("Stopped before sending".to_string(), detail))
+}
+
+/// The direction window itself, with `message` as the headline and `informative`
+/// as the body.
+///
+/// [`review_direction`] and [`review_direction_for_file`] both come through here,
+/// so the two flows cannot drift apart in how the window is built, raised,
+/// answered or how the typed text is read back; only their wording differs.
+fn show_direction(message: &str, informative: &str, current: &str) -> Option<String> {
     // AppKit windows have to be built on the main thread; off it, show nothing.
     let mtm = MainThreadMarker::new()?;
     let app = NSApplication::sharedApplication(mtm);
@@ -549,7 +624,6 @@ pub fn review_direction(current: &str) -> Option<String> {
     // keyboard focus even from a terminal launch.
     prepare_application(&app);
 
-    let (message, informative) = direction_texts();
     // The typed text from an earlier refused attempt, so a blank Save keeps the
     // edits instead of dropping back to `current`.
     let mut typed = current.to_string();
@@ -558,8 +632,8 @@ pub fn review_direction(current: &str) -> Option<String> {
         let (scroll_view, text_view) = editor(&mtm, &typed);
         let alert = NSAlert::new(mtm);
         alert.setAlertStyle(NSAlertStyle::Informational);
-        alert.setMessageText(&NSString::from_str(&message));
-        alert.setInformativeText(&NSString::from_str(&informative));
+        alert.setMessageText(&NSString::from_str(message));
+        alert.setInformativeText(&NSString::from_str(informative));
         alert.setAccessoryView(Some(&scroll_view));
 
         // Cancel first, so it is the default button and the Escape target; Save
@@ -585,6 +659,45 @@ pub fn review_direction(current: &str) -> Option<String> {
             ),
         }
     }
+}
+
+/// The words the file-bound direction window uses: a short headline naming the
+/// file the direction is about, and a body that says what Save leads to - the
+/// direction, the root's entry names and this file's contents going to the model,
+/// and only a proposal coming back - before the decision is made.
+///
+/// Same rules as [`draft_file_texts`]: the resolved path appears exactly once, in
+/// the body, so the headline stays short and a nested path still tells two
+/// identically named files apart. The send is described once, by Save, and
+/// cancelling is described by what it accepts, so no second use of "sends" can
+/// contradict the first.
+pub fn direction_file_texts(target: &ChangeTarget<'_>) -> (String, String) {
+    (
+        format!("Set this project's direction for {}.", target.label),
+        format!(
+            "Save keeps the text you typed as this project's direction, and discovery then \
+             sends that direction, the project root's entry names and this file's contents \
+             ({resolved}) to the model. Its reply comes back as a proposal only: nothing is \
+             executed and nothing is written until you approve it separately. An empty \
+             direction keeps this box open. Cancel or Escape accepts nothing.",
+            resolved = target.resolved.display()
+        ),
+    )
+}
+
+/// Review this project's direction in a native macOS window bound to one named
+/// file, blocking the calling main thread.
+///
+/// Same window and answers as [`review_direction`] - Cancel first as the Escape
+/// target, Save second, the editor focused, and the typed text kept after a
+/// refused Save - with the wording from [`direction_file_texts`]: the headline
+/// names the file, and the body says what Save leads to before the click, so the
+/// reviewer sees which file is involved and what will go to the model before
+/// deciding. `Some(text)` still comes only from an explicit Save click with a
+/// non-blank direction, and is exactly what was typed.
+pub fn review_direction_for_file(target: &ChangeTarget<'_>, current: &str) -> Option<String> {
+    let (message, informative) = direction_file_texts(target);
+    show_direction(&message, &informative, current)
 }
 
 /// Report that no direction was saved, then let the user keep editing.
@@ -1038,6 +1151,110 @@ mod tests {
         // The body stays short enough to read under the editor.
         assert!(informative.chars().count() <= 300, "{informative}");
         assert!(DIRECTION_NOTE.chars().count() <= 220, "{DIRECTION_NOTE}");
+    }
+
+    #[test]
+    fn a_changed_file_while_deciding_stops_before_sending() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        // The file moved while the direction was being typed, after the direction
+        // was saved: the run must say so, keep the outside edit, and never pair a
+        // saved direction with an unqualified "nothing was written".
+        let check = StaleWhileDeciding {
+            target: &target,
+            file_changed: true,
+            direction_saved: true,
+        };
+        let (headline, detail) = stale_direction_texts(&check).expect("a changed file is reported");
+        assert_eq!(headline, "Stopped before sending");
+        assert!(
+            detail.contains("/tmp/demo/project/notes.txt changed"),
+            "{detail}"
+        );
+        assert!(detail.contains("nothing was sent to the model"), "{detail}");
+        // The outside edit is kept, not rolled back, and the typed direction did land.
+        assert!(detail.contains("keeps the bytes it holds now"), "{detail}");
+        assert!(
+            detail.contains("Your typed direction was saved."),
+            "{detail}"
+        );
+        // "Nothing was written" beside "your typed direction was saved" is the
+        // contradiction to avoid: the write claim must be scoped to the file.
+        assert!(detail.contains("nothing was written to it"), "{detail}");
+        assert!(!detail.contains("nothing was written."), "{detail}");
+        // Nothing about the saved direction moving is claimed when it did not move.
+        assert!(!detail.contains("direction changed"), "{detail}");
+        assert_eq!(detail.matches("notes.txt").count(), 1, "{detail}");
+        assert!(detail.chars().count() <= 260, "{detail}");
+    }
+
+    #[test]
+    fn a_refused_save_is_not_reported_as_a_changed_direction() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        // The save was refused (a read-only store, Permission denied) and nothing
+        // was saved: the window must say the direction was not saved, not invent a
+        // "saved direction changed" claim - the caller's reason states the cause.
+        let check = StaleWhileDeciding {
+            target: &target,
+            file_changed: false,
+            direction_saved: false,
+        };
+        let (headline, detail) = stale_direction_texts(&check).expect("a refused save is reported");
+        assert_eq!(headline, "Stopped before sending");
+        assert!(
+            detail.contains("Your typed direction was not saved."),
+            "{detail}"
+        );
+        assert!(detail.contains("Nothing was sent to the model"), "{detail}");
+        // Nothing was written either - no direction, no file - so the unqualified
+        // claim is accurate here.
+        assert!(detail.contains("nothing was written"), "{detail}");
+        // The file is not accused of changing, and no change of the saved direction
+        // is claimed when the window never observed one.
+        assert!(!detail.contains("notes.txt changed"), "{detail}");
+        assert!(!detail.contains("direction changed"), "{detail}");
+        assert!(detail.chars().count() <= 260, "{detail}");
+    }
+
+    #[test]
+    fn a_moved_file_and_a_refused_save_are_reported_once_and_an_unchanged_run_is_not_reported() {
+        let target = ChangeTarget {
+            label: "notes.txt",
+            resolved: Path::new("/tmp/demo/project/notes.txt"),
+        };
+        let moved = StaleWhileDeciding {
+            target: &target,
+            file_changed: true,
+            direction_saved: false,
+        };
+        let (headline, detail) = stale_direction_texts(&moved).expect("a moved file is reported");
+        assert_eq!(headline, "Stopped before sending");
+        // One account of what happened, and the save outcome stated plainly.
+        assert!(
+            detail.contains("/tmp/demo/project/notes.txt changed"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("Your typed direction was not saved."),
+            "{detail}"
+        );
+        // One sentence carries the change, so there is no second "changed" clause.
+        assert_eq!(detail.matches("changed").count(), 1, "{detail}");
+        assert!(detail.chars().count() <= 300, "{detail}");
+
+        // Nothing stopped - the file held its bytes and the direction was saved:
+        // no window, and no claim of a change that did not happen.
+        let steady = StaleWhileDeciding {
+            target: &target,
+            file_changed: false,
+            direction_saved: true,
+        };
+        assert_eq!(stale_direction_texts(&steady), None);
     }
 
     #[test]
