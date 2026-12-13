@@ -10,6 +10,7 @@
 //! revision check plus an atomic replacement with a final revision recheck.
 
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::fs::File;
@@ -191,4 +192,42 @@ fn save_inner(
         let _ = handle.sync_all();
     }
     read_goal(file_path)
+}
+
+/// Entry names hidden from the project listing.
+fn is_hidden_entry(name: &OsStr) -> bool {
+    name == ".git" || name == "target"
+}
+
+/// List the project root's immediate entries, skipping `.git` and `target`,
+/// returned sorted by native name.
+pub fn inspect_project(workspace_path: &Path) -> io::Result<Vec<OsString>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(workspace_path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if is_hidden_entry(&name) {
+            continue;
+        }
+        entries.push(name);
+    }
+    entries.sort();
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::is_hidden_entry;
+
+    #[test]
+    fn hidden_entry_matches_git_and_target_only() {
+        for name in [".git", "target"] {
+            assert!(is_hidden_entry(OsStr::new(name)));
+        }
+        for name in [".gitignore", "target.txt"] {
+            assert!(!is_hidden_entry(OsStr::new(name)));
+        }
+    }
 }
