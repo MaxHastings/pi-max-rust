@@ -28,9 +28,9 @@ pub mod review;
 
 #[cfg(all(feature = "macos-review", target_os = "macos"))]
 pub use review::{
-    review_change, review_draft, review_draft_for_file, review_file_change,
-    review_file_change_with_fix, review_outcome, review_search, review_search_phrase, ChangeTarget,
-    FixReview,
+    review_change, review_consent_stale, review_draft, review_draft_for_file,
+    review_draft_for_task_search, review_file_change, review_file_change_with_fix, review_outcome,
+    review_search, review_search_phrase, review_task_search_consent, ChangeTarget, FixReview,
 };
 
 pub use proposal::{
@@ -155,6 +155,18 @@ fn goal_path(data_dir: &Path, workspace_path: &Path) -> Result<PathBuf, GoalErro
 
 fn approved_task_path(data_dir: &Path, workspace_path: &Path) -> Result<PathBuf, TaskError> {
     Ok(project_file(data_dir, workspace_path, APPROVED_TASK_FILE)?)
+}
+
+/// The exact path this project's approved task file lives at, for naming it in a
+/// window before a save replaces it.
+///
+/// Read-only: nothing is created, read or written, and the directory is not made.
+/// It resolves through the same key and file name [`save_approved_task`] writes
+/// to, so the path shown here is the file that write replaces - which is what lets
+/// a reviewer see the write before consenting to it. Fails the same way the save
+/// does when the workspace path cannot be canonicalized.
+pub fn approved_task_file(data_dir: &Path, workspace_path: &Path) -> Result<PathBuf, TaskError> {
+    approved_task_path(data_dir, workspace_path)
 }
 
 fn read_goal(file_path: &Path) -> Result<ProjectGoal, GoalError> {

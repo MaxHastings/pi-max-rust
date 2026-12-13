@@ -47,6 +47,18 @@ required-features = ["macos-review"]
 name = "review_direction_window"
 required-features = ["macos-review"]
 
+# The approved-task search example takes the phrase of the approved task straight from the
+# Start task window into the read-only project-wide search, shows every hit as
+# `<path>:<line>: <source line>` in the search window, and writes only the approved-task file,
+# so the directions directory keeps holding only the direction and the task. A consent window
+# names the exact search term - searched as one literal phrase, punctuation included - and the
+# exact task file under its own Search and save button before either happens; Cancel or a task
+# with no quoted term keeps the previously saved task and searches nothing, and a task saved
+# while that window is open is kept rather than overwritten. It needs only the native window.
+[[example]]
+name = "search_approved_task"
+required-features = ["macos-review"]
+
 # The search example looks up one phrase across a whole project (no file name), keeps the phrase and
 # every match location in the window only - nothing about either is printed in the terminal - shows
 # the matching source lines read-only in the native window, once each; no-matches and Cancel are both

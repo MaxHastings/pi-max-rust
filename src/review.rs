@@ -113,6 +113,42 @@ pub fn review_draft_for_file(target: &ChangeTarget<'_>, draft: Draft) -> Option<
     show_draft(&message, &informative, draft)
 }
 
+/// What the task-search draft window says about what Start task does and does not
+/// do.
+///
+/// The standalone [`APPROVAL_NOTE`] claims "no file changes", which is wrong once a
+/// caller saves the approved task after this window: this note instead says the
+/// approval itself writes nothing and points at the next window, where the exact
+/// search term and the exact task file are named before anything is written.
+const TASK_SEARCH_NOTE: &str =
+    "Start task only approves this task: no command runs and nothing is written yet. The next \
+     window shows the exact search term and the exact task file that would be saved, and only \
+     that window's approval searches or writes. Cancel or Escape here approves nothing.";
+
+/// Review a draft whose approval leads to a named search and a task save, in a
+/// native macOS window, blocking the calling main thread.
+///
+/// Same window as [`review_draft`] - Cancel first as the Escape target, Start task
+/// second, editor focused, edits kept after a refused approval - with the
+/// task-search note below: the approval writes nothing by itself, and the
+/// following consent window ([`review_task_search_consent`]) is where the reviewer
+/// sees the exact search term and the exact task file before anything is searched
+/// or saved. That is what keeps this window's wording honest where the caller does
+/// save the task, which the standalone note's "no file changes" claim does not.
+///
+/// Answers are the same: `Some(approved)` only from an explicit Start task click,
+/// `None` for Cancel, Escape and off the main thread. Nothing is executed, and no
+/// file is read or written here.
+pub fn review_draft_for_task_search(draft: Draft) -> Option<ApprovedTask> {
+    let explanation = draft.explanation().to_owned();
+    let informative = if explanation.trim().is_empty() {
+        TASK_SEARCH_NOTE.to_owned()
+    } else {
+        format!("{explanation}\n\n{TASK_SEARCH_NOTE}")
+    };
+    show_draft("Start task proposes a search.", &informative, draft)
+}
+
 /// The editable draft window itself, with `message` as the headline and
 /// `informative` as the body.
 ///
@@ -341,6 +377,148 @@ pub fn review_search(needle: &str, matches: &[SearchMatch]) -> Option<()> {
     raise(&alert.window());
 
     // Only the explicit Done click acknowledges; everything else returns None.
+    if alert.runModal() == NSAlertSecondButtonReturn {
+        Some(())
+    } else {
+        None
+    }
+}
+
+/// The button the consent window acts on. The wording below names the action by
+/// this exact title, and the window builds its button from the same constant, so
+/// the text can never describe a button the window does not have.
+const CONSENT_GO_BUTTON: &str = "Search and save";
+
+/// What the save-and-search consent window says: the exact term that would be
+/// searched and the exact file that would be written, before either happens.
+///
+/// `replacing` picks the honest verb - "replaces" when a task is already saved at
+/// that path, "writes" when the file is new - so the reviewer knows whether the
+/// earlier task is being overwritten. The action is named by
+/// the constant `CONSENT_GO_BUTTON`, the window's own button title, so the wording cannot
+/// describe a button the window does not have. The term appears verbatim and
+/// quoted, and the body says it is searched as one literal phrase: every
+/// character counts, punctuation included, so a term written `shortcut|hotkey` is
+/// looked for as typed and not as alternatives, and the click is not claimed to
+/// carry out anything else the task asks for. The body then says what Cancel
+/// accepts: the task saved so far is kept, nothing is searched and nothing is
+/// written. Split out from [`review_task_search_consent`] so the wording is
+/// testable without a window.
+pub fn task_search_consent_texts(
+    task_file: &Path,
+    needle: &str,
+    replacing: bool,
+) -> (String, String) {
+    let resolved = task_file.display().to_string();
+    let save_line = if replacing {
+        format!("{CONSENT_GO_BUTTON} replaces the task already saved at {resolved}.")
+    } else {
+        format!("{CONSENT_GO_BUTTON} writes this task at {resolved}.")
+    };
+    (
+        format!("{CONSENT_GO_BUTTON}: search \"{needle}\", save the task."),
+        format!(
+            "{CONSENT_GO_BUTTON} looks for \"{needle}\" as one literal phrase, exactly as typed - \
+             punctuation included - so \"shortcut|hotkey\" is searched as written, not as \
+             alternatives, case-sensitively and read-only. {save_line} Nothing is executed and \
+             nothing leaves this machine.
+
+\
+             Cancel or Escape keeps the task saved so far and ends the run: nothing is searched \
+             and nothing is written.",
+            save_line = save_line
+        ),
+    )
+}
+
+/// Ask before the read-only search and the one approved-task write, blocking the
+/// calling main thread.
+///
+/// The window names the exact term the search will use and the exact task file the
+/// save will replace, and it names the action by this window's own button title
+/// ([`task_search_consent_texts`]), named by the window's own button title, so nothing runs before
+/// the reviewer has seen both. `Some(())` comes only from an explicit Search and
+/// save click; Cancel, Escape, the window close and running off the main thread
+/// return `None`, and the caller then keeps the previously saved task and ends the
+/// run. Nothing is read, written or executed here: this is only the signal to act.
+pub fn review_task_search_consent(task_file: &Path, needle: &str, replacing: bool) -> Option<()> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here.
+    prepare_application(&app);
+
+    let (message, informative) = task_search_consent_texts(task_file, needle, replacing);
+    let alert = NSAlert::new(mtm);
+    // Warning, not informational: this click overwrites a saved task.
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setInformativeText(&NSString::from_str(&informative));
+
+    // Cancel first, so it is the default button and the Escape target; the search
+    // and the save need their own explicit click.
+    let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _go: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str(CONSENT_GO_BUTTON));
+
+    alert.layout();
+    raise(&alert.window());
+
+    if alert.runModal() == NSAlertSecondButtonReturn {
+        Some(())
+    } else {
+        None
+    }
+}
+
+/// The words the stop window uses when the approved task file changed while the
+/// consent window was open: the approved task was not saved, the task saved
+/// meanwhile is still on disk, and nothing was searched. Split out so it is
+/// testable without a window.
+pub fn consent_stale_texts(task_file: &Path) -> (String, String) {
+    (
+        "Stopped before saving and searching.".to_string(),
+        format!(
+            "The approved task file changed while you were deciding, so the task you approved was \
+             not saved: {resolved} still holds the task saved meanwhile, and nothing was \
+             searched. Nothing was executed and nothing else was written.
+
+\
+             Done or Cancel closes this window. Start the run again to save your task.",
+            resolved = task_file.display()
+        ),
+    )
+}
+
+/// Report that the consent window could not be acted on because the approved task
+/// file changed while the reviewer decided, blocking the calling main thread.
+///
+/// The consent window blocks the main thread, so another run or process can save a
+/// task while the reviewer is reading it. Writing then would destroy that task, so
+/// the caller stops instead: this window ([`consent_stale_texts`]) names the task
+/// file, says the approved task was not saved, that the task saved meanwhile is
+/// still there and that nothing was searched. Both buttons only close it, and
+/// `None` comes back off the main thread. Nothing is read, written or executed
+/// here: this is only the report.
+pub fn review_consent_stale(task_file: &Path) -> Option<()> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as every other window here.
+    prepare_application(&app);
+
+    let (message, informative) = consent_stale_texts(task_file);
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&message));
+    alert.setInformativeText(&NSString::from_str(&informative));
+
+    // Both buttons only close the window: the run has already stopped.
+    let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _done: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Done"));
+
+    alert.layout();
+    raise(&alert.window());
+
     if alert.runModal() == NSAlertSecondButtonReturn {
         Some(())
     } else {
@@ -2866,6 +3044,122 @@ mod tests {
         // Still short enough to read under the editor without pushing the buttons
         // off screen.
         assert!(informative.chars().count() <= 300, "{informative}");
+    }
+
+    /// The consent wording is what makes the save visible: the exact term, the
+    /// exact file, whether that file is being replaced, and what Cancel keeps.
+    #[test]
+    fn the_consent_window_names_the_term_and_the_file_before_either_happens() {
+        let file = Path::new("/tmp/demo/data/project-directions/ab12.approved-task.json");
+        let (headline, body) = task_search_consent_texts(file, "search_workspace_text", true);
+        // The term is shown verbatim, and so is the file that will be written.
+        assert!(headline.contains("search_workspace_text"), "{headline}");
+        assert!(body.contains("search_workspace_text"), "{body}");
+        assert!(
+            body.contains("/tmp/demo/data/project-directions/ab12.approved-task.json"),
+            "{body}"
+        );
+        // An existing task is overwritten, and that is said plainly.
+        assert!(body.contains("replaces the task already saved"), "{body}");
+        // Nothing runs and nothing leaves the machine before the click.
+        assert!(body.contains("Nothing is executed"), "{body}");
+        assert!(body.contains("nothing leaves this machine"), "{body}");
+        // Cancelling keeps the task saved so far and writes nothing.
+        assert!(
+            body.contains("Cancel or Escape keeps the task saved so far"),
+            "{body}"
+        );
+        assert!(body.contains("nothing is searched"), "{body}");
+        assert!(body.contains("nothing is written"), "{body}");
+        // The window stays readable under the buttons.
+        assert!(body.chars().count() <= 500, "{body}");
+    }
+
+    /// The reported problem: the body described an "Approve" click while the only
+    /// acting button is "Search and save". The wording names that button, and it
+    /// says the term is one literal phrase - punctuation included, not alternatives.
+    #[test]
+    fn the_consent_body_names_its_own_button_and_one_literal_phrase() {
+        let file = Path::new("/tmp/demo/data/project-directions/ab12.approved-task.json");
+        let (headline, body) = task_search_consent_texts(file, "shortcut|hotkey", true);
+        // The action is named by the button that exists.
+        assert_eq!(CONSENT_GO_BUTTON, "Search and save");
+        assert!(body.contains(CONSENT_GO_BUTTON), "{body}");
+        assert!(
+            headline.contains("Search and save: search \"shortcut|hotkey\", save the task."),
+            "{headline}"
+        );
+        // No other button is claimed.
+        assert!(!body.contains("Approve"), "{body}");
+        // One literal phrase, punctuation included, and no claim of alternation.
+        assert!(body.contains("one literal phrase"), "{body}");
+        assert!(body.contains("punctuation included"), "{body}");
+        assert!(body.contains("not as alternatives"), "{body}");
+        assert!(body.contains("shortcut|hotkey"), "{body}");
+        // The click is the search and this one save, nothing more.
+        assert!(body.contains("Nothing is executed"), "{body}");
+        // The literal-phrase sentence is what makes this body longer than the
+        // other windows', so its cap sits just above the current length.
+        assert!(body.chars().count() <= 500, "{body}");
+    }
+
+    /// The window shown when the task file moved while the consent window was open:
+    /// the approved task was not saved, the task saved meanwhile is still there, and
+    /// nothing was searched.
+    #[test]
+    fn the_stop_window_keeps_the_newer_task_and_claims_no_search() {
+        let file = Path::new("/tmp/demo/data/project-directions/ab12.approved-task.json");
+        let (headline, body) = consent_stale_texts(file);
+        assert_eq!(headline, "Stopped before saving and searching.");
+        // The file is named once, and the newer task is what it holds.
+        assert!(body.contains("ab12.approved-task.json"), "{body}");
+        assert!(
+            body.contains("still holds the task saved meanwhile"),
+            "{body}"
+        );
+        // The approved task was not saved, and nothing was searched.
+        assert!(body.contains("was not saved"), "{body}");
+        assert!(body.contains("nothing was searched"), "{body}");
+        assert!(body.contains("Nothing was executed"), "{body}");
+        assert!(body.chars().count() <= 400, "{body}");
+    }
+
+    #[test]
+    fn a_first_save_is_not_described_as_an_overwrite() {
+        let file = Path::new("/tmp/demo/data/project-directions/ab12.approved-task.json");
+        let (_, body) = task_search_consent_texts(file, "needle", false);
+        assert!(
+            body.contains("Search and save writes this task at"),
+            "{body}"
+        );
+        assert!(!body.contains("replaces"), "{body}");
+    }
+
+    /// The task-search draft window must not claim "no file changes": the caller
+    /// saves the task after this window, and the note points at the window that
+    /// names the term and the file instead.
+    #[test]
+    fn the_task_search_draft_window_does_not_claim_no_file_changes() {
+        assert!(
+            !TASK_SEARCH_NOTE.contains("no file changes"),
+            "{TASK_SEARCH_NOTE}"
+        );
+        // It says what the approval does not do, and where the write is confirmed.
+        assert!(
+            TASK_SEARCH_NOTE.contains("nothing is written yet"),
+            "{TASK_SEARCH_NOTE}"
+        );
+        assert!(
+            TASK_SEARCH_NOTE.contains("search term"),
+            "{TASK_SEARCH_NOTE}"
+        );
+        assert!(TASK_SEARCH_NOTE.contains("task file"), "{TASK_SEARCH_NOTE}");
+        assert!(
+            TASK_SEARCH_NOTE.contains("Cancel or Escape"),
+            "{TASK_SEARCH_NOTE}"
+        );
+        // It is not the standalone wording, so the two flows do not drift together.
+        assert_ne!(TASK_SEARCH_NOTE, APPROVAL_NOTE);
     }
 
     #[test]
