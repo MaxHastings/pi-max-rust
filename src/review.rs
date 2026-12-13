@@ -4,6 +4,11 @@
 //! standard AppKit `NSAlert` whose accessory view is a scrollable plain
 //! `NSTextView`. It blocks the calling main thread until the user chooses.
 //!
+//! [`review_change`] shows a second window for one proposed change: a
+//! read-only diff with no default button, where Cancel is only the cancel
+//! button and the Escape target, and approval needs an explicit Approve click.
+//! It reads and writes no file.
+//!
 //! The window only offers approval: the message text states that Start task
 //! approves the task and that nothing is executed here. The proposal
 //! explanation is shown separately from the editable text, and the approved text
@@ -99,6 +104,84 @@ pub fn review_draft(mut draft: Draft) -> Option<ApprovedTask> {
             Err(err) => show_feedback(&mtm, &format!("{err}\n\nYour edits were kept.")),
         }
     }
+}
+
+/// What the change-review window says about what approving and cancelling do.
+const CHANGE_NOTE: &str =
+    "Approve accepts this change. Cancel or Escape accepts nothing and changes nothing.";
+
+/// Review a proposed change shown as a read-only diff in a native macOS window,
+/// blocking the calling main thread.
+///
+/// The `diff` text is displayed exactly as given in a non-editable text view, so
+/// the reviewer sees the proposed change without anything here rewriting it.
+/// This window has no default button: Cancel is only the cancel button and the
+/// Escape target, and Return activates no button and leaves the window open.
+/// Approval needs an explicit click on Approve; only that click returns
+/// `Some(())`. Cancel, Escape, closing the window and running off the main
+/// thread all return `None`. Nothing is executed and no file is read or written
+/// here: the result is only a signal for the caller to act on.
+pub fn review_change(diff: &str) -> Option<()> {
+    // AppKit windows have to be built on the main thread; off it, show nothing.
+    let mtm = MainThreadMarker::new()?;
+    // The shared application owns the modal loop the alert runs in.
+    let app = NSApplication::sharedApplication(mtm);
+    // Same foreground setup as [`review_draft`], so the window is visible and
+    // takes keyboard focus even from a terminal launch.
+    prepare_application(&app);
+
+    let scroll_view = diff_view(&mtm, diff);
+
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(CHANGE_NOTE));
+    alert.setAccessoryView(Some(&scroll_view));
+
+    // Cancel is the cancel button and the Escape target; this window has no
+    // default button, so Return activates nothing and the window stays open.
+    // Approve needs an explicit click. The key equivalents AppKit assigns during
+    // `layout` are left alone: an earlier attempt to give Cancel the Return
+    // equivalent replaced the Escape one it already had and broke Escape without
+    // making Return work, so no button is rebound here.
+    let _cancel: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let _approve: Retained<NSButton> = alert.addButtonWithTitle(&NSString::from_str("Approve"));
+
+    // Size the alert, then bring its window front as the key window before the
+    // modal loop starts, exactly as [`review_draft`] does.
+    alert.layout();
+    raise(&alert.window());
+
+    // Only the explicit Approve click approves; everything else - Cancel, Return,
+    // the window close and Escape - returns None and changes nothing.
+    if alert.runModal() == NSAlertSecondButtonReturn {
+        Some(())
+    } else {
+        None
+    }
+}
+
+/// A scrollable read-only text view showing `diff` unchanged, returned as the
+/// scroll view for the alert's accessory. The view is not editable and no
+/// substitution settings apply, so what is shown is exactly the diff text.
+fn diff_view(mtm: &MainThreadMarker, diff: &str) -> Retained<NSScrollView> {
+    let text_view = NSTextView::new(*mtm);
+    // Plain text only, and read-only: nothing typed or substituted here.
+    text_view.setRichText(false);
+    text_view.setEditable(false);
+    text_view.setString(&NSString::from_str(diff));
+    text_view.setMinSize(EDITOR_MIN);
+    text_view.setMaxSize(EDITOR_MAX);
+    text_view.setVerticallyResizable(true);
+    text_view.setHorizontallyResizable(false);
+    text_view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    text_view.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), EDITOR_MIN));
+
+    let scroll_view = NSScrollView::new(*mtm);
+    scroll_view.setBorderType(NSBorderType::NoBorder);
+    scroll_view.setHasVerticalScroller(true);
+    scroll_view.setDocumentView(Some(&text_view));
+    scroll_view.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), EDITOR_MIN));
+    scroll_view
 }
 
 /// Make the shared application an ordinary foreground app so its windows are

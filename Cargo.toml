@@ -35,6 +35,11 @@ required-features = ["chat", "macos-review"]
 name = "propose_file_edit"
 required-features = ["chat"]
 
+# The change-review example needs only the native window.
+[[example]]
+name = "review_change"
+required-features = ["macos-review"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Minimal features: just what an NSAlert with a scrollable plain NSTextView
 # needs, plus the activation policy and window access that make the alert take
