@@ -15,10 +15,7 @@ pub(super) struct Plan<'a> {
 
 fn failure(e: GoalError) -> String {
     match e {
-        GoalError::Conflict(_) => {
-            "The saved plan changed. Copy your draft and reopen the project to see the latest plan."
-                .into()
-        }
+        GoalError::Conflict(_) => "Another save is in progress. Try again.".into(),
         GoalError::Invalid => "The saved plan is unreadable. It was left unchanged.".into(),
         GoalError::Io(e) => format!("Could not access this plan: {e}"),
     }
@@ -66,8 +63,15 @@ impl<'a> Plan<'a> {
         if text.encode_utf16().count() > MAX_EXCERPT_LENGTH {
             return Err("Plan exceeds 16,000 UTF-16 units.".into());
         }
-        self.note =
-            save_record(self.path.clone(), self.profile, text, revision).map_err(failure)?;
+        self.note = match save_record(self.path.clone(), self.profile, text, revision) {
+            Ok(note) => note,
+            Err(GoalError::Conflict(crate::STALE_REVISION)) => {
+                return Ok(
+                    json!({"conflict":"stale","error":"The saved plan changed. Compare it with your draft before saving."}),
+                );
+            }
+            Err(e) => return Err(failure(e)),
+        };
         Ok(self.fields())
     }
     pub(super) fn include(&self, prompt: &mut String, revision: &str) -> Result<(), String> {
@@ -93,7 +97,10 @@ mod tests {
         assert!(!open().path.exists());
         let note = "Decision\n Next: </saved_plan>\n";
         open().save(note, &initial).unwrap();
-        assert!(stale.save("lost update", &initial).is_err());
+        let conflict = stale.save("lost update", &initial).unwrap();
+        assert_eq!(conflict["conflict"], "stale");
+        assert!(conflict["error"].is_string());
+        assert!(conflict.get("revision").is_none());
         assert!(open().include(&mut String::new(), &initial).is_err());
         assert_eq!(open().note.text, note);
         assert_eq!(Plan::open(p.path(), b.path()).unwrap().note.text, "");

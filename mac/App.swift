@@ -43,13 +43,27 @@ private struct PlanEditor: View {
     @Binding var plan: Fields
     @State var planDraft: String
     @State private var planError = ""
+    private enum Mode { case editing, stale, comparing }
+    @State private var mode = Mode.editing
     @Environment(\.dismiss) private var dismiss
     private var planText: String { plan["text"] ?? "" }
+
+    private func comparePlan() {
+        let latest = call(["op": "read_plan", "root": root])
+        if let message = latest["error"] { planError = message; return }
+        plan = latest
+        planError = ""
+        mode = .comparing
+    }
 
     private func savePlan() {
         let result = call(["op": "save_plan", "root": root, "text": planDraft,
                            "revision": plan["revision"] ?? ""])
-        if let message = result["error"] { planError = message; return }
+        if let message = result["error"] {
+            planError = message
+            if result["conflict"] == "stale" { mode = .stale }
+            return
+        }
         plan = result
         dismiss()
     }
@@ -57,7 +71,15 @@ private struct PlanEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Project plan").font(.title2.bold())
-            Text("Only the text below will be kept on this Mac. Remove anything private. Saving sends nothing and approves no work.")
+            Text("Saving keeps only your draft on this Mac. Remove anything private. Nothing is sent or approved.")
+            if mode == .comparing {
+                Text("Saved version").font(.headline)
+                ScrollView {
+                    Text(verbatim: planText.isEmpty ? "No saved plan" : planText)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.padding(8).frame(height: 110).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                Text("Your draft").font(.headline)
+            }
             TextEditor(text: $planDraft).font(.body).padding(10)
                 .background(.background, in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityLabel("Plan text")
@@ -65,14 +87,18 @@ private struct PlanEditor: View {
                 .foregroundStyle(.secondary).font(.caption)
             if !planError.isEmpty { Text(planError).foregroundStyle(.red) }
             HStack {
-                if !planText.isEmpty { Text("Replaces the previous plan.").foregroundStyle(.secondary) }
+                if !planText.isEmpty && mode != .stale { Text("Replaces the saved version.").foregroundStyle(.secondary) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(planText.isEmpty ? "Save plan" : "Replace plan", action: savePlan)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(planDraft == planText || planDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if mode == .stale {
+                    Button("Compare with saved plan", action: comparePlan).buttonStyle(.borderedProminent)
+                } else {
+                    Button(planText.isEmpty ? "Save plan" : "Replace plan", action: savePlan)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(planDraft == planText || planDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
-        }.padding(24).frame(width: 625, height: 475)
+        }.padding(24).frame(width: 625, height: mode == .comparing ? 560 : 475)
     }
 
 }

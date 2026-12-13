@@ -49,7 +49,10 @@ so only use it on a trusted connection with non-sensitive project information.
 Write a plan or choose Use as plan on a completed reply. Edit the text and
 check the displayed local destination. Save plan keeps just that note for the
 project. Replace plan replaces it after a revision check. Cancel discards the
-draft. The plan is plain text inside a private JSON record in the same app
+draft. If another save intervenes, choose Compare with saved plan. Your
+draft stays editable beneath a read-only copy of the saved version. Combine
+the parts you want manually and choose Replace plan to save. A further
+change requires another comparison. The plan is plain text inside a private JSON record in the same app
 profile as Direction. It grants no approval to edit files or run commands.
 
 View plan shows the full note after reopening. Build from plan includes that
