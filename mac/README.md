@@ -65,7 +65,11 @@ dist during traversal. Narrow the folder if the scan exceeds 500 entries,
 or filter by extension if the request exceeds 16,000 bytes.
 
 Use **Review source files** to search across folders without a preliminary
-model request. Nothing is selected by default. Review the list, exclude
+model request. Nothing is selected by default. **Filter paths** narrows
+the list locally. **Select matches** adds the visible files to your
+selection. The total includes selected files outside the filter. Choose
+**Show all** to review them or **Clear selection** to deselect all files.
+Review the list, exclude
 sensitive files and choose **Read selected locally** for up to 96 files
 and 2 MiB in total. Files over 512 KiB and empty files are omitted from
 both lists. Narrow the selection if its names leave too little room for

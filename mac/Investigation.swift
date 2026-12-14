@@ -81,6 +81,7 @@ struct InvestigationSheet: View {
 
     @State private var catalog: Fields = [:]
     @State private var choices: [[String]] = []
+    @State private var pathFilter = ""
     @State private var selected = Set<String>()
     @State private var suggesting = false
 
@@ -136,6 +137,9 @@ struct InvestigationSheet: View {
         let maxFiles = Int(catalog["maxFiles"] ?? "") ?? 0
         let maxBytes = Int(catalog["maxBytes"] ?? "") ?? 0
         let local = catalog["prompt"] == nil
+        let visible = choices.indices.filter { !local || pathFilter.isEmpty || choices[$0][1].localizedCaseInsensitiveContains(pathFilter) }
+        let matches = Set(visible.map { choices[$0][0] })
+        let hidden = selected.subtracting(matches).count
         let overLimit = local && (selected.count > maxFiles || selectionBytes > maxBytes)
         VStack(alignment: .leading, spacing: 12) {
             if suggesting {
@@ -157,8 +161,20 @@ struct InvestigationSheet: View {
                     Text("Choose a source scope").font(.title2.bold())
                     Text("Nothing sent. Select only files Qwen may search. Review their contents locally before deciding what to share.")
                     HStack {
-                        Button("Select all") { selected = Set(choices.map { $0[0] }) }
-                        Button("Clear selection") { selected.removeAll() }
+                        TextField("Filter paths", text: $pathFilter).accessibilityLabel("Filter paths")
+                        if !pathFilter.isEmpty {
+                            Button("Show all") { pathFilter = "" }
+                        }
+                        Button(pathFilter.isEmpty ? "Select all" : "Select matches") {
+                            selected.formUnion(matches)
+                        }.disabled(matches.isEmpty)
+                        Button("Clear selection") { selected.removeAll() }.disabled(selected.isEmpty)
+                    }
+                    HStack {
+                        Text("\(visible.count) shown")
+                        if hidden > 0 {
+                            Text("\(hidden) selected outside this filter").bold().foregroundStyle(.orange)
+                        }
                         Spacer()
                         Text("\(selected.count) of \(choices.count) files · \(selectionBytes) bytes")
                     }
@@ -171,7 +187,8 @@ struct InvestigationSheet: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading) {
-                        ForEach(choices.indices, id: \.self) { i in
+                        if visible.isEmpty { Text("No matching paths.").foregroundStyle(.secondary) }
+                        ForEach(visible, id: \.self) { i in
                             let row = choices[i]
                             Toggle(isOn: Binding(get: { selected.contains(row[0]) }, set: { include in
                                 if include { selected.insert(row[0]) } else { selected.remove(row[0]) }
@@ -229,6 +246,7 @@ struct InvestigationSheet: View {
     private func clearCatalog() {
         catalog = [:]
         choices = []
+        pathFilter = ""
         selected = []
     }
 
