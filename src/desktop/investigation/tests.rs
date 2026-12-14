@@ -2671,7 +2671,14 @@ fn iterative_task_revisits_a_draft_after_inspecting_a_second_file() {
     let (fields, review) = task
         .run(&prompt, &scope, |sent, _, kind| {
             let (i, reply) = replies.next().unwrap();
-            assert_eq!(kind, Reply::Draft);
+            assert_eq!(
+                kind,
+                if matches!(i, 0 | 2 | 4 | 7) {
+                    Reply::Json
+                } else {
+                    Reply::Draft
+                }
+            );
             assert!(sent.starts_with(&prompt) && sent.len() <= INVESTIGATION_BYTES);
             match i {
                 2 => assert!(sent.contains("failed to parse")),
@@ -3037,5 +3044,56 @@ fn stopping_or_ending_a_paused_draft_does_not_send_or_write_again() {
             fs::read_to_string(root.join("a.rs")).unwrap(),
             "fn old() {}\n"
         );
+    }
+}
+
+#[test]
+fn restricted_reads_grant_only_the_lines_actually_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(
+        root.join("a.rs"),
+        "fn first() {}\nfn old() {}\nfn last() {}\n",
+    )
+    .unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let read = r#"{"lookup":["read",1,2,2]}"#;
+    let mut responses = [
+        read.to_owned(),
+        STAGE.replace("old", "last"),
+        STAGE.replace("fn added() {", "fn added() {}"),
+        FINISH.into(),
+    ]
+    .into_iter()
+    .enumerate();
+    let (fields, _) = task
+        .run(&prompt, &scope, |text, _, kind| {
+            let (index, next) = responses.next().unwrap();
+            match index {
+                0 | 3 => assert_eq!(kind, Reply::Json),
+                1 => {
+                    assert_eq!(kind, Reply::Draft);
+                    assert!(text.contains("lines 2–2") && text.contains("fn old()"));
+                    assert!(!text.contains("fn first()") && !text.contains("fn last()"));
+                }
+                2 => assert!(text.contains("Edit rejected")),
+                _ => unreachable!(),
+            }
+            Ok(next)
+        })
+        .unwrap();
+    assert_eq!(
+        fields["proposed"],
+        "fn first() {}\nfn added() {}\nfn last() {}\n"
+    );
+    for end in [json!(0), json!(1), json!("2"), json!(null), json!(true)] {
+        let mut evidence = Evidence::default();
+        assert!(Snapshot::lookup(
+            &task.snapshot.files,
+            &[json!("read"), json!(1), json!(2), end],
+            &mut evidence
+        )
+        .is_err());
+        assert!(evidence.excerpts.is_empty());
     }
 }

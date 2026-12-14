@@ -788,7 +788,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 }
                 String::from("Search")
             }
-            [kind, id, start] if kind == "read" => {
+            [kind, id, start, end @ ..] if kind == "read" && end.len() <= 1 => {
                 let index = |v: &Value| {
                     v.as_u64()
                         .and_then(|v| v.checked_sub(1))
@@ -797,7 +797,17 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 };
                 let file = index(id)?;
                 let (name, text) = files.get(file).ok_or("File outside reviewed scope.")?;
-                for (i, line) in text.lines().enumerate().skip(index(start)?) {
+                let first = index(start)?;
+                let count = match end.first() {
+                    Some(last) => {
+                        index(last)?
+                            .checked_sub(first)
+                            .ok_or("Reversed line range.")?
+                            + 1
+                    }
+                    None => usize::MAX,
+                };
+                for (i, line) in text.lines().enumerate().skip(first).take(count) {
                     if !add(file, i + 1, line) {
                         break;
                     }

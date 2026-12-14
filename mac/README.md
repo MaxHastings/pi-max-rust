@@ -156,7 +156,11 @@ attachments, source lines, current diffs and local Rust or JSON parse
 results. A parser cannot verify behavior.
 
 Up to 24 requests of 40,000 bytes each can start in five minutes. Each
-reply has a 3,600-token limit. Edits use literal SEARCH/REPLACE blocks
+read can request a short inclusive range or start at a line and continue
+to the result limit. Only returned lines are eligible for editing. Without
+a current direct read Native requests a JSON action with a 1,800-token
+limit. With a current read the limit is 3,600 tokens and Qwen can also
+propose edits. Edits use literal SEARCH/REPLACE blocks
 against the file version shown with the read. Other actions use JSON. After
 a truncated reply, Native may ask once for a smaller action. This and
 the optional transport retry count against the same request limit. A search hit alone cannot be
