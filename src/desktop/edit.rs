@@ -162,6 +162,7 @@ pub(super) struct Review {
     correction_target: Option<u64>,
     related: Option<Box<Review>>,
     retired: bool,
+    pub(super) interrupted: bool,
     pub(super) diff_only: bool,
     pub(super) include_feedback: bool,
     pub(super) include_removed: bool,
@@ -699,6 +700,7 @@ impl Edit {
             correction_target: None,
             related: None,
             retired: false,
+            interrupted: false,
             diff_only: false,
             include_feedback: false,
             include_removed: false,
@@ -718,7 +720,6 @@ impl Edit {
 
 // A draft can seed another explicitly authorized in-memory task. It carries
 // no approval, attachments, check result, edit ranges or old request.
-#[derive(Clone)]
 pub(super) struct Seed {
     pub file: String,
     original: String,
@@ -832,6 +833,12 @@ impl Review {
 
     pub(super) fn check_warning(&self) -> Option<String> {
         let mut warnings = Vec::new();
+        if self.interrupted {
+            warnings.push(
+                "Unfinished task · Only earlier staged edits are shown. Check for missing work."
+                    .to_owned(),
+            );
+        }
         for (checks, label) in [
             (&self.failed_checks, "Failed or interrupted"),
             (
@@ -937,6 +944,7 @@ impl Review {
         self.check_originals()?;
         revised.target.check()?;
         let rechecks = self.unresolved_checks();
+        revised.interrupted = self.interrupted;
         if self.selected().id != self.id {
             self.related = Some(Box::new(revised));
             // The first file still owns the joint approval and check.
@@ -1054,6 +1062,9 @@ impl Review {
         if self.proposed.editable.contains(&false) {
             fields["focused"] = json!("yes");
         }
+        if self.interrupted {
+            fields["interrupted"] = json!("yes");
+        }
         if let Some(warning) = self.check_warning() {
             fields["checkWarning"] = json!(warning);
         }
@@ -1103,6 +1114,7 @@ impl Review {
             "syntax",
             "diagnostic",
             "checkWarning",
+            "interrupted",
         ] {
             if input[key] != fields[key] {
                 return Err("The approval does not match the displayed proposal.".into());
@@ -2181,6 +2193,7 @@ mod tests {
             "syntax",
             "diagnostic",
             "checkWarning",
+            "interrupted",
         ] {
             let r = review();
             let mut input = r.fields();

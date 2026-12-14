@@ -1,5 +1,5 @@
 //! One task, one immutable disclosure scope. The working copy is in memory.
-//! Only a completed turn can yield a review. No command or save tools.
+//! Only complete edits reach review. No command or save tools.
 use super::{draft::Draft, Evidence, Pending, Reply, Snapshot};
 use crate::chat::stream::Failure;
 use crate::desktop::edit::{displayable, Edit, Review, Seed, Span};
@@ -195,10 +195,12 @@ impl Work<'_> {
         Ok(format!("Staged {name} · version {}{outcome}", version + 1))
     }
 
-    fn finish(self, explanation: &str) -> Result<Review, String> {
+    fn finish(self, explanation: Option<&str>) -> Result<Review, String> {
         let mut drafts = self.changes.into_values().map(|change| {
             let mut review = change.review;
-            review.explain(explanation);
+            if let Some(text) = explanation {
+                review.explain(text);
+            }
             review
         });
         let review = drafts.next().ok_or("No changes were staged.")?;
@@ -288,7 +290,7 @@ impl Pending {
         let mut status = String::from("Investigating the selected files");
         let mut retry = std::mem::take(&mut self.retry_interrupted);
         let mut attempt = 0;
-        while attempt < TURNS {
+        let (finish, interruption, evidence) = 'task: loop {
             let base = if attempt == 0 {
                 initial
             } else {
@@ -297,7 +299,7 @@ impl Pending {
             let prompt = work.prompt(base, attempt + 1, &status)?;
             let reply = loop {
                 if attempt >= TURNS || started.elapsed() >= WINDOW || prompt.len() > LIMIT {
-                    return Err("Task budget reached. No change submitted.".into());
+                    break 'task (None, Some("Task budget reached.".to_owned()), String::new());
                 }
                 attempt += 1;
                 let update = format!("Task {attempt} of {TURNS} · {status}\n");
@@ -308,14 +310,7 @@ impl Pending {
                         retry = false;
                         status = "Retrying interrupted request".into();
                     }
-                    Err(error) => {
-                        self.unfinished = work
-                            .changes
-                            .values()
-                            .flat_map(|c| c.review.seeds())
-                            .collect();
-                        return Err(error.to_string());
-                    }
+                    Err(error) => break 'task (None, Some(error.to_string()), prompt),
                 }
             };
             self.rows.completed = self.rows.excerpts.len();
@@ -329,23 +324,38 @@ impl Pending {
                     version,
                     edits,
                 } if !edits.is_empty() => status = work.stage(file, version, &edits)?,
-                Action::Finish { finish } if valid(&finish) => {
-                    let mut review = work.finish(&finish)?;
-                    review.prior_failures = std::mem::take(&mut self.rechecks);
-                    let mut fields = review.fields();
-                    fields["activity"] = json!(activity);
-                    fields["evidence"] = json!(prompt);
-                    return Ok((fields, Some(review)));
-                }
+                Action::Finish { finish } if valid(&finish) => break (Some(finish), None, prompt),
                 Action::Blocked { blocked } if valid(&blocked) => {
                     return Ok((
                         json!({"reply":blocked,"activity":activity,"evidence":prompt}),
                         None,
                     ))
                 }
-                _ => return Err("Incomplete task action. No change submitted.".into()),
+                Action::Blocked { .. } => return Err("Task blocked. No change submitted.".into()),
+                _ => {
+                    break (
+                        None,
+                        Some("Incomplete task action discarded.".to_owned()),
+                        prompt,
+                    )
+                }
             }
+        };
+        // Only already staged, locally validated edits can survive a provider
+        // interruption. The bridge drops the whole result on user cancellation.
+        if work.changes.is_empty() {
+            return Err(interruption.unwrap_or_else(|| "No changes were staged.".into()));
         }
-        Err("Task budget reached. No change submitted.".into())
+        let mut review = work.finish(finish.as_deref())?;
+        review.interrupted = interruption.is_some();
+        review.prior_failures = std::mem::take(&mut self.rechecks);
+        let mut fields = review.fields();
+        if let Some(reason) = interruption {
+            activity.push_str(&format!("Task interrupted · {reason}\n"));
+            fields["interruption"] = json!(reason);
+        }
+        fields["activity"] = json!(activity);
+        fields["evidence"] = json!(evidence);
+        Ok((fields, Some(review)))
     }
 }

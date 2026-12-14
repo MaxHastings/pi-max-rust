@@ -76,7 +76,6 @@ struct InvestigationSheet: View {
     @State private var related = false
     @State private var iterative = false
     @State private var continuing = false
-    @State private var unfinished = false
     @State private var error = ""
 
     @State private var catalog: Fields = [:]
@@ -280,7 +279,7 @@ struct InvestigationSheet: View {
                         Text(verbatim: priorNames).font(.callout.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(height: 100)
-                    if unfinished || replacement != nil {
+                    if replacement != nil {
                         Toggle("Continue from the unapproved drafts in memory", isOn: $continuing)
                             .onChange(of: continuing) {
                                 if continuing { iterative = true; carry = false }
@@ -314,7 +313,6 @@ struct InvestigationSheet: View {
                     .onAppear {
                         let result = call(["op":"task_files", "scope":reuse])
                         priorNames = result["names"] ?? ""
-                        unfinished = (Int(result["unfinished"] ?? "") ?? 0) > 0
                         error = result["error"] ?? ""
                     }
             }
@@ -353,7 +351,7 @@ struct InvestigationSheet: View {
                 if working {
                     let seconds = review["seconds"] ?? "0"
                     let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
-                    Text("Qwen can search, read and revise \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. No commands or writes. Review the result before testing or applying.")
+                    Text("Qwen can search, read and revise \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. No commands or writes. An interruption can leave earlier edits for review. Test or apply only after review.")
                     if review["resuming"] == "yes" {
                         Text("Starting with unapproved drafts. Inspect the originals, draft contents and first request below. Only a new review can approve a change.").bold()
                     }

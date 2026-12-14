@@ -2711,7 +2711,6 @@ fn iterative_authority_requires_current_reads_and_explicit_finish() {
         vec![LOOK, STAGE, r#"{"finish":"ok","command":"run"}"#],
         vec![LOOK, STAGE, r#"{"finish":"ok","finish":"duplicate"}"#],
         vec![LOOK, STAGE, r#"{"lookup":["read",3,1]}"#],
-        vec![LOOK, STAGE],
     ] {
         let (mut task, prompt, scope) = iterative_task(&root, false);
         let mut actions = script.into_iter();
@@ -2779,20 +2778,28 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
     fs::write(root.join("a.rs"), "fn original() {}\n").unwrap();
     let (mut task, prompt, scope) = iterative_task(&root, false);
     let mut actions = [LOOK, STAGE].into_iter();
-    assert!(task
+    let (partial, staged) = task
         .run(&prompt, &scope, |_, _, _| {
             actions
                 .next()
                 .map(String::from)
                 .ok_or_else(|| Failure::Stopped("Transport failed".into()))
         })
-        .is_err());
-    task.rows.retain_completed();
-    let record = task.into_record();
-    assert_eq!(record.unfinished.len(), 1);
+        .unwrap();
+    assert_eq!(partial["interrupted"], "yes");
+    assert!(partial["checkWarning"]
+        .as_str()
+        .unwrap()
+        .contains("Unfinished"));
+    assert!(partial["explanation"].is_null());
+    let staged = staged.unwrap();
+    let drafts = staged.seeds();
+    let mut missing = partial.clone();
+    missing["checkWarning"] = Value::Null;
+    assert!(staged.apply(&missing).is_err());
     let (mut next, initial, grant) = iterative_task(&root, false);
     let mut details = json!({"prompt":initial});
-    next.resume(&record.unfinished, &mut details).unwrap();
+    next.resume(&drafts, &mut details).unwrap();
     let prompt = details["prompt"].as_str().unwrap();
     assert!(prompt.contains("File 1 version 1") && prompt.contains("added()"));
     assert!(details["files"].as_str().unwrap().contains("Draft · a.rs"));
@@ -2818,6 +2825,7 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
         })
         .unwrap();
     assert!(review.is_some());
+    assert!(fields["interrupted"].is_null());
     assert_eq!(fields["proposed"], "fn fixed() {}\n");
     assert!(next.rows.excerpts.is_empty());
     assert_eq!(
@@ -2826,5 +2834,5 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
     );
     fs::write(root.join("a.rs"), "fn changed() {}\n").unwrap();
     let (mut stale, _, _) = iterative_task(&root, false);
-    assert!(stale.resume(&record.unfinished, &mut details).is_err());
+    assert!(stale.resume(&drafts, &mut details).is_err());
 }

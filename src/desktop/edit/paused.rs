@@ -84,6 +84,8 @@ struct Paused {
     transcript: String,
     history: String,
     unresolved: Vec<String>,
+    #[serde(default)]
+    interrupted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     correction: Option<Correction>,
 }
@@ -244,6 +246,7 @@ pub(in crate::desktop) fn handle(
                 .collect(),
             transcript: transcript.to_owned(),
             history: history.to_owned(),
+            interrupted: review.interrupted,
             unresolved: review
                 .unresolved_checks()
                 .into_iter()
@@ -307,6 +310,7 @@ pub(in crate::desktop) fn handle(
     if let Some(second) = paused.files.pop() {
         review = review.with_related(second.restore(root)?)?;
     }
+    review.interrupted = paused.interrupted;
     review.prior_failures = paused
         .unresolved
         .iter()
@@ -473,6 +477,7 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let profile = root.join("private");
         let mut pair = draft(&root, "a").with_related(draft(&root, "b")).unwrap();
+        pair.interrupted = true;
         pair.target.task_files = Some("old task grant".into());
         pair.record_check(
             &pair.id.to_string(),
@@ -513,6 +518,11 @@ mod tests {
         assert_ne!(restored["review"], fields["review"]);
         assert_eq!(restored["diff"], fields["diff"]);
         assert_eq!(restored["transcript"], "my task");
+        assert_eq!(restored["interrupted"], "yes");
+        assert!(restored["checkWarning"]
+            .as_str()
+            .unwrap()
+            .contains("Unfinished"));
         assert!(restored.get("taskFiles").is_none());
         assert!(restored["checkWarning"]
             .as_str()

@@ -26,7 +26,6 @@ pub(in crate::desktop) struct Pending {
     pub(super) iterative: bool,
     pub(super) initial: Option<String>,
     pub(super) staged: std::collections::BTreeMap<usize, super::agent::Change>,
-    pub(in crate::desktop) unfinished: Vec<crate::desktop::edit::Seed>,
 }
 
 pub(super) struct Draft {
@@ -68,7 +67,6 @@ impl Pending {
             retry_interrupted: false,
             initial: None,
             staged: Default::default(),
-            unfinished: Vec::new(),
             iterative: details["iterative"] == "yes",
             draft,
         }
@@ -77,7 +75,6 @@ impl Pending {
     pub fn into_record(self) -> super::TaskRecord {
         let mut record = self.snapshot.into_record(self.rows);
         record.rechecks = self.rechecks;
-        record.unfinished = self.unfinished;
         record
     }
 

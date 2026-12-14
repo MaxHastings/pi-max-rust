@@ -136,24 +136,28 @@ draft version. After edits, read results for that file expire. Older
 results can also expire to make room for new evidence. Only original
 source excerpts from completed calls can be reused for a later task.
 
-Stop, a blocker or an exhausted budget leaves no partial draft to apply.
-A completed draft opens ordinary review. Running a command on a retained
-copy, sending selected output, saving a review and applying a change are
-separate decisions. Reconsidering retires the previous proposal at send. No check result
-transfers to a replacement.
+A completed draft opens ordinary review. If a provider error, incomplete
+action or exhausted budget interrupts the task, Native can open the
+last staged edits with an **Unfinished task** warning. These changes
+may address only part of the request. No partial stream or rejected
+edit is included. Stop cancels the whole run. A blocker or an ambiguous
+action does not produce a review.
 
-If the provider fails after staging an edit, the latest task can keep
-its unfinished drafts in memory. Use **Retry proposal** to review the
-goal and file names. From a change review, use **Reconsider task** with
-feedback or an approved check excerpt. Both paths start from disk by
-default. To keep the existing changes, select **Continue from the
-unapproved drafts in memory**. Allow a second draft if needed. Read the
-same files locally and review the originals, drafts and new first request.
-The original bytes of each draft target must still match. Other files
-can have changed. No read permissions or check logs carry forward.
-Continuing needs a fresh approval and new reads before further edits.
-Switching projects or quitting loses unfinished work. A submitted
-proposal can be paused separately.
+Test a copy, inspect both the diff and full proposal, pause for later,
+discard, or approve the exact changes. An unfinished task stays labeled
+even after a successful check. A check does not establish completeness.
+Pausing stores a review locally only with your permission.
+
+To resume a draft or address a check failure across files, enter feedback
+or select a check excerpt and choose **Reconsider task**. Within the same
+session, select **Continue from the unapproved drafts in memory** to
+preserve the changes. By default Qwen starts from disk. Allow a second
+draft if needed. Read the same files locally and review the originals,
+drafts and first request. Original bytes of each target must still match.
+Other files may have changed. No editable ranges, check logs or prior
+approvals carry over. Sending retires the old review. A replacement needs
+its own checks and approval. Reopening a paused review clears the source
+selection, so a new investigation starts from disk.
 
 ## Create task
 
