@@ -695,7 +695,11 @@ Opening the plan does not read the files. For two files, Native reports
 each result separately. **Unavailable** means Native could not safely
 compare that file, for example because it is missing, linked or unreadable.
 The other result remains visible. All listed files must match to enable
-input comparison and linked checks. A match only describes those files
+input comparison and linked checks. Comparing inputs also rechecks the
+saved files. If a saved file changed or the comparison fails, the new
+result replaces the earlier match. Use **Compare locally** to check
+again. If only other inputs changed, the saved files still show a match
+and the input result reports the difference. A match only describes those files
 at the time of reading. It cannot prove who saved the fingerprints, that
 tests passed or that the rest of the project is unchanged.
 

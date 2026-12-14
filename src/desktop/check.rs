@@ -747,6 +747,10 @@ mod tests {
         assert!(!prompt.contains(&digest) && !saved.to_string().contains(&digest));
         let compare = || open().compare_inputs(&root, revision, file);
         assert_eq!(compare().unwrap()["matches"], "true");
+        fs::write(root.join(file), "changed after comparison").unwrap();
+        let stale = compare().unwrap_err();
+        assert!(stale.contains("File differs") && stale.contains("Input comparison skipped"));
+        fs::write(root.join(file), "after").unwrap();
         fs::write(root.join("Cargo.lock"), "different").unwrap();
         assert!(open().matches(&root, revision, file).unwrap());
         assert_eq!(compare().unwrap()["matches"], "false");

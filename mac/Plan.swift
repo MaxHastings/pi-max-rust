@@ -173,7 +173,15 @@ struct PlanComparison: View {
                 Text(swiftInputs ? "Compare visible Swift files and up to one bridging header in this folder. Reads up to 512 entries and 8 MiB locally. Excludes tools and SDKs." : "Compare Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches. Reads up to 512 entries and 8 MiB locally. Excludes tools and dependencies.")
                 Button(swiftInputs ? "Compare Swift inputs" : "Compare Cargo inputs") {
                     let reply = call(["op":"compare_inputs", "root":root, "file":file, "revision":revision])
-                    inputResult = reply["status"] ?? reply["error"] ?? "Comparison unavailable."
+                    // A successful input comparison rechecked the saved files.
+                    // Only the wider input set may have changed in that case.
+                    if let status = reply["status"], reply["error"] == nil {
+                        inputResult = status
+                    } else {
+                        matched = false
+                        inputResult = ""
+                        result = reply["error"] ?? "Comparison unavailable. Compare locally to try again."
+                    }
                 }
                 if !inputResult.isEmpty {
                     Text(verbatim: inputResult).bold().textSelection(.enabled)

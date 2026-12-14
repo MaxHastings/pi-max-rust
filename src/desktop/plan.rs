@@ -217,8 +217,11 @@ impl<'a> Plan<'a> {
             .inputs
             .as_ref()
             .ok_or("No input fingerprint saved.")?;
-        if !self.matches(root, revision, file)? {
-            return Err("The saved file differs. Review it before comparing other inputs.".into());
+        let (matched, status) = self.file_status(root, revision, file)?;
+        if !matched {
+            return Err(format!(
+                "{status}\nInput comparison skipped. Review the saved files first."
+            ));
         }
         let matches = inputs.matches(root, &comparison.file)?;
         let status = if inputs.swift {
@@ -235,6 +238,16 @@ impl<'a> Plan<'a> {
         Ok(json!({"status":status,"matches":matches.to_string()}))
     }
     pub(super) fn compare(&self, root: &Path, revision: &str, file: &str) -> Result<Value, String> {
+        let (matches, result) = self.file_status(root, revision, file)?;
+        Ok(json!({"status":result,"matches":matches.to_string()}))
+    }
+
+    fn file_status(
+        &self,
+        root: &Path,
+        revision: &str,
+        file: &str,
+    ) -> Result<(bool, String), String> {
         let readings = self.readings(root, revision, file)?;
         let matches = readings.iter().all(|row| row.matched == Ok(true));
         let result = if let [single] = readings.as_slice() {
@@ -257,7 +270,7 @@ impl<'a> Plan<'a> {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        Ok(json!({"status":result,"matches":matches.to_string()}))
+        Ok((matches, result))
     }
     pub(super) fn save(mut self, text: &str, revision: &str) -> Result<Value, String> {
         if text.trim().is_empty() {
@@ -374,13 +387,24 @@ mod tests {
                 file: "second.rs".into(),
                 digest: crate::sha256_hex(b"two"),
             }),
-            inputs: None,
+            inputs: Some(super::super::check::CheckedInputs {
+                digest: crate::sha256_hex(b"checked inputs"),
+                library_only: false,
+                success: true,
+                swift: false,
+            }),
         });
         let label = "first.rs\nsecond.rs";
         let check = |expected: &str, matched: bool| {
             let result = window_fields(plan.compare(&root, &plan.note.revision, label).unwrap());
             assert_eq!(result["status"], expected);
             assert_eq!(result["matches"], matched.to_string());
+            if !matched {
+                let error = plan
+                    .compare_inputs(&root, &plan.note.revision, label)
+                    .unwrap_err();
+                assert!(error.contains(expected) && error.contains("Input comparison skipped"));
+            }
             assert_eq!(
                 plan.matches(&root, &plan.note.revision, label)
                     .unwrap_or(false),
