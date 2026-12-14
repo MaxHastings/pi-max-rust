@@ -87,6 +87,7 @@ private struct ReviewEditor: View {
 
     @State private var section = "diff"
     @State private var second = false
+    @State private var reviewedSecond = false
     private var paired: Bool { fields["companion"] != nil }
     private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
     @State private var includeFeedback = false
@@ -99,6 +100,11 @@ private struct ReviewEditor: View {
     @State private var outbound: Fields?
 
     private var applyTitle: String {
+        if paired {
+            if checkWarning != nil { return "Apply both despite failed check" }
+            if fields["diagnostic"] != nil || companion(fields)?["diagnostic"] != nil { return "Apply both despite syntax error" }
+            return completedCheck.isEmpty ? "Apply both without a check" : "Apply both reviewed files"
+        }
         if checkWarning != nil { return "Apply despite failed check" }
         if fields["diagnostic"] != nil { return "Apply despite syntax error" }
         if completedCheck.isEmpty {
@@ -174,6 +180,7 @@ private struct ReviewEditor: View {
                         Text("File 1").tag(false)
                         Text("File 2").tag(true)
                     }.pickerStyle(.segmented).frame(width: 175)
+                        .onChange(of: second) { if second && companion(fields) != nil { reviewedSecond = true } }
                 } else {
                     Text("Review file change").font(.title2.bold())
                 }
@@ -251,7 +258,7 @@ private struct ReviewEditor: View {
                     Label(checkWarning, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.bold()).foregroundStyle(.red)
                 }
-                Text(paired ? "Review and check both files together. No changes will be applied." : "Apply replaces this file in your project. No commands or tests will run.")
+                Text(paired ? "Apply replaces both files in order. If the second save fails, the first may already be on disk. No commands run." : "Apply replaces this file in your project. No commands or tests will run.")
             }
             HStack {
                 Button("Discard change") { decide(false, nil) }.keyboardShortcut(.cancelAction)
@@ -267,7 +274,9 @@ private struct ReviewEditor: View {
                 }
                 Spacer()
                 if paired {
-                    Text("Check on a separate copy").foregroundStyle(.secondary)
+                    if !reviewedSecond { Text("Review File 2 to continue").foregroundStyle(.secondary) }
+                    Button(applyTitle) { decide(true, checkWarning) }
+                        .disabled(!reviewedSecond).buttonStyle(.borderedProminent)
                 } else if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
                     Button(applyTitle) { decide(true, checkWarning) }.buttonStyle(.borderedProminent)
                 } else {
@@ -440,7 +449,7 @@ private struct Workspace: View {
                 Button("Build from plan") { prepare("Resume") }.disabled(dirty || saved.isEmpty)
             }
             if plan["comparison"] != nil {
-                Button("Compare saved file…") { comparingFile = true }
+                Button(plan["comparison"]?.contains("\n") == true ? "Compare saved files…" : "Compare saved file…") { comparingFile = true }
             }
         }.disabled(busy || editingFile || !answer.isEmpty)
     }
@@ -468,10 +477,12 @@ private struct Workspace: View {
         if apply {
             var input = review.fields
             input["op"] = "apply"
+            if input["companion"] != nil { input["approveBoth"] = "yes" }
             input["checkWarning"] = warning
             let result = call(input)
             if let failure = result["error"] {
                 turns[review.index].failure = failure
+                turns[review.index].finishProposal("Save not verified · " + failure)
             } else {
                 let moment = result["verifiedAt"].flatMap { TimeInterval($0) }.map {
                     Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .standard)
@@ -561,6 +572,11 @@ private struct Workspace: View {
 
     private func correct(_ file: String, output: String, originalRequest: String?) {
         clearEdit()
+        if file.contains("\n") {
+            let goal = originalRequest ?? "Fix the reported failure while preserving unrelated work."
+            investigation = InvestigationDraft(text: goal, task: true, output: output)
+            return
+        }
         target = file
         focus = ""
         editingFile = true
@@ -682,7 +698,11 @@ private struct Workspace: View {
                 let suggestion = result["reply"].map { "Qwen’s suggestion · " + $0 + "\n\n" } ?? ""
                 turns[index].response = suggestion + description + (result["path"] ?? "") + "\n" + diff + syntax
                 if let other = companion(result) {
-                    turns[index].response += "\n\n" + (other["path"] ?? "") + "\n" + (other["diff"] ?? "")
+                    let explanation = other["explanation"].map { "Qwen’s explanation · " + $0 + "\n" } ?? ""
+                    turns[index].response += "\n\n" + explanation + (other["path"] ?? "") + "\n" + (other["diff"] ?? "")
+                    if let more = other["explanation"] {
+                        turns[index].explanation = [result["explanation"], more].compactMap { $0 }.joined(separator: "\n")
+                    }
                 }
                 canReply = false
                 newQuestion = false

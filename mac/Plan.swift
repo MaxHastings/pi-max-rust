@@ -76,7 +76,7 @@ struct PlanEditor: View {
                     Toggle("Remember inputs of the last proposal copy check", isOn: $rememberInputs)
                     Text("Also saves one combined fingerprint of the copied files, the suite and exit outcome. No additional reads.").font(.callout)
                 }
-                Text(verbatim: file + " · Saves the path, project identity and SHA-256 fingerprint locally. No file contents attached.").font(.callout).textSelection(.enabled)
+                Text(verbatim: file + " · Saves the listed paths, project identity and SHA-256 fingerprints locally. No file contents attached.").font(.callout).textSelection(.enabled)
             }
             if let previous = plan["comparison"] {
                 if remember {
@@ -159,13 +159,13 @@ struct PlanComparison: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Compare saved file").font(.title2.bold())
+            Text(file.contains("\n") ? "Compare saved files" : "Compare saved file").font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
             Text(verbatim: file).font(.body.monospaced()).textSelection(.enabled)
-            Text("Read this file locally and compare its contents with the fingerprint in your plan. Nothing is sent, written or run.")
+            Text("Read the listed files locally and compare their contents with the saved fingerprints. Nothing is sent, written or run.")
             if !result.isEmpty {
                 Text(verbatim: result).bold().textSelection(.enabled)
-                Text("This comparison covers one file at the time of reading. It does not verify the plan or test the project.").foregroundStyle(.secondary)
+                Text("The comparison covers only the listed files at the time of reading. It does not verify the plan or test the project.").foregroundStyle(.secondary)
             }
             if matched, let inputCheck {
                 Divider()

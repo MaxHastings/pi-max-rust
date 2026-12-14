@@ -1,7 +1,7 @@
 //! One user-chosen note per project. This record is neither a Direction nor
 //! an approved task. No model turn creates it or grants permission to act.
 use super::{
-    edit::{displayable, Applied},
+    edit::{displayable, file_label, Applied, Companion},
     evidence,
 };
 use crate::{
@@ -25,19 +25,34 @@ struct Comparison {
     project: (u64, u64),
     digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    related: Option<Companion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     inputs: Option<super::check::CheckedInputs>,
 }
 
 impl Comparison {
+    fn label(&self) -> String {
+        file_label(&self.file, self.related.as_ref())
+    }
+
     fn validate(&self) -> Result<(), String> {
-        evidence::check_path(&self.file)?;
-        if !displayable(&self.file)
-            || self.file.len() > 1024
-            || self.inputs.as_ref().is_some_and(|i| {
-                i.digest.len() != 64 || !i.digest.bytes().all(|c| c.is_ascii_hexdigit())
-            })
-            || self.digest.len() != 64
-            || !self.digest.bytes().all(|c| c.is_ascii_hexdigit())
+        let valid_digest =
+            |digest: &str| digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit());
+        let valid = |path: &str, digest: &str| {
+            evidence::check_path(path).is_ok()
+                && displayable(path)
+                && path.len() <= 1024
+                && valid_digest(digest)
+        };
+        if !valid(&self.file, &self.digest)
+            || self
+                .related
+                .as_ref()
+                .is_some_and(|other| other.file == self.file || !valid(&other.file, &other.digest))
+            || self
+                .inputs
+                .as_ref()
+                .is_some_and(|i| !valid_digest(&i.digest))
         {
             return Err("Invalid local file comparison.".into());
         }
@@ -108,7 +123,7 @@ impl<'a> Plan<'a> {
         let mut result =
             json!({"path":self.path,"text":self.note.text,"revision":self.note.revision});
         if let Some(c) = &self.comparison {
-            result["comparison"] = json!(c.file);
+            result["comparison"] = json!(c.label());
             if let Some(inputs) = &c.inputs {
                 let suite = inputs.label();
                 if inputs.swift {
@@ -137,6 +152,7 @@ impl<'a> Plan<'a> {
                 let c = Comparison {
                     file: a.file.clone(),
                     digest: a.digest.clone(),
+                    related: a.related.clone(),
                     project: a.project,
                     inputs: if remember_inputs {
                         Some(
@@ -160,9 +176,15 @@ impl<'a> Plan<'a> {
         let c = self
             .comparison
             .as_ref()
-            .filter(|c| self.note.revision == revision && c.file == file)
+            .filter(|c| self.note.revision == revision && c.label() == file)
             .ok_or("Review the latest saved plan first.")?;
-        super::edit::matches_file(root, c.project, &c.file, &c.digest)
+        if !super::edit::matches_file(root, c.project, &c.file, &c.digest)? {
+            return Ok(false);
+        }
+        match &c.related {
+            Some(other) => super::edit::matches_file(root, c.project, &other.file, &other.digest),
+            None => Ok(true),
+        }
     }
     pub(super) fn compare_inputs(
         &self,
@@ -170,15 +192,15 @@ impl<'a> Plan<'a> {
         revision: &str,
         file: &str,
     ) -> Result<Value, String> {
-        let inputs = self
-            .comparison
+        let comparison = self.comparison.as_ref().ok_or("No comparison saved.")?;
+        let inputs = comparison
+            .inputs
             .as_ref()
-            .and_then(|c| c.inputs.as_ref())
             .ok_or("No input fingerprint saved.")?;
         if !self.matches(root, revision, file)? {
             return Err("The saved file differs. Review it before comparing other inputs.".into());
         }
-        let matches = inputs.matches(root, file)?;
+        let matches = inputs.matches(root, &comparison.file)?;
         let status = if inputs.swift {
             if matches {
                 "Swift inputs match the saved copy fingerprint."
@@ -194,10 +216,11 @@ impl<'a> Plan<'a> {
     }
     pub(super) fn compare(&self, root: &Path, revision: &str, file: &str) -> Result<Value, String> {
         let matches = self.matches(root, revision, file)?;
-        let result = if matches {
-            "File matches the saved fingerprint."
-        } else {
-            "File differs from the saved fingerprint."
+        let result = match (matches, file.contains('\n')) {
+            (true, true) => "Both files match the saved fingerprints.",
+            (false, true) => "One or both files differ from the saved fingerprints.",
+            (true, false) => "File matches the saved fingerprint.",
+            (false, false) => "File differs from the saved fingerprint.",
         };
         Ok(json!({"status":result,"matches":matches.to_string()}))
     }
@@ -251,6 +274,7 @@ mod tests {
             root: root.clone(),
             project: (meta.dev(), meta.ino()),
             digest: crate::sha256_hex(b"approved source"),
+            related: None,
             checked: None,
         };
         let old = open().save("resume", &open().note.revision).unwrap();

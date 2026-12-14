@@ -36,12 +36,29 @@ pub(super) struct Edit {
 
 // Only verified writes create a receipt. It lives in the open project session,
 // without retaining the original or proposed source.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Companion {
+    pub file: String,
+    pub digest: String,
+}
+
+// Paths exclude control characters. This label is for display and approval
+// comparison only; filesystem access always uses the separate paths.
+pub(super) fn file_label(file: &str, related: Option<&Companion>) -> String {
+    match related {
+        Some(second) => format!("{file}\n{}", second.file),
+        None => file.to_owned(),
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Applied {
     pub(super) id: String,
     pub(super) root: PathBuf,
     pub(super) file: String,
     pub(super) digest: String,
+    pub(super) related: Option<Companion>,
     pub(super) checked: Option<super::check::CheckedInputs>,
     pub(super) project: (u64, u64),
 }
@@ -78,9 +95,18 @@ pub(super) fn matches_file(
 }
 
 impl Applied {
+    pub(super) fn label(&self) -> String {
+        file_label(&self.file, self.related.as_ref())
+    }
+
     pub(super) fn verify(&self, root: &Path) -> Result<(), String> {
         if root != self.root || !matches_file(root, self.project, &self.file, &self.digest)? {
             return Err(format!("{} changed or could not be verified. Use Cargo tests to check the current project separately.", self.file));
+        }
+        if let Some(second) = &self.related {
+            if !matches_file(root, self.project, &second.file, &second.digest)? {
+                return Err(format!("{} changed or could not be verified.", second.file));
+            }
         }
         Ok(())
     }
@@ -764,8 +790,8 @@ impl Review {
     }
 
     pub(super) fn apply(self, input: &Value) -> Result<(Value, Applied), String> {
-        if self.related.is_some() {
-            return Err("Coordinated drafts require review of both files.".into());
+        if self.related.is_some() && input["approveBoth"] != "yes" {
+            return Err("Review and approve both files together.".into());
         }
         if self.retired {
             return Err("Revision requested. This proposal can no longer be applied.".into());
@@ -773,6 +799,7 @@ impl Review {
         let fields = self.fields();
         for key in [
             "review",
+            "companion",
             "instruction",
             "feedback",
             "path",
@@ -787,36 +814,69 @@ impl Review {
                 return Err("The approval does not match the displayed proposal.".into());
             }
         }
-        let edit = self.target;
-        edit.check()?;
-        // Serialize cooperating Native writers through the replacement and
-        // readback. The target inode itself is replaced during a save.
-        #[cfg(unix)]
-        let _directory = {
-            let parent = edit
+        let edit = &self.target;
+        let root = edit.root.canonicalize().map_err(|e| e.to_string())?;
+        let meta = root.metadata().map_err(|e| e.to_string())?;
+        let reviews = std::iter::once(&self).chain(self.related.as_deref());
+        // Serialize cooperating writers in every involved directory. Prepare
+        // both files before either rename, including the read-only check.
+        let mut directories = std::collections::BTreeMap::new();
+        for review in reviews.clone() {
+            review.target.check()?;
+            let parent = review
+                .target
                 .pin
                 .resolved()
                 .parent()
                 .ok_or("Missing parent folder.")?;
             let dir = std::fs::File::open(parent).map_err(|e| e.to_string())?;
-            dir.try_lock()
-                .map_err(|_| "Could not lock the folder. Review a new edit.")?;
-            edit.check()?;
-            dir
-        };
-        let root = edit.root.canonicalize().map_err(|e| e.to_string())?;
-        let meta = root.metadata().map_err(|e| e.to_string())?;
-        crate::apply_with_cap(
-            &edit.root,
-            edit.file.as_ref(),
-            &edit.original,
-            &self.proposed.text,
-            EDIT_CAP,
-        )
-        .map_err(|e| e.to_string())?;
-        if super::evidence::source_text(&edit.root, &edit.file).as_ref() != Ok(&self.proposed.text)
-        {
-            return Err("The write completed but the file could not be verified. Inspect it before continuing.".into());
+            let m = dir.metadata().map_err(|e| e.to_string())?;
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                directories.entry((m.dev(), m.ino()))
+            {
+                dir.try_lock()
+                    .map_err(|_| "Could not lock the folder. Review a new edit.")?;
+                entry.insert(dir);
+            }
+        }
+        let mut staged = Vec::new();
+        for review in reviews.clone() {
+            let target = &review.target;
+            target.check()?;
+            let change = crate::stage_with_cap(
+                &target.root,
+                target.file.as_ref(),
+                &target.original,
+                &review.proposed.text,
+                EDIT_CAP,
+            )
+            .map_err(|e| e.to_string())?;
+            if change.resolved != target.pin.resolved() {
+                return Err("The reviewed location changed. No change applied.".into());
+            }
+            staged.push((target, change));
+        }
+        for review in reviews.clone() {
+            review.target.check()?;
+        }
+        for (index, (target, change)) in staged.into_iter().enumerate() {
+            if let Err(error) = target
+                .check()
+                .and_then(|()| change.commit().map_err(|e| e.to_string()))
+            {
+                return Err(if index == 0 {
+                    error
+                } else {
+                    format!("Partial change. Saved {}. Could not save {}. Inspect both before continuing. {error}",edit.file,target.file)
+                });
+            }
+        }
+        for review in reviews {
+            if super::evidence::source_text(&root, &review.target.file).as_ref()
+                != Ok(&review.proposed.text)
+            {
+                return Err(format!("Writes completed but {} could not be verified. Inspect the project before continuing.",review.target.file));
+            }
         }
         // A clock anomaly must not turn a successful, verified write into an error.
         let verified_at = std::time::SystemTime::now()
@@ -827,18 +887,27 @@ impl Review {
             id: self.id.to_string(),
             root,
             project: (meta.dev(), meta.ino()),
-            file: edit.file,
+            file: edit.file.clone(),
+            related: self.related.as_ref().map(|other| Companion {
+                file: other.target.file.clone(),
+                digest: crate::sha256_hex(other.proposed.text.as_bytes()),
+            }),
             digest: crate::sha256_hex(self.proposed.text.as_bytes()),
             checked: self.checked,
+        };
+        let progress = if let Some(other) = &self.related {
+            format!("Applied both reviewed changes.\n{} · {}\n{} · {}\nBoth files matched at readback. Applying did not run tests.", edit.file,self.stats,other.target.file,other.stats)
+        } else {
+            format!("Applied a change to {}.\nReviewed diff · {}\nThe saved file matched the reviewed proposal at the time. Applying the edit did not run tests.", applied.file, self.stats)
         };
         Ok((
             json!({
                 "changeId": applied.id,
                 "verifiedAt": verified_at,
-                "status": "Applied. File contents match the reviewed change. Applying did not run tests.",
-                "progress": format!("Applied a change to {}.\nReviewed diff · {}\nThe saved file matched the reviewed proposal at the time. Applying the edit did not run tests.", applied.file, self.stats),
+                "status": if self.related.is_some() {"Applied both files and verified their contents. Applying did not run tests."} else {"Applied. File contents match the reviewed change. Applying did not run tests."},
+                "progress": progress,
                 "instruction": edit.instruction,
-                "file": applied.file,
+                "file": applied.label(),
             }),
             applied,
         ))
@@ -849,6 +918,78 @@ impl Review {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn coordinated_approval_binds_both_files_before_either_save() {
+        for case in [
+            "stale",
+            "locked",
+            "changed diff",
+            "partial approval",
+            "both",
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().canonicalize().unwrap();
+            fs::create_dir(root.join("nested")).unwrap();
+            for path in ["a.rs", "nested/b.rs"] {
+                fs::write(root.join(path), "fn before() {}\n").unwrap();
+            }
+            let make = |path| {
+                Edit::open(&root, path, "goal", "", "")
+                    .unwrap()
+                    .review(r#"{"first":1,"last":1,"lines":["fn after() {}"]}"#)
+                    .unwrap()
+            };
+            let review = make("a.rs").with_related(make("nested/b.rs")).unwrap();
+            let mut approval = review.fields();
+            approval["approveBoth"] = json!("yes");
+            let second = root.join("nested/b.rs");
+            match case {
+                "stale" => fs::write(&second, "unrelated").unwrap(),
+                "locked" => {
+                    let mut permissions = second.metadata().unwrap().permissions();
+                    permissions.set_readonly(true);
+                    fs::set_permissions(&second, permissions).unwrap();
+                }
+                "changed diff" => {
+                    approval["companion"] = json!(make("nested/b.rs").fields().to_string())
+                }
+                "partial approval" => approval["approveBoth"] = json!("no"),
+                _ => {}
+            }
+            let outcome = review.apply(&approval);
+            if case != "both" {
+                assert!(outcome.is_err(), "{case}");
+                assert_eq!(fs::read(root.join("a.rs")).unwrap(), b"fn before() {}\n");
+                assert_eq!(
+                    fs::read_to_string(second).unwrap(),
+                    if case == "stale" {
+                        "unrelated"
+                    } else {
+                        "fn before() {}\n"
+                    }
+                );
+                continue;
+            }
+            let (reply, applied) = outcome.unwrap();
+            assert_eq!(reply["file"], "a.rs\nnested/b.rs");
+            applied.verify(&root).unwrap();
+            let profile = tempfile::tempdir().unwrap();
+            let open = || super::super::plan::Plan::open(profile.path(), &root).unwrap();
+            let mut plan = open();
+            let old = plan.fields();
+            plan.select(&root, Some(&applied), false).unwrap();
+            let saved = plan.save("why", old["revision"].as_str().unwrap()).unwrap();
+            let revision = saved["revision"].as_str().unwrap();
+            let label = saved["comparison"].as_str().unwrap();
+            assert_eq!(label, applied.label());
+            assert!(open().matches(&root, revision, "a.rs").is_err());
+            assert!(open().matches(&root, revision, label).unwrap());
+            fs::write(&second, "intervening change").unwrap();
+            assert!(applied.verify(&root).is_err());
+            assert!(!open().matches(&root, revision, label).unwrap());
+        }
+    }
+
     #[test]
     fn approval_must_include_outstanding_failures_for_this_proposal() {
         let t = tempfile::tempdir().unwrap();

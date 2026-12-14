@@ -188,7 +188,7 @@ struct InvestigationSheet: View {
     }
 
     @ViewBuilder private var taskFields: some View {
-        Toggle("Allow a related change in a second file for review and testing only", isOn: $related)
+        Toggle("Allow a related draft in a second file", isOn: $related)
         TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
         if !output.isEmpty {
             Text("Check output · remove private details. Each request can include this excerpt.").bold()
@@ -256,7 +256,7 @@ struct InvestigationSheet: View {
                 Text("Investigation · Up to 6 requests in 90 seconds. All requests are limited to 16,000 bytes. No commands or writes.")
                 if review["draftScope"] != nil {
                     let limit = review["allowRelated"] == "yes"
-                        ? "Draft up to two files for review and testing. Up to 5 extra requests per file. Two-file drafts cannot be applied here."
+                        ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
                         : "Draft one file in up to 5 extra requests. Review the diff before writing."
                     Text(limit + " Requests start within 180 seconds of starting the task. Qwen may revisit any snapshot. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. Allow and propose stops at a suggestion.").font(.callout)
                 }

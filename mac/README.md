@@ -117,8 +117,15 @@ neither is offered. A single-file result uses the ordinary review.
 Switch between **File 1** and **File 2** to inspect both diffs and
 the proposed files. **Check both files** prepares one input set for a
 separately approved check. Both targets must be supported Cargo inputs
-or Swift files in one folder. Two-file drafts currently support review,
-checking and discard only. A new task is required for a correction.
+or Swift files in one folder. A new task is required for a correction.
+
+Review both files before choosing **Apply both**. Native verifies the
+reviewed originals and stages both replacements before saving. Each file
+is replaced separately. A failure or interruption after the first save
+can leave a partial change. Inspect both files in that case. Native
+does not roll back over concurrent work. On success both files are
+read back. The optional saved comparison covers both file fingerprints.
+The combined check fingerprint is a separate choice as before.
 
 **Allow and draft edit** adds up to five drafting requests. No draft
 request starts more than 180 seconds after the task began. Each request

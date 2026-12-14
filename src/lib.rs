@@ -606,6 +606,25 @@ fn apply_with_cap(
     approved_text: &str,
     cap: usize,
 ) -> io::Result<()> {
+    stage_with_cap(workspace_root, relative, previewed_text, approved_text, cap)?.commit()
+}
+
+// A coordinated review can prepare all payloads and recheck every original
+// before replacing anything. Each rename is atomic only for its own path.
+struct StagedChange<'a> {
+    resolved: PathBuf,
+    previewed_text: &'a str,
+    cap: usize,
+    temp_file: NamedTempFile,
+}
+
+fn stage_with_cap<'a>(
+    workspace_root: &Path,
+    relative: &Path,
+    previewed_text: &'a str,
+    approved_text: &str,
+    cap: usize,
+) -> io::Result<StagedChange<'a>> {
     if approved_text.len() >= cap {
         return Err(too_large_error());
     }
@@ -642,19 +661,39 @@ fn apply_with_cap(
     // cannot silently strip them. On platforms without a full `Permissions`
     // representation, `set_permissions` reports an error rather than faking it.
     fs::set_permissions(temp_file.path(), meta.permissions())?;
-    // Final revision recheck now that the payload is fully staged. Read the
-    // resolved path itself - the same path the rename will use - rather than
-    // re-resolving the relative path, so the comparison and the rename cannot
-    // disagree about which file they refer to.
-    if read_regular_utf8(&resolved, cap)? != previewed_text {
-        return Err(changed_since_preview_error());
+    Ok(StagedChange {
+        resolved,
+        previewed_text,
+        cap,
+        temp_file,
+    })
+}
+
+impl StagedChange<'_> {
+    fn commit(self) -> io::Result<()> {
+        let Self {
+            resolved,
+            previewed_text,
+            cap,
+            temp_file,
+        } = self;
+        let dir = resolved
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing parent folder"))?;
+        // Final revision recheck now that the payload is fully staged. Read the
+        // resolved path itself - the same path the rename will use - rather than
+        // re-resolving the relative path, so the comparison and the rename cannot
+        // disagree about which file they refer to.
+        if read_regular_utf8(&resolved, cap)? != previewed_text {
+            return Err(changed_since_preview_error());
+        }
+        // Best-effort directory sync; failures must not fail the save.
+        temp_file.persist(&resolved).map_err(|err| err.error)?;
+        if let Ok(handle) = File::open(dir) {
+            let _ = handle.sync_all();
+        }
+        Ok(())
     }
-    // Best-effort directory sync; failures must not fail the save.
-    temp_file.persist(&resolved).map_err(|err| err.error)?;
-    if let Ok(handle) = File::open(dir) {
-        let _ = handle.sync_all();
-    }
-    Ok(())
 }
 
 /// Hard cap on how many matches [`search_workspace_text`] returns.

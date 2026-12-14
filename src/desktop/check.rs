@@ -80,8 +80,8 @@ impl Reference {
 
     fn outcome(&self, root: &Path) -> String {
         let (file, source) = match self {
-            Self::Applied(edit) => (&edit.file, "the approved edit"),
-            Self::Saved { file, .. } => (file, "the saved fingerprint"),
+            Self::Applied(edit) => (edit.label(), "the approved edit"),
+            Self::Saved { file, .. } => (file.clone(), "the saved fingerprint"),
         };
         if self.verify(root).is_ok() {
             format!("{file} matched {source} before launch and after Cargo exited. Coverage is unknown.")
@@ -211,9 +211,9 @@ impl Check {
             }
         };
         let (change, revision, file) = match &self.reference {
-            Some(Reference::Applied(edit)) => (edit.id.as_str(), "", edit.file.as_str()),
-            Some(Reference::Saved { revision, file, .. }) => ("", revision.as_str(), file.as_str()),
-            None => ("", "", ""),
+            Some(Reference::Applied(edit)) => (edit.id.as_str(), "", edit.label()),
+            Some(Reference::Saved { revision, file, .. }) => ("", revision.as_str(), file.clone()),
+            None => ("", "", String::new()),
         };
         details["root"] = json!(self.root);
         details["identity"] = json!(format!("{}:{}", self.identity.0, self.identity.1));
@@ -772,6 +772,7 @@ mod tests {
             file: file.into(),
             project: (meta.dev(), meta.ino()),
             digest: crate::sha256_hex(b"first"),
+            related: None,
             checked: None,
         };
         let open = || Plan::open(profile.path(), &root).unwrap();
