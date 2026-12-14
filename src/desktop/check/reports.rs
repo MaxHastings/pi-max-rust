@@ -62,9 +62,10 @@ impl Reports {
     }
 
     pub fn summary(&self, closed: bool, clipped: bool) -> Option<String> {
+        const WARNING: &str = "Output included warning lines.";
         let c = &self.counts;
         if !c.announced {
-            return None;
+            return c.warning.then(|| WARNING.to_owned());
         }
         let incomplete = !closed || c.incomplete || c.expected.is_some() || !self.line.is_empty();
         let label = if incomplete {
@@ -93,6 +94,10 @@ impl Reports {
                 " Documentation tests included · {}.",
                 c.docs.summary()
             ));
+        }
+        if c.warning {
+            text.push(' ');
+            text.push_str(WARNING);
         }
         Some(text)
     }
@@ -126,6 +131,7 @@ struct Counts {
     in_tests: bool,
     in_docs: bool,
     announced: bool,
+    warning: bool,
     incomplete: bool,
     total: Totals,
     docs: Totals,
@@ -134,6 +140,9 @@ struct Counts {
 
 impl Counts {
     fn observe(&mut self, line: &str) {
+        // Cargo can repeat a diagnostic in its crate summary. Report presence
+        // only, without retaining text or claiming a unique diagnostic count.
+        self.warning |= line.starts_with("warning: ");
         if line.starts_with("Running ") || line.starts_with("Doc-tests ") {
             self.incomplete |= self.expected.take().is_some();
             self.in_tests = line.starts_with("Running tests/");
@@ -194,6 +203,19 @@ mod tests {
         reports.append(text.as_bytes());
         reports.append(b"\n");
         reports.summary(!partial, false)
+    }
+
+    #[test]
+    fn reports_warning_lines_once_even_without_test_counts() {
+        assert!(reported_tests("warnings disabled: yes\nmessage: warning: nope", false).is_none());
+        let mut reports = Reports::default();
+        reports.append(b"warn");
+        reports.append(b"ing: private detail\r\nwarning: another detail\n");
+        assert_eq!(
+            reports.summary(true, false).unwrap(),
+            "Output included warning lines."
+        );
+        assert!(reports.diagnostic().is_empty());
     }
 
     #[test]

@@ -831,6 +831,7 @@ mod tests {
     #[test]
     fn cargo_counts_survive_eviction_of_both_headers_and_entire_suites() {
         let mut output = Output::default();
+        output.append(b"warning: private detail\n");
         output.append(b"running 2 tests\ntest result: ok. 2 passed; 0 failed; 0 ignored\nRunning tests/noisy.rs\nrunning 1 test\n");
         for _ in 0..5000 {
             output.append(b"verbose output\n");
@@ -840,7 +841,7 @@ mod tests {
         assert!(!output.text().contains("running 2 tests"));
         assert!(output.truncated);
         let summary = output.reports.summary(true, output.truncated).unwrap();
-        assert_eq!(summary,"Reported totals including earlier output · 3 passed, 0 failed, 0 ignored. 1 ran under tests/.");
+        assert_eq!(summary,"Reported totals including earlier output · 3 passed, 0 failed, 0 ignored. 1 ran under tests/. Output included warning lines.");
     }
 
     #[test]
