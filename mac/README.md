@@ -143,7 +143,10 @@ Native rechecks the suggested file locally
 against the snapshot. Changed contents never replace the reviewed bytes.
 Requests can repeat the task, attachments, suggestion, supporting excerpts
 and the entire target file, or a focus of up to 40 lines on either side
-of the suggested line for large files.
+of the suggested line for large files. When space permits, Native
+extends this focus through Rust functions or methods that cross its
+edges. A parse failure leaves the original focus in place. This does
+not expand the lines in a manual **Edit file** request.
 
 When space permits, Qwen can search and read the same snapshots while
 drafting. Native carries over complete reads of the target from this

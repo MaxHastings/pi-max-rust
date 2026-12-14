@@ -585,14 +585,9 @@ impl Snapshot {
 
     pub(super) fn preview(&self, question: &str, output: &str) -> Result<Value, String> {
         let evidence = check_output(question, output, self.plan_edit)?;
-        let anchors = std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(128 * 1024 * 1024)
-                .spawn_scoped(scope, || self.anchors(&format!("{question} {output}")))
-                .ok()
-                .and_then(|t| t.join().ok())
-                .unwrap_or_default()
-        });
+        let anchors =
+            super::syntax::on_parser_stack(|| self.anchors(&format!("{question} {output}")))
+                .unwrap_or_default();
         let conclusion = if self.plan_edit {
             self.task_result()
         } else {

@@ -410,8 +410,15 @@ impl Edit {
         prompt: &mut String,
         limit: usize,
     ) {
+        let edges = if self.file.ends_with(".rs")
+            && (*self.window.start() != 1 || *self.window.end() < self.original.lines().count())
+        {
+            super::syntax::boundary_functions(&self.original, &self.window)
+        } else {
+            Vec::new()
+        };
         self.read_ranges = Some(Vec::new());
-        for range in reads {
+        for range in edges.into_iter().chain(reads) {
             if range.clone().all(|n| self.editable(n)) {
                 continue;
             }
@@ -995,6 +1002,32 @@ impl Review {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn task_focus_includes_complete_rust_functions_only_when_they_fit() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        // A focus on 52 spans lines 12 to 92. Both boundaries cross a function.
+        let source = format!(
+            "mod tools {{\n    struct Item;\n    impl Item {{\n        fn left(&self) {{\n{}        }}\n    }}\n{}    fn right() {{\n{}        let end = 42;\n    }}\n    const OUTSIDE: usize = 1;\n}}\n{}",
+            "            // left\n".repeat(11), "    // middle\n".repeat(70),
+            "        // right\n".repeat(10), "// padding\n".repeat(2000));
+        fs::write(root.join("test.rs"), &source).unwrap();
+        let edit = Edit::open(&root, "test.rs", "goal", "", "52").unwrap();
+        let manual = edit.prompt();
+        assert!(!manual.contains("fn left") && !manual.contains("let end"));
+        let mut prompt = edit.draft_prompt();
+        let mut tight = edit.clone();
+        let limit = prompt.len();
+        tight.include_draft_reads(std::iter::empty(), &mut prompt, limit);
+        assert!(!tight.editable(4) && !tight.editable(99));
+        let mut expanded = edit;
+        expanded.include_draft_reads(std::iter::empty(), &mut prompt, 16000);
+        assert!(prompt.contains("fn left") && prompt.contains("let end"));
+        assert!(!prompt.contains("OUTSIDE") && !prompt.contains("padding"));
+        assert!(expanded.editable(4) && expanded.editable(99));
+        assert!(expanded.review_draft("<<<<<<< SEARCH\n        let end = 42;\n=======\n        let end = 43;\n>>>>>>> REPLACE").is_ok());
+    }
+
     #[test]
     fn coordinated_approval_binds_both_files_before_either_save() {
         for case in [
