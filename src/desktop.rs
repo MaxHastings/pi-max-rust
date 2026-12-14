@@ -376,7 +376,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .filter(|task| task.id == id)
             .ok_or("Earlier task evidence is unavailable. Start a new task.")?;
         if op == "task_files" {
-            return Ok(json!({"names":task.names()}));
+            return Ok(
+                json!({"names":task.names(), "unfinished":task.unfinished.len().to_string()}),
+            );
         }
         let root = PathBuf::from(field("root")?);
         let context = plan::Plan::selected(&profile, &root, input)?;
@@ -472,9 +474,25 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else {
             investigation::Evidence::default()
         };
-        state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
         let mut pending =
             investigation::Pending::new(snapshot, rows, &mut details, root, goal, output, selected);
+        if input["continueDraft"] == "yes" {
+            if input["carry"].as_str().is_some_and(|id| !id.is_empty()) {
+                return Err("Review a draft without old excerpts.".into());
+            }
+            let task = state
+                .last_task
+                .as_ref()
+                .filter(|task| input["refresh"] == task.id && input["scope"] == "")
+                .ok_or("Review the original task files first.")?;
+            if let Some(review) = &state.review {
+                review.task_root(&task.id)?;
+                pending.resume(&review.seeds(), &mut details)?;
+            } else {
+                pending.resume(&task.unfinished, &mut details)?;
+            }
+        }
+        state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
         pending.rechecks = rechecks.unwrap_or_default();
         state.investigation = Some(pending);
         return Ok(details);
@@ -693,7 +711,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             };
             if let Some(mut pending) = pending {
                 pending.rows.retain_completed();
-                if pending.snapshot.plan_edit && pending.rows.reusable() {
+                if pending.snapshot.plan_edit
+                    && (pending.rows.reusable()
+                        || !pending.unfinished.is_empty()
+                        || reply["review"].is_string())
+                {
+                    if !pending.unfinished.is_empty() {
+                        reply["unfinished"] = json!("yes");
+                    }
                     let record = pending.into_record();
                     reply["taskEvidence"] = json!(record.id);
                     state.last_task = Some(record);

@@ -75,6 +75,8 @@ struct InvestigationSheet: View {
     @State private var adding = false
     @State private var related = false
     @State private var iterative = false
+    @State private var continuing = false
+    @State private var unfinished = false
     @State private var error = ""
 
     @State private var catalog: Fields = [:]
@@ -197,7 +199,7 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        let input = ["op":"snapshot", "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let input = ["op":"snapshot", "continueDraft":continuing && iterative && previousScope != nil ? "yes" : "no", "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
@@ -266,7 +268,7 @@ struct InvestigationSheet: View {
                     Text(replacement == nil ? "Clarify task" : "Reconsider task").font(.title2.bold())
                     Text(verbatim: root).textSelection(.enabled)
                     if replacement != nil {
-                        Text("Qwen can choose a different file from this list. Review the task and feedback before reading the files again. The old diff and its checks stay out of the new task unless you attach check output.")
+                        Text("Qwen can choose a different file from this list. Review the task and feedback before reading the files again. By default Qwen starts from disk. Attach only the check output you want to share.")
                     } else {
                         Text("Review clarification uses only earlier results. For new lookups, read the current files below and review a fresh snapshot before sharing.")
                     }
@@ -278,7 +280,14 @@ struct InvestigationSheet: View {
                         Text(verbatim: priorNames).font(.callout.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(height: 100)
-                    Toggle("Include earlier excerpts from unchanged files in the new investigation", isOn: $carry)
+                    if unfinished || replacement != nil {
+                        Toggle("Continue from the unapproved drafts in memory", isOn: $continuing)
+                            .onChange(of: continuing) {
+                                if continuing { iterative = true; carry = false }
+                            }
+                            .onChange(of: iterative) { if !iterative { continuing = false } }
+                    }
+                    Toggle("Include earlier excerpts from unchanged files in the new investigation", isOn: $carry).disabled(continuing)
                     if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                     HStack {
                         Button("Read same files locally", action: read)
@@ -286,6 +295,7 @@ struct InvestigationSheet: View {
                         if replacement != nil {
                             Button("Choose different files…") {
                                 carry = false
+                                continuing = false
                                 choosingNewFiles = true
                                 error = ""
                             }
@@ -293,7 +303,7 @@ struct InvestigationSheet: View {
                         if reading { ProgressView().controlSize(.small) }
                         Spacer()
                         leaveReview
-                        if replacement == nil {
+                        if replacement == nil && !continuing {
                             Button("Review clarification") {
                                 review = call(["op":"clarify_task", "root":root, "planRevision":planRevision ?? "", "scope":reuse, "answer":question, "output":output])
                                 error = review["error"] ?? ""
@@ -304,6 +314,7 @@ struct InvestigationSheet: View {
                     .onAppear {
                         let result = call(["op":"task_files", "scope":reuse])
                         priorNames = result["names"] ?? ""
+                        unfinished = (Int(result["unfinished"] ?? "") ?? 0) > 0
                         error = result["error"] ?? ""
                     }
             }
@@ -342,7 +353,10 @@ struct InvestigationSheet: View {
                 if working {
                     let seconds = review["seconds"] ?? "0"
                     let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
-                    Text("Qwen can alternate searches, reads and edits to \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. No commands or writes. Review the result before testing or applying.")
+                    Text("Qwen can search, read and revise \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. No commands or writes. Review the result before testing or applying.")
+                    if review["resuming"] == "yes" {
+                        Text("Starting with unapproved drafts. Inspect the originals, draft contents and first request below. Only a new review can approve a change.").bold()
+                    }
                     if replacement != nil { Text("Starting retires the entire old proposal even if this task stops or fails.").bold() }
                 } else {
                     Text("Investigation · Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results. No commands or writes.")
@@ -361,7 +375,7 @@ struct InvestigationSheet: View {
                     .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
                 SnapshotPreview(files: files, prompt: prompt)
                 HStack {
-                    if replacement == nil {
+                    if replacement == nil && review["resuming"] == nil {
                         Button("Add folder…") {
                             folder = ""
                             suffix = ""

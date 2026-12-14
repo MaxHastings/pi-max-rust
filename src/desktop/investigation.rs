@@ -142,6 +142,7 @@ pub(super) struct Snapshot {
 
 // The reminder names suites only. Output for a retry comes from the new request.
 pub(super) struct TaskRecord {
+    pub(super) unfinished: Vec<super::edit::Seed>,
     pub(super) rechecks: std::collections::BTreeSet<&'static str>,
     scope: Scope,
     pub(super) id: String,
@@ -463,6 +464,7 @@ fn read_file(
 impl Snapshot {
     pub(super) fn into_record(self, evidence: Evidence) -> TaskRecord {
         TaskRecord {
+            unfinished: Vec::new(),
             rechecks: Default::default(),
             scope: self.scope,
             id: self.id,

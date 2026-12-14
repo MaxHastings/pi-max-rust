@@ -716,6 +716,42 @@ impl Edit {
     }
 }
 
+// A draft can seed another explicitly authorized in-memory task. It carries
+// no approval, attachments, check result, edit ranges or old request.
+#[derive(Clone)]
+pub(super) struct Seed {
+    pub file: String,
+    original: String,
+    proposed: String,
+}
+
+impl Edit {
+    pub(super) fn restart(
+        mut self,
+        seed: &Seed,
+        source: &str,
+        plan: &str,
+        task: &str,
+    ) -> Result<Review, String> {
+        if self.file != seed.file
+            || self.original != source
+            || crate::sha256_hex(source.as_bytes()) != seed.original
+        {
+            return Err("The draft no longer matches its original. Start from disk.".into());
+        }
+        self.plan = plan.into();
+        self.task_files = Some(task.into());
+        self.window = 0..=0;
+        self.finish_review(
+            Candidate {
+                text: seed.proposed.clone(),
+                editable: vec![false; seed.proposed.lines().count()],
+            },
+            None,
+        )
+    }
+}
+
 impl Review {
     pub(super) fn with_related(mut self, second: Self) -> Result<Self, String> {
         if self.target.root != second.target.root
@@ -735,6 +771,24 @@ impl Review {
         Ok(self)
     }
 
+    pub(super) fn seeds(&self) -> Vec<Seed> {
+        std::iter::once(self)
+            .chain(self.related.as_deref())
+            .map(|review| Seed {
+                file: review.target.file.clone(),
+                original: crate::sha256_hex(review.target.original.as_bytes()),
+                proposed: review.proposed.text.clone(),
+            })
+            .collect()
+    }
+
+    // stage() will derive all permissions anew from current reads.
+    pub(super) fn stage_target(&self) -> Edit {
+        let mut edit = self.target.clone();
+        edit.candidate = Some(self.proposed.clone());
+        edit
+    }
+
     pub(super) fn staged_text(&self) -> &str {
         &self.proposed.text
     }
@@ -747,9 +801,7 @@ impl Review {
         if !self.proposed.editable.contains(&true) {
             return Err("No editable lines left for another draft.".into());
         }
-        let mut edit = self.target.clone();
-        edit.candidate = Some(self.proposed.clone());
-        Ok(edit)
+        Ok(self.stage_target())
     }
 
     pub(super) fn diagnostic(&self) -> Option<&str> {

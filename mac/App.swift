@@ -848,6 +848,9 @@ private struct Workspace: View {
                 if action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
+                if result["unfinished"] == "yes" {
+                    turns[index].failure += " Drafts remain in memory. Choose Retry proposal to review them before continuing."
+                }
                 recoverCorrection(index)
             } else if let diff = result["diff"] {
                 revising = nil
@@ -859,9 +862,9 @@ private struct Workspace: View {
                 let suggestion = result["reply"].map { "Qwen’s suggestion · " + $0 + "\n\n" } ?? ""
                 turns[index].response = suggestion + description + (result["path"] ?? "") + "\n" + diff + syntax
                 if let other = companion(result) {
-                    let explanation = other["explanation"].map { "Qwen’s explanation · " + $0 + "\n" } ?? ""
+                    let explanation = other["explanation"] == result["explanation"] ? "" : other["explanation"].map { "Qwen’s explanation · " + $0 + "\n" } ?? ""
                     turns[index].response += "\n\n" + explanation + (other["path"] ?? "") + "\n" + (other["diff"] ?? "")
-                    if let more = other["explanation"] {
+                    if let more = other["explanation"], more != result["explanation"] {
                         turns[index].explanation = [result["explanation"], more].compactMap { $0 }.joined(separator: "\n")
                     }
                 }

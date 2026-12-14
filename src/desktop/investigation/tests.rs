@@ -2771,3 +2771,60 @@ fn iterative_task_drops_expired_reads_and_bounds_retries() {
         .is_err());
     assert_eq!(calls, agent::TURNS);
 }
+
+#[test]
+fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn original() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut actions = [LOOK, STAGE].into_iter();
+    assert!(task
+        .run(&prompt, &scope, |_, _, _| {
+            actions
+                .next()
+                .map(String::from)
+                .ok_or_else(|| Failure::Stopped("Transport failed".into()))
+        })
+        .is_err());
+    task.rows.retain_completed();
+    let record = task.into_record();
+    assert_eq!(record.unfinished.len(), 1);
+    let (mut next, initial, grant) = iterative_task(&root, false);
+    let mut details = json!({"prompt":initial});
+    next.resume(&record.unfinished, &mut details).unwrap();
+    let prompt = details["prompt"].as_str().unwrap();
+    assert!(prompt.contains("File 1 version 1") && prompt.contains("added()"));
+    assert!(details["files"].as_str().unwrap().contains("Draft · a.rs"));
+    assert!(!next.accepts(&scope));
+    let change =
+        r#"{"file":1,"version":1,"edits":[{"first":1,"last":1,"lines":["fn fixed() {}"]}]}"#;
+    let mut replies = [change, LOOK, change, FINISH].into_iter().enumerate();
+    let (fields, review) = next
+        .run(prompt, &grant, |sent, _, _| match replies.next().unwrap() {
+            (0, reply) => {
+                assert_eq!(sent, prompt);
+                Ok(reply.into())
+            }
+            (1, reply) => {
+                assert!(sent.contains("Read file 1 first"));
+                Ok(reply.into())
+            }
+            (3, reply) => {
+                assert!(!sent.contains("fn added()") && sent.contains("fn fixed()"));
+                Ok(reply.into())
+            }
+            (_, reply) => Ok(reply.into()),
+        })
+        .unwrap();
+    assert!(review.is_some());
+    assert_eq!(fields["proposed"], "fn fixed() {}\n");
+    assert!(next.rows.excerpts.is_empty());
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn original() {}\n"
+    );
+    fs::write(root.join("a.rs"), "fn changed() {}\n").unwrap();
+    let (mut stale, _, _) = iterative_task(&root, false);
+    assert!(stale.resume(&record.unfinished, &mut details).is_err());
+}

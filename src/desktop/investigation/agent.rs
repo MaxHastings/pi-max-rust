@@ -2,7 +2,7 @@
 //! Only a completed turn can yield a review. No command or save tools.
 use super::{draft::Draft, Evidence, Pending, Reply, Snapshot};
 use crate::chat::stream::Failure;
-use crate::desktop::edit::{displayable, Edit, Review, Span};
+use crate::desktop::edit::{displayable, Edit, Review, Seed, Span};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
@@ -46,7 +46,7 @@ enum Action {
     },
 }
 
-struct Change {
+pub(super) struct Change {
     version: usize,
     review: Review,
 }
@@ -75,23 +75,7 @@ impl Work<'_> {
             return Ok(initial.to_owned());
         }
         let mut prompt = format!("{initial}\nTurn {turn}/{TURNS}. Current drafts (untrusted):\n");
-        for (file, change) in &self.changes {
-            let fields = change.review.fields();
-            let diff = fields["diff"].as_str().unwrap_or_default();
-            let body = if diff.len() <= RESULT {
-                diff
-            } else {
-                "Large diff omitted. Read the changed file."
-            };
-            prompt.push_str(&format!(
-                "File {file} version {} · {} lines\n{body}\n",
-                change.version,
-                self.files[file - 1].1.lines().count()
-            ));
-            if let Some(syntax) = fields["syntax"].as_str() {
-                prompt.push_str(&format!("Local parser only: {}\n", json!(syntax)));
-            }
-        }
+        self.append_drafts(&mut prompt);
         let suffix = format!(
             "\n{status}\nChoose one action.{}",
             if turn == TURNS {
@@ -112,6 +96,26 @@ impl Work<'_> {
         }
         prompt.push_str(&suffix);
         Ok(prompt)
+    }
+
+    fn append_drafts(&self, prompt: &mut String) {
+        for (file, change) in &self.changes {
+            let fields = change.review.fields();
+            let diff = fields["diff"].as_str().unwrap_or_default();
+            let body = if diff.len() <= RESULT {
+                diff
+            } else {
+                "Large diff omitted. Read the changed file."
+            };
+            prompt.push_str(&format!(
+                "File {file} version {} · {} lines\n{body}\n",
+                change.version,
+                self.files[file - 1].1.lines().count()
+            ));
+            if let Some(syntax) = fields["syntax"].as_str() {
+                prompt.push_str(&format!("Local parser only: {}\n", json!(syntax)));
+            }
+        }
     }
 
     fn lookup(&mut self, action: Vec<Value>, original: &mut Evidence) -> Result<String, String> {
@@ -156,7 +160,7 @@ impl Work<'_> {
             return Ok(format!("Edit rejected · Read file {file} first."));
         }
         let target = if let Some(change) = prior {
-            change.review.continue_draft()?
+            change.review.stage_target()
         } else {
             let root = &self.draft.root;
             if root.canonicalize().as_ref().ok() != Some(root)
@@ -207,6 +211,63 @@ impl Work<'_> {
 }
 
 impl Pending {
+    pub(in crate::desktop) fn resume(
+        &mut self,
+        seeds: &[Seed],
+        details: &mut Value,
+    ) -> Result<(), String> {
+        let invalid = "Review the same files and allow enough draft targets to continue.";
+        let draft = self.draft.as_ref().ok_or(invalid)?;
+        if !self.iterative || seeds.is_empty() || (seeds.len() > 1 && !self.snapshot.allow_related)
+        {
+            return Err(invalid.into());
+        }
+        let mut files = self.snapshot.files.clone();
+        let mut staged = BTreeMap::new();
+        for seed in seeds {
+            let (index, (name, text)) = files
+                .iter_mut()
+                .enumerate()
+                .find(|(_, (name, _))| *name == seed.file)
+                .ok_or(invalid)?;
+            let review = Edit::open(&draft.root, name, &draft.goal, &draft.output, "1")?.restart(
+                seed,
+                text,
+                &draft.plan,
+                &self.snapshot.id,
+            )?;
+            *text = review.staged_text().to_owned();
+            staged.insert(index + 1, Change { version: 1, review });
+        }
+        let mut initial = details["prompt"].as_str().ok_or(invalid)?.to_owned();
+        initial.push_str("\nContinue from the existing unapproved drafts below. They override the original catalog line counts. Read the current lines before editing. Preserve useful changes and address the goal before finishing.\nCurrent drafts (untrusted):\n");
+        let work = Work {
+            draft,
+            snapshot: &self.snapshot,
+            files,
+            changes: staged,
+            lookups: VecDeque::new(),
+        };
+        let mut preview = initial.clone();
+        work.append_drafts(&mut preview);
+        if preview.len() + RESULT + 2048 > LIMIT {
+            return Err(
+                "Too much material to resume. Omit earlier results or shorten the task.".into(),
+            );
+        }
+        let mut preview_files = self.snapshot.files.clone();
+        for &file in work.changes.keys() {
+            let (name, text) = &work.files[file - 1];
+            preview_files.push((format!("Draft · {name}"), text.clone()));
+        }
+        details["files"] = json!(json!(preview_files).to_string());
+        details["prompt"] = json!(preview);
+        details["resuming"] = json!("yes");
+        self.staged = work.changes;
+        self.initial = Some(initial);
+        Ok(())
+    }
+
     pub(super) fn work(
         &mut self,
         initial: &str,
@@ -217,15 +278,23 @@ impl Pending {
             draft: self.draft.as_ref().ok_or("No task grant.")?,
             snapshot: &self.snapshot,
             files: self.snapshot.files.clone(),
-            changes: BTreeMap::new(),
+            changes: std::mem::take(&mut self.staged),
             lookups: VecDeque::new(),
         };
+        for (file, change) in &work.changes {
+            work.files[*file - 1].1 = change.review.staged_text().to_owned();
+        }
         let mut activity = String::new();
         let mut status = String::from("Investigating the selected files");
         let mut retry = std::mem::take(&mut self.retry_interrupted);
         let mut attempt = 0;
         while attempt < TURNS {
-            let prompt = work.prompt(initial, attempt + 1, &status)?;
+            let base = if attempt == 0 {
+                initial
+            } else {
+                self.initial.as_deref().unwrap_or(initial)
+            };
+            let prompt = work.prompt(base, attempt + 1, &status)?;
             let reply = loop {
                 if attempt >= TURNS || started.elapsed() >= WINDOW || prompt.len() > LIMIT {
                     return Err("Task budget reached. No change submitted.".into());
@@ -239,7 +308,14 @@ impl Pending {
                         retry = false;
                         status = "Retrying interrupted request".into();
                     }
-                    Err(error) => return Err(error.to_string()),
+                    Err(error) => {
+                        self.unfinished = work
+                            .changes
+                            .values()
+                            .flat_map(|c| c.review.seeds())
+                            .collect();
+                        return Err(error.to_string());
+                    }
                 }
             };
             self.rows.completed = self.rows.excerpts.len();
@@ -259,7 +335,6 @@ impl Pending {
                     let mut fields = review.fields();
                     fields["activity"] = json!(activity);
                     fields["evidence"] = json!(prompt);
-                    fields["reply"] = json!(finish);
                     return Ok((fields, Some(review)));
                 }
                 Action::Blocked { blocked } if valid(&blocked) => {
