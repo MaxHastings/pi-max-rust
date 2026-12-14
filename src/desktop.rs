@@ -98,9 +98,15 @@ impl Session {
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
             return Err("Request exceeds 16,000 UTF-16 units. Shorten your reply or start a fresh Build or Maintain request.".into());
         }
+        Ok(self.stage_preview(prompt))
+    }
+
+    // Investigations already enforce their own byte budget, including
+    // on clarification and explanation of completed evidence.
+    fn stage_preview(&mut self, prompt: String) -> Value {
         let result = json!({"prompt":prompt,"url":URL,"model":MODEL});
         self.preview = Some(prompt);
-        Ok(result)
+        result
     }
 
     fn preview_lookup(
@@ -314,7 +320,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let prompt = task
             .evidence
             .clarification(field("answer")?, field("output")?, context)?;
-        let mut details = state.preview(prompt)?;
+        let mut details = state.stage_preview(prompt);
         state.reconsider = Some(id.into());
         details["scope"] = json!(id);
         return Ok(details);
@@ -442,7 +448,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "explain" {
         let prompt = investigation::explanation(field("evidence")?)?;
         state.fresh = true;
-        return state.preview(prompt);
+        return Ok(state.stage_preview(prompt));
     }
     if op == "ask" {
         state.fresh = true;

@@ -79,10 +79,12 @@ Use a narrow scope without secrets. This starts a separate investigation.
 Direction, plan, other turns and subsequent changes on disk are excluded.
 
 Qwen can search literal text, request numbered lines or end the search.
-Rust answers from memory without command or write access. At most five
-lookups precede a final explanation, with at most 16,000 bytes of prompt
-text per request. Each request can repeat prior results. No new requests
-start after 90 seconds. Stop reply cannot recall a request already in
+Rust answers from memory without command or write access. At most ten
+lookups precede the final answer. The first request stays under 16,000
+bytes. Later investigation requests repeat the earlier results, including
+the first lookup, up to 40,000 bytes per request. The same limit applies
+when you review an explanation or clarification with those results.
+No new investigation requests start after 90 seconds. Stop reply cannot recall a request already in
 flight. Live and completed activity show the relative paths and counts of
 lines prepared for each request. Truncated results may omit files. Search
 phrases and source lines stay out of this summary. Expand Latest investigation

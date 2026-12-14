@@ -100,7 +100,7 @@ fn explanation_reuses_only_the_question_and_existing_results() {
     );
     assert_eq!(explanation(&prompt).unwrap(), prompt);
     assert!(explanation("empty").is_err());
-    assert!(explanation(&format!("\nQuestion: {}", "x".repeat(MAX_PROMPT))).is_err());
+    assert!(explanation(&format!("\nQuestion: {}", "x".repeat(INVESTIGATION_BYTES))).is_err());
 }
 
 #[test]
@@ -630,7 +630,7 @@ fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
             &mut Evidence::default(),
             |prompt, _, deciding| {
                 calls += 1;
-                assert!(prompt.len() <= MAX_PROMPT);
+                assert!(prompt.len() <= INVESTIGATION_BYTES);
                 if deciding == Reply::Text {
                     return Ok("Final".into());
                 }
@@ -643,6 +643,95 @@ fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
         fs::write(root.join(format!("{i}.rs")), "new").unwrap();
     }
     assert!(Snapshot::read(&root, ".", "rs", None).is_err());
+}
+
+#[test]
+fn final_investigation_keeps_the_earliest_and_latest_results_within_the_reviewed_limit() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let text = (1..=12)
+        .map(|i| format!("record-{i:02} {}\n", "🦀".repeat(514)))
+        .collect::<String>();
+    fs::write(root.join("large.txt"), text).unwrap();
+    let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    snap.plan_edit = true;
+    let preview = snap
+        .preview("follow references", "keep approved output")
+        .unwrap();
+    assert_eq!(preview["investigationBytes"], "40000");
+    assert_eq!(preview["requests"], "11");
+    let initial = preview["prompt"].as_str().unwrap();
+    let mut rows = Evidence::default();
+    let mut count = 0;
+    let mut live = String::new();
+    let result = snap
+        .investigate(initial, &mut rows, |prompt, update, _| {
+            count += 1;
+            live.push_str(update);
+            assert!(prompt.len() <= INVESTIGATION_BYTES);
+            assert!(prompt.contains("keep approved output"));
+            if count == 1 {
+                assert_eq!(prompt, initial);
+            }
+            if count > 1 {
+                assert!(prompt.contains(&format!("record-{:02} {}", count - 1, "🦀".repeat(514))));
+            }
+            if prompt.starts_with("No more lookups") {
+                assert!(count > 6);
+                assert!(prompt.contains("record-01"));
+                assert!(prompt.len() > MAX_PROMPT);
+                return Ok(
+                    json!({"file":1,"line":count-1,"change":"fix","reason":"evidence"}).to_string(),
+                );
+            }
+            Ok(json!({"lookup":["read",1,count]}).to_string())
+        })
+        .unwrap();
+    assert_eq!(count, REQUESTS);
+    assert_eq!(result["activity"], live);
+    let last = result["evidence"].as_str().unwrap();
+    assert!(last.contains("record-01"));
+    assert!(explanation(last).unwrap().contains("record-01"));
+    assert!(rows
+        .clarification("follow up", "", None)
+        .unwrap()
+        .contains("record-01"));
+    assert_eq!(rows.completed, count - 1);
+    assert!(rows.excerpts[0].text.contains("record-01"));
+    assert_eq!(result["focus"], (count - 1).to_string());
+}
+
+#[test]
+fn interrupted_long_search_never_reuses_the_pending_lookup() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(
+        root.join("body.txt"),
+        format!("{}\n", "x".repeat(2100)).repeat(12),
+    )
+    .unwrap();
+    let snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+    let initial = format!(
+        "look up\nQuestion: {}",
+        "z".repeat(MAX_PROMPT - LOOKUP_RESERVE - 20)
+    );
+    let mut calls = 0;
+    let mut evidence = Evidence::default();
+    let error = snap
+        .investigate(&initial, &mut evidence, |prompt, _, _| {
+            assert!(prompt.len() <= INVESTIGATION_BYTES);
+            calls += 1;
+            if calls == 8 {
+                return Err("stopped".into());
+            }
+            Ok(json!({"lookup":["read",1,calls]}).to_string())
+        })
+        .unwrap_err();
+    assert_eq!(error, "stopped");
+    evidence.retain_completed();
+    assert_eq!(evidence.excerpts.len(), 6);
+    assert!(evidence.citation(1, 6).is_some());
+    assert!(evidence.citation(1, 7).is_none());
 }
 
 #[test]
@@ -1621,4 +1710,31 @@ fn related_drafts_need_consent_and_two_inspected_targets_before_either_edit() {
         }
         assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"old\n");
     }
+}
+
+#[test]
+fn declarations_favor_close_matches_across_the_snapshot_over_early_partial_hits() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let noise = (0..20)
+        .map(|i| format!("fn when_report_is_empty_{i}() {{}}\n"))
+        .collect::<String>();
+    fs::write(root.join("a.rs"), noise).unwrap();
+    fs::write(
+        root.join("z.rs"),
+        "struct Receipt;\nfn render_report() { /* private implementation */ }\n",
+    )
+    .unwrap();
+    let snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    fs::write(root.join("z.rs"), "struct Later;").unwrap();
+    let query = "When do we render the report for a receipt or later?";
+    let hits = snapshot.anchors(query);
+    assert_eq!(hits.len(), 12);
+    assert!(hits[..2].contains(&(2, "1: struct Receipt".into())));
+    assert!(hits[..2].contains(&(2, "2: fn render_report".into())));
+    assert_eq!(snapshot.anchors(query), hits);
+    let preview = snapshot.preview(query, "").unwrap();
+    let prompt = preview["prompt"].as_str().unwrap();
+    assert!(prompt.contains("struct Receipt"));
+    assert!(!prompt.contains("private implementation") && !prompt.contains("struct Later"));
 }

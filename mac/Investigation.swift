@@ -253,12 +253,14 @@ struct InvestigationSheet: View {
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
-                Text("Investigation · Up to 6 requests in 90 seconds. All requests are limited to 16,000 bytes. No commands or writes.")
+                let requests = review["requests"] ?? "0"
+                let budget = (Int(review["investigationBytes"] ?? "") ?? 0).formatted()
+                Text("Investigation · Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results. No commands or writes.")
                 if review["draftScope"] != nil {
                     let limit = review["allowRelated"] == "yes"
                         ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
                         : "Draft one file in up to 5 extra requests. Review the diff before writing."
-                    Text(limit + " Requests start within 180 seconds of starting the task. Qwen may revisit any snapshot. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. Allow and propose stops at a suggestion.").font(.callout)
+                    Text(limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen may revisit any snapshot. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. Allow and propose stops at a suggestion.").font(.callout)
                 }
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())
