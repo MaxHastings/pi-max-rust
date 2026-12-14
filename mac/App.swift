@@ -13,15 +13,26 @@ func call(_ input: Fields) -> Fields {
 }
 
 @main struct PiMax: App {
+    @NSApplicationDelegateAdaptor(ReviewQuit.self) private var quit
+    private let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Pi-Max Rust Alpha"
+
     var body: some Scene {
-        Window(Text(verbatim: Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
-                    ?? "Pi-Max Rust Alpha"), id: "workspace") {
+        Window(Text(verbatim: name), id: "workspace") {
             Workspace().frame(minWidth: 810, minHeight: 570)
         }
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.presented)
         .defaultSize(width: 990, height: 700)
-        .commands { CommandGroup(replacing: .newItem) {} }
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+            // AppKit can suppress termination before consulting the delegate
+            // when a review sheet is attached. Handle the menu and ⌘Q here.
+            CommandGroup(replacing: .appTermination) {
+                Button("Quit " + name) {
+                    if !quit.intercept() { NSApp.terminate(nil) }
+                }.keyboardShortcut("q")
+            }
+        }
     }
 }
 
@@ -55,7 +66,10 @@ private struct Turn: Identifiable {
     var sessionEntry: Bool { progress != nil && !superseded }
 
     var localTranscript: String {
-        [label + " · " + message, activity, response, failure].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        // The restored text already includes its task. Keep later checks
+        // appended to it without wrapping the same task on every return.
+        let heading = label == "Resumed review" ? "" : label + " · " + message
+        return [heading, activity, response, failure].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     var isWrite: Bool { label != "Local check" && changeId != nil && progress != nil }
@@ -90,8 +104,11 @@ private struct ReviewEditor: View {
     @State private var keepRemaining = false
     let revise: (Fields, String, String, Bool, Bool) -> Void
     let recordCheck: (String, String?) -> Void
-    let pause: () -> PauseReview
-    @State private var pausing = false
+    let pause: (PauseAction, @escaping () -> Void) -> PauseReview
+    @EnvironmentObject private var quit: ReviewQuit
+    @State private var pausing: PauseAction?
+    @State private var leaving = false
+    private var canPause: Bool { failure == nil && note.isEmpty && checkExcerpt.isEmpty }
     private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
     @State private var completedCheck = ""
@@ -131,6 +148,19 @@ private struct ReviewEditor: View {
     }
 
     var body: some View {
+        content.onChange(of: quit.request) {
+            if pausing != nil { return }
+            if testing || replacing || reviewingTaskFiles || outbound != nil {
+                quit.requireReview()
+            } else if canPause {
+                pausing = .quit
+            } else {
+                quit.warnBeforeLeaving()
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         if replacing, let task = fields["taskFiles"], let review = fields["review"] {
             let label = fields["proposalLabel"] ?? "previous proposal"
             let request = (fields["instruction"] ?? "") + "\n\nFeedback on " + label + " (not applied)\n" + note
@@ -227,8 +257,8 @@ private struct ReviewEditor: View {
                     Text("Review file change").font(.title2.bold())
                 }
                 Spacer()
-                if failure == nil && note.isEmpty && checkExcerpt.isEmpty {
-                    Button("Pause review…") { pausing = true }
+                if canPause {
+                    Button("Pause review…") { pausing = .pause }
                 }
                 Text(verbatim: shown["lines"] ?? "").foregroundStyle(.secondary)
             }
@@ -376,7 +406,14 @@ private struct ReviewEditor: View {
                 }
             }
         }.padding(22).frame(width: 760, height: paired ? 654 : 604).interactiveDismissDisabled()
-            .sheet(isPresented: $pausing, content: pause)
+            .sheet(item: $pausing, onDismiss: {
+                if leaving { quit.finish() }
+            }) { action in
+                pause(action) {
+                    leaving = true
+                    pausing = nil
+                }
+            }
             .sheet(isPresented: $testing) {
                 ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { outcome in
                     testing = false
@@ -401,6 +438,7 @@ private struct ReviewEditor: View {
 }
 
 private struct Workspace: View {
+    @EnvironmentObject private var quit: ReviewQuit
     @AppStorage("lastProject") private var lastProject = ""
     @State private var root = ""
     @State private var text = ""
@@ -1171,7 +1209,12 @@ private struct Workspace: View {
                 Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" : asking ? (includePlan ? "New question  ·  Draft and saved plan" : "New question  ·  Draft only") : "Reply includes the current conversation").foregroundStyle(.secondary).font(.caption)
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
+        .onAppear {
+            quit.pending = { [change = $change, restored = $restored] in
+                change.wrappedValue != nil || restored.wrappedValue != nil
+            }
+            if root.isEmpty && !lastProject.isEmpty { load(lastProject) }
+        }
         .sheet(isPresented: $recoveringSave) {
             SaveRecovery(root: root) { detail, status in
                 var receipt = Turn(label: "Save recovery", message: "Unfinished two-file save")
@@ -1199,7 +1242,10 @@ private struct Workspace: View {
                 restored = ChangeReview(fields: fields, index: turns.count - 1)
             }
         }
-        .sheet(item: $change) { review in
+        .onChange(of: quit.finishing) {
+            if quit.finishing { change = nil }
+        }
+        .sheet(item: $change, onDismiss: quit.afterReview) { review in
             let plan = review.fields["taskFiles"].flatMap { key in
                 turns.last(where: { $0.taskEvidence == key })?.taskPlan
             }
@@ -1228,10 +1274,10 @@ private struct Workspace: View {
                 guard change?.id == review.id else { return }
                 if let progress { turns[review.index].proposalChecks.append(progress) }
                 turns[review.index].response += "\n\nProposal check · " + record
-            }, pause: {
+            }, pause: { action, leave in
                 let turn = turns[review.index]
                 let checks = ([review.fields["history"] ?? ""] + turn.proposalChecks).filter { !$0.isEmpty }
-                return PauseReview(root: root, fields: review.fields, turn: turn.localTranscript,
+                return PauseReview(action: action, leave: leave, root: root, fields: review.fields, turn: turn.localTranscript,
                                    conversation: turns.map(\.localTranscript).joined(separator: "\n\n"),
                                    history: checks.joined(separator: "\n\n")) {
                     hasPaused = true

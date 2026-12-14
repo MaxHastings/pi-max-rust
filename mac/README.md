@@ -656,6 +656,14 @@ covers this turn. Earlier turns are optional. Review the text before saving.
 No raw lookup cache, model context, task permissions or unsent correction
 draft is saved. Saving over another paused review requires explicit replacement.
 
+Use the app menu’s **Quit** or ⌘Q with a proposal open to see the same
+preview. Choose **Keep reviewing**, **Quit without saving** or **Save and quit**.
+A failed save leaves the review open. If a check, correction or another request is open
+over the proposal, return to the review first. Unsaved feedback and retired
+proposals cannot be paused. This protection applies only to pending reviews.
+Live requests and conversations alone remain in memory. A forced quit
+bypasses the preview.
+
 After reopening the project, **Paused review** shows the saved transcript
 and names. **Move to review** reads those files locally and verifies their
 identities and original bytes. If either changed, the saved review stays

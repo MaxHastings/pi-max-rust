@@ -1,6 +1,57 @@
 import SwiftUI
 
+// The workspace owns one review, including while its sheets are changing.
+// A quit request may open a preview, but cannot authorize storage itself.
+@MainActor
+final class ReviewQuit: NSObject, NSApplicationDelegate, ObservableObject {
+    var pending: () -> Bool = { false }
+    @Published private(set) var request = 0
+    @Published private(set) var finishing = false
+
+    func intercept() -> Bool {
+        guard pending() else { return false }
+        request += 1
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        intercept() ? .terminateCancel : .terminateNow
+    }
+
+    // AppKit can refuse termination until both sheets have closed.
+    func finish() { finishing = true }
+
+    func afterReview() {
+        guard finishing else { return }
+        finishing = false
+        DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+
+    func requireReview() {
+        let alert = NSAlert()
+        alert.messageText = "Return to the proposal before quitting"
+        alert.informativeText = "Close the check or request first so you can decide what to keep."
+        alert.runModal()
+    }
+
+    func warnBeforeLeaving() {
+        let alert = NSAlert()
+        alert.messageText = "Quit without saving this review?"
+        alert.informativeText = "You can’t save a retired proposal or unsent correction. Quitting will lose this review and any unsaved feedback."
+        alert.addButton(withTitle: "Keep working")
+        alert.addButton(withTitle: "Quit without saving").hasDestructiveAction = true
+        if alert.runModal() == .alertSecondButtonReturn { finish() }
+    }
+}
+
+enum PauseAction: Identifiable {
+    case pause, quit
+    var id: Self { self }
+}
+
 struct PauseReview: View {
+    let action: PauseAction
+    let leave: () -> Void
     let root: String
     let fields: Fields
     let turn: String
@@ -15,9 +66,14 @@ struct PauseReview: View {
     private var transcript: String { includeEarlier ? conversation : turn }
     private var occupied: Bool { status["occupied"] == "yes" }
 
+    private var saveTitle: String {
+        if action == .quit { return occupied ? "Replace paused review and quit" : "Save and quit" }
+        return occupied ? "Replace paused review" : "Save and pause"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Pause this review on this Mac?").font(.title2.bold())
+            Text(action == .quit ? "Save this review on this Mac before quitting?" : "Pause this review on this Mac?").font(.title2.bold())
             Text("Keep the full proposed file contents, file identities and hashes, request, feedback, explanations, check summaries and the text below in a local, unencrypted file. This may include private source. No project changes or model requests.")
             Text(verbatim: status["location"] ?? "").font(.caption).textSelection(.enabled)
             if conversation != turn {
@@ -31,13 +87,17 @@ struct PauseReview: View {
             if occupied { Text("This replaces the other paused review for this project.").foregroundStyle(.orange) }
             if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
             HStack {
+                if action == .quit {
+                    Button("Quit without saving", role: .destructive) { leave() }
+                }
                 Spacer()
-                Button("Back") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(occupied ? "Replace paused review" : "Save and pause") {
+                Button(action == .quit ? "Keep reviewing" : "Back") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(saveTitle) {
                     let result = call(["op":"pause_review", "root":root, "review":fields["review"] ?? "",
                                        "revision":status["revision"] ?? "", "replace":occupied ? "yes" : "no",
                                        "transcript":transcript, "history":history])
                     if let issue = result["error"] { error = issue }
+                    else if action == .quit { leave() }
                     else { finish() }
                 }.disabled(status["revision"] == nil)
             }
