@@ -2649,7 +2649,8 @@ fn iterative_task(root: &Path, related: bool) -> (Pending, String, String) {
     )
 }
 
-const STAGE: &str = "EDIT 1 0\n<<<<<<< SEARCH\nfn old() {}\n=======\nfn added() {\n>>>>>>> REPLACE";
+const STAGE: &str =
+    r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn added() {"]}]}"#;
 const FINISH: &str = r#"{"finish":"Change both APIs. Check the project."}"#;
 
 #[test]
@@ -2663,9 +2664,9 @@ fn iterative_task_revisits_a_draft_after_inspecting_a_second_file() {
     let mut replies = [
         LOOK, STAGE,
         r#"{"lookup":["read",2,1]}"#,
-        "EDIT 2 0\n<<<<<<< SEARCH\nfn use_old() {}\n=======\nfn use_added() { added() }\n>>>>>>> REPLACE",
+        r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn use_added() { added() }"]}]}"#,
         LOOK, STAGE,
-        "EDIT 1 1\n<<<<<<< SEARCH\nfn added() {\n=======\nfn added() {}\n>>>>>>> REPLACE",
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn added() {}"]}]}"#,
         FINISH,
     ].into_iter().enumerate();
     let (fields, review) = task
@@ -2683,7 +2684,8 @@ fn iterative_task_revisits_a_draft_after_inspecting_a_second_file() {
             match i {
                 2 => assert!(sent.contains("failed to parse")),
                 5 => assert!(
-                    sent.contains("Read file 1 version 1") && sent.contains("\nfn added() {\n")
+                    sent.contains("Read file 1 version 1")
+                        && sent.contains(r#"[1,"fn added() {"]"#)
                 ),
                 6 => assert!(sent.contains("Edit rejected")),
                 7 => {
@@ -2731,7 +2733,7 @@ fn iterative_authority_requires_current_reads_and_scope() {
             LOOK,
             STAGE,
             r#"{"lookup":["read",2,1]}"#,
-            "EDIT 2 0\n<<<<<<< SEARCH\nfn private() {}\n=======\nfn new() {}\n>>>>>>> REPLACE",
+            r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
         ],
         vec![LOOK, r#"{"finish":"ok","command":"run"}"#],
         vec![LOOK, r#"{"finish":"ok","finish":"duplicate"}"#],
@@ -2829,7 +2831,8 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
     assert!(prompt.contains("File 1 version 1") && prompt.contains("added()"));
     assert!(details["files"].as_str().unwrap().contains("Draft · a.rs"));
     assert!(!next.accepts(&scope));
-    let change = "EDIT 1 1\n<<<<<<< SEARCH\nfn added() {\n=======\nfn fixed() {}\n>>>>>>> REPLACE";
+    let change =
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn fixed() {}"]}]}"#;
     let mut replies = [change, LOOK, change, FINISH].into_iter().enumerate();
     let (fields, review) = next
         .run(prompt, &grant, |sent, _, _| match replies.next().unwrap() {
@@ -2871,6 +2874,7 @@ fn rejected_action_never_submits_new_bytes_or_marks_a_task_complete() {
         LOOK,
         STAGE,
         r#"{"finish":"injected","lookup":["read",1,1]}"#,
+        r#"{"finish":"second","finish":"duplicate"}"#,
     ]
     .into_iter();
     let (fields, review) = task
@@ -3060,8 +3064,10 @@ fn restricted_reads_grant_only_the_lines_actually_shown() {
     let read = r#"{"lookup":["read",1,2,2]}"#;
     let mut responses = [
         read.to_owned(),
-        STAGE.replace("old", "last"),
-        STAGE.replace("fn added() {", "fn added() {}"),
+        STAGE.replace(r#""first":1,"last":1"#, r#""first":3,"last":3"#),
+        STAGE
+            .replace(r#""first":1,"last":1"#, r#""first":2,"last":2"#)
+            .replace("fn added() {", "fn added() {}"),
         FINISH.into(),
     ]
     .into_iter()
@@ -3117,10 +3123,10 @@ fn an_iterative_task_can_only_create_at_the_reserved_path_and_revise_by_version(
     assert!(prompt.contains(name));
     let mut answers = [
         LOOK,
-        "EDIT 1 0\n<<<<<<< SEARCH\nfn old() {}\n=======\nfn new() {}\n>>>>>>> REPLACE",
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
         create,
         r#"{"lookup":["read",2,1,1]}"#,
-        "EDIT 2 1\n<<<<<<< SEARCH\nfn extra() {}\n=======\n#[test] fn extra() {}\n>>>>>>> REPLACE",
+        r##"{"edit":2,"version":1,"spans":[{"first":1,"last":1,"lines":["#[test] fn extra() {}"]}]}"##,
         FINISH,
     ]
     .into_iter();
@@ -3156,4 +3162,101 @@ fn an_iterative_task_can_only_create_at_the_reserved_path_and_revise_by_version(
         fs::read_to_string(root.join("a.rs")).unwrap(),
         "fn new() {}\n"
     );
+}
+
+#[test]
+fn grouped_reads_can_authorize_disjoint_spans_but_search_cannot_fill_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn a() {}\nfn hidden() {}\nfn a() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn b() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, true);
+    let mut replies = [
+        r#"{"lookups":[["read",1,1,1],["find","hidden"],["read",1,3],["read",2,1]]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":2,"lines":["fn lost() {}"]}]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn left() {}"]},{"first":3,"last":3,"lines":["fn right() {}"]}]}"#,
+        r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn b() { left() }"]}]}"#,
+        FINISH,
+    ].into_iter().enumerate();
+    let (fields, review) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            let (i, reply) = replies.next().unwrap();
+            assert!(!sent.contains("fn lost"));
+            if i == 1 {
+                assert!(sent.contains(r#"[3,"fn a() {}"]"#));
+                assert!(sent.contains("Read file 2 version 0"));
+            }
+            if i == 2 {
+                assert!(sent.contains("Edit rejected"));
+            }
+            if i == 3 {
+                assert!(!sent.contains("Read file 1 version 0"));
+            }
+            Ok(reply.into())
+        })
+        .unwrap();
+    assert!(review.is_some());
+    assert_eq!(
+        fields["proposed"],
+        "fn left() {}\nfn hidden() {}\nfn right() {}\n"
+    );
+    assert_eq!(task.rows.completed, 4);
+}
+
+#[test]
+fn rejected_action_is_never_replayed_and_only_fresh_input_can_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}").unwrap();
+    for bad in [
+        json!({"finish":"secret".repeat(210)}).to_string(),
+        r#"{"finish":"secret","command":"run"}"#.into(),
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"first":2,"last":1,"lines":["secret"]}]}"#
+            .into(),
+        r#"[["secret"]]"#.into(),
+    ] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut replies = [LOOK, STAGE, bad.as_str(), FINISH].into_iter().enumerate();
+        let (fields, review) = task
+            .run(&prompt, &scope, |sent, _, _| {
+                let (i, reply) = replies.next().unwrap();
+                assert!(!sent.contains("secret"));
+                if i == 3 {
+                    assert!(sent.contains("Invalid action discarded"));
+                }
+                Ok(reply.into())
+            })
+            .unwrap();
+        assert!(review.is_some());
+        assert_eq!(fields["proposed"], "fn added() {");
+        assert_eq!(
+            fields["explanation"],
+            "Change both APIs. Check the project."
+        );
+        assert!(fields["interrupted"].is_null());
+        assert!(replies.next().is_none());
+    }
+}
+
+#[test]
+fn invalid_lookup_groups_yield_no_reusable_evidence_or_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}").unwrap();
+    for bad in [
+        r#"{"lookups":[]}"#,
+        r#"{"lookups":[["read",1,1],["read",2,1]]}"#,
+        r#"{"lookups":[["read",1,1],["read",1,1],["read",1,1],["read",1,1],["read",1,1]]}"#,
+    ] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut calls = 0;
+        assert!(task
+            .run(&prompt, &scope, |_, _, _| {
+                calls += 1;
+                Ok(bad.into())
+            })
+            .is_err());
+        assert_eq!(calls, 1);
+        assert!(task.rows.excerpts.is_empty());
+    }
 }

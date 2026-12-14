@@ -185,19 +185,24 @@ A partial save can leave just the new file in place. Inspect any recovery
 notice before continuing. Checks on paths and directory identities are
 best effort against concurrent changes. Use a trusted working folder.
 
-Up to 24 requests of 40,000 bytes each can start in five minutes. Each
-read can request a short inclusive range or start at a line and continue
-to the result limit. Only returned lines are eligible for editing. Without
-a current direct read Native requests a JSON action with a 1,800-token
-limit. With a current read the limit is 3,600 tokens and Qwen can also
-propose edits. Edits use literal SEARCH/REPLACE blocks
-against the file version shown with the read. Other actions use JSON. After
-a truncated reply, Native may ask once for a smaller action. This and
-the optional transport retry count against the same request limit. A search hit alone cannot be
-edited. Native requires a direct read in the current context and a matching
-draft version. After edits, read results for that file expire. Older
-results can also expire to make room for new evidence. Only original
-source excerpts from completed calls can be reused for a later task.
+Up to 24 requests of 40,000 bytes each can start in five minutes. Qwen
+can group up to four searches or reads per request. They share a result
+budget. A read can request an inclusive range or continue from a starting
+line until the result limit. Each response is requested as JSON. The limit
+is 1,800 tokens, or 3,600 with a current read. Native validates the complete
+object before acting on it.
+
+Each edit replaces one or more ranges of numbered lines from current
+reads of the same file version. Search hits cannot authorize edits.
+After an edit, earlier results for that file expire. Older results can
+also expire to make room for new evidence. Only original source excerpts
+sent in completed requests can be reused for a later task.
+
+Native discards invalid responses in full. It can ask once for a fresh
+action after an invalid response and once for a smaller action after a
+truncated reply. Each counts against the request limit, as does the
+optional transport retry. A local range or version error can also prompt
+a new read or revised edit within the same limits.
 
 Use **Pause after step** to see the next completed action and any staged
 diffs before another step. A blocker from Qwen also pauses the task. A

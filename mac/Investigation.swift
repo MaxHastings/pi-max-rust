@@ -387,7 +387,7 @@ struct InvestigationSheet: View {
                 if working {
                     let seconds = review["seconds"] ?? "0"
                     let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
-                    Text("Qwen can search, read and revise \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. Pause to redirect or review early. Guidance is shared in subsequent requests. No commands or writes. Interrupted drafts can reach review.")
+                    Text("Qwen can search, read and revise \(targets) in memory. Qwen can group four lookups per step. Each request can include earlier results, drafts, diffs and local parser feedback. Native may ask once for a fresh action after discarding invalid output. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. Pause to redirect or review early. Guidance is shared in subsequent requests. No commands or writes. Interrupted drafts can reach review.")
                     if let path = review["newSource"] {
                         Text(verbatim: "One draft may create " + path + " · no file is created until Apply.").bold()
                     }

@@ -209,7 +209,7 @@ impl From<String> for PatchError {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Span {
+pub(super) struct Span {
     first: usize,
     last: usize,
     lines: Vec<String>,
@@ -262,7 +262,9 @@ fn apply_spans(
             || last > original_lines.len()
             || !(first..=last).all(&editable)
         {
-            return Err("The proposed range is outside the reviewed lines.".into());
+            return Err(PatchError::Format(
+                "The proposed range is outside the reviewed lines.",
+            ));
         }
         if first <= cursor {
             return Err(PatchError::Retry(format!(
@@ -689,6 +691,14 @@ impl Edit {
         self.task_files = Some(task.into());
         self.plan = plan.into();
         Ok(self)
+    }
+
+    pub(super) fn review_spans(self, spans: &[Span]) -> Result<Review, PatchError> {
+        if spans.is_empty() {
+            return Err(PatchError::Format("Include a replacement range."));
+        }
+        let (proposed, _) = apply_spans(self.base(), spans, None, |n| self.editable(n))?;
+        Ok(self.finish_review(proposed, None)?)
     }
 
     pub(super) fn review(self, reply: &str) -> Result<Review, String> {
