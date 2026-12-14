@@ -404,6 +404,27 @@ impl Edit {
         Ok((self, prompt))
     }
 
+    pub(super) fn include_draft_reads(
+        &mut self,
+        reads: impl Iterator<Item = RangeInclusive<usize>>,
+        prompt: &mut String,
+        limit: usize,
+    ) {
+        self.read_ranges = Some(Vec::new());
+        for range in reads {
+            if range.clone().all(|n| self.editable(n)) {
+                continue;
+            }
+            self.read_ranges.as_mut().unwrap().push(range);
+            let expanded = self.draft_prompt();
+            if expanded.len() <= limit {
+                *prompt = expanded;
+            } else {
+                self.read_ranges.as_mut().unwrap().pop();
+            }
+        }
+    }
+
     pub(super) fn lookup_file(&self) -> Result<(String, String), String> {
         let base = self.base();
         if (1..=base.lines().count()).all(|n| self.editable(n)) {

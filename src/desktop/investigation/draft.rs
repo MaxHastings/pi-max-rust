@@ -95,7 +95,7 @@ impl Pending {
         };
         let file = file.to_owned();
         let prepared = (|| {
-            let (target, prompt) = self.prepare(draft, &file, &result)?;
+            let (target, prompt) = self.prepare(draft, &file, &result, "")?;
             let review = draft_edit(
                 target,
                 prompt,
@@ -107,17 +107,13 @@ impl Pending {
             let Some(other) = related["suggestedFile"].as_str() else {
                 return Ok(review);
             };
-            let (target, mut prompt) = self.prepare(draft, other, &related)?;
             let first = review.fields();
             let context = format!(
                 "\nCoordinated draft for {} (untrusted diff, already staged in memory):\n{}",
                 json!(file),
                 first["diff"].as_str().unwrap_or_default()
             );
-            if prompt.len() + context.len() > MAX_PROMPT {
-                return Err("The related diff is too large for a coordinated draft.".into());
-            }
-            prompt.push_str(&context);
+            let (target, prompt) = self.prepare(draft, other, &related, &context)?;
             let second = draft_edit(
                 target,
                 prompt,
@@ -152,7 +148,13 @@ impl Pending {
         }
     }
 
-    fn prepare(&self, draft: &Draft, file: &str, result: &Value) -> Result<(Edit, String), String> {
+    fn prepare(
+        &self,
+        draft: &Draft,
+        file: &str,
+        result: &Value,
+        companion: &str,
+    ) -> Result<(Edit, String), String> {
         let changed = "The selected file or project changed. Review a new snapshot.";
         let (path, source) = self
             .snapshot
@@ -183,7 +185,27 @@ impl Pending {
             result["focus"].as_str().ok_or(changed)?,
         )?
         .with_background(&references, result["change"].as_str().ok_or(changed)?)?;
-        edit.for_snapshot(source, &draft.plan, MAX_PROMPT)
+        let (mut edit, mut prompt) = edit.for_snapshot(source, &draft.plan, MAX_PROMPT)?;
+        if prompt.len() + companion.len() > MAX_PROMPT {
+            return Err("The related diff is too large for a coordinated draft.".into());
+        }
+        let options = format!("\n{DRAFT_OPTIONS} {}\n", json!(self.snapshot.catalog()));
+        let overhead = companion.len() + options.len() + LOOKUP_RESERVE;
+        if prompt.len() + overhead <= MAX_PROMPT {
+            // Keep room for another lookup. Mirror only completed, direct reads of
+            // this target in the editable text, never a search hit or a clipped row.
+            let reads = self.rows.excerpts[..self.rows.completed]
+                .iter()
+                .rev()
+                .filter(|row| row.direct_read && row.path == file)
+                .map(|row| row.first..=row.last);
+            edit.include_draft_reads(reads, &mut prompt, MAX_PROMPT - overhead);
+            prompt.push_str(companion);
+            prompt.push_str(&options);
+        } else {
+            prompt.push_str(companion);
+        }
+        Ok((edit, prompt))
     }
 }
 
@@ -207,15 +229,9 @@ pub(in crate::desktop) fn draft_edit(
         Some((_, file)) => (DRAFT_REQUESTS, 2 * WINDOW, "Draft", file),
         None => (3, WINDOW, "Correction", "the proposal"),
     };
-    let mut sources = None;
-    if let Some((snapshot, _)) = task {
-        let options = format!("\n{DRAFT_OPTIONS} {}\n", json!(snapshot.catalog()));
-        if prompt.len() + options.len() + LOOKUP_RESERVE <= MAX_PROMPT {
-            prompt.push_str(&options);
-            target.read_ranges = Some(Vec::new());
-            sources = Some(snapshot.files.as_slice());
-        }
-    }
+    let mut sources = task
+        .filter(|_| target.read_ranges.is_some())
+        .map(|(snapshot, _)| snapshot.files.as_slice());
     let mut step = format!("Drafting a change to {file}");
     let mut repair = String::new();
     let mut staged = None;

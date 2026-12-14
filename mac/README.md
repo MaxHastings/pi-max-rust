@@ -146,8 +146,11 @@ and the entire target file, or a focus of up to 40 lines on either side
 of the suggested line for large files.
 
 When space permits, Qwen can search and read the same snapshots while
-drafting. A read can extend the proposal to the actual lines returned
-in the target file. Search matches and other files remain background.
+drafting. Native carries over complete reads of the target from this
+investigation when they fit alongside the focus and another lookup.
+These lines and new reads of the target are editable in the draft.
+Search hits, other files and earlier tasks never extend the editable
+range. Native verifies the reviewed original again before applying.
 Qwen quotes the original lines and supplies their replacements. Each
 quote must match exactly once in the editable lines. Native can send
 a failed attempt and a matching, overlap or syntax diagnostic back for

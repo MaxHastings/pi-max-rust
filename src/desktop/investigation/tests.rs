@@ -1229,6 +1229,97 @@ fn draft_can_resolve_dependencies_and_repair_its_own_syntax_in_one_grant() {
 }
 
 #[test]
+fn drafting_reuses_only_complete_reads_of_this_target_in_the_current_investigation() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let text = format!(
+        "goal\n{}distant\n{}hidden\n",
+        "pad\n".repeat(400),
+        "more\n".repeat(4000)
+    );
+    fs::write(root.join("a.txt"), &text).unwrap();
+    fs::write(
+        root.join("b.txt"),
+        text.replace("distant", "foreign_marker"),
+    )
+    .unwrap();
+    for (lookup, allowed) in [
+        (json!(["read", 1, 402]), true),
+        (json!(["find", "distant"]), false),
+        (json!(["read", 2, 402]), false),
+    ] {
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let (_, review) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                details["draftScope"].as_str().unwrap(),
+                |prompt, _, _| {
+                    calls += 1;
+                    Ok(match calls {
+                        1 => LOOK.into(),
+                        2 | 3 => json!({"lookup":lookup}).to_string(),
+                        4 => SUGGEST.into(),
+                        5 | 6 => {
+                            assert!(prompt.len() <= MAX_PROMPT);
+                            assert!(
+                                !prompt.contains("hidden") && !prompt.contains("foreign_marker")
+                            );
+                            if calls == 5 {
+                                assert_eq!(prompt.matches("distant").count(), usize::from(allowed));
+                                assert!(prompt.contains("ask for evidence"));
+                            }
+                            "<<<<<<< SEARCH\ndistant\n=======\nfixed\n>>>>>>> REPLACE".into()
+                        }
+                        _ => panic!("unexpected call"),
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(review.is_some(), allowed);
+        if let Some(review) = review {
+            assert_eq!(
+                review.fields()["proposed"],
+                text.replace("distant", "fixed")
+            );
+            assert_eq!(calls, 5);
+        }
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_previous_read_and_a_read_that_does_not_fit_do_not_extend_this_draft() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let content = format!("first\n{}outside\n", "context\n".repeat(3000));
+    fs::write(root.join("a.txt"), &content).unwrap();
+    let (mut first, _) = pending_task(&root, true);
+    Snapshot::lookup(
+        &first.snapshot.files,
+        &[json!("read"), json!(1), json!(3002)],
+        &mut first.rows,
+    )
+    .unwrap();
+    first.rows.completed = 1;
+    assert!(first.rows.excerpts[0].direct_read);
+    let record = first.snapshot.into_record(first.rows);
+    let snapshot = record.refresh(&root).unwrap();
+    let mut details = snapshot.preview("next", "").unwrap();
+    let carried = record.reuse(&snapshot, &mut details).unwrap();
+    assert!(details["prompt"].as_str().unwrap().contains("outside"));
+    assert!(!carried.excerpts[0].direct_read);
+    let mut edit = crate::desktop::edit::Edit::open(&root, "a.txt", "goal", "", "1").unwrap();
+    let mut prompt = edit.draft_prompt();
+    let limit = prompt.len() + 1;
+    edit.include_draft_reads(std::iter::once(3002..=3002), &mut prompt, limit);
+    assert!(!prompt.contains("outside"));
+    assert!(edit
+        .review_draft("<<<<<<< SEARCH\noutside\n=======\nmodified\n>>>>>>> REPLACE")
+        .is_err());
+}
+
+#[test]
 fn draft_reads_can_extend_only_the_target_rows_actually_returned() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().canonicalize().unwrap();

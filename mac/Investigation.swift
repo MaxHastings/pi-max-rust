@@ -260,7 +260,7 @@ struct InvestigationSheet: View {
                     let limit = review["allowRelated"] == "yes"
                         ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
                         : "Draft one file in up to 5 extra requests. Review the diff before writing."
-                    Text(limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen may revisit any snapshot. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. Allow and propose stops at a suggestion.").font(.callout)
+                    Text(limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen may revisit any snapshot and propose changes to target lines read during this investigation. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. Allow and propose stops at a suggestion.").font(.callout)
                 }
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())

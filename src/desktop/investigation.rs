@@ -94,6 +94,8 @@ struct Excerpt {
     file: usize,
     #[serde(skip)]
     nonblank: Vec<usize>,
+    #[serde(skip)]
+    direct_read: bool,
     path: String,
     first: usize,
     #[serde(skip)]
@@ -174,6 +176,8 @@ impl TaskRecord {
                 room -= excerpt.text.len();
                 let mut copy = excerpt.clone();
                 copy.recommended = false;
+                // Reusing evidence never carries an editable range forward.
+                copy.direct_read = false;
                 rows.excerpts.push(copy);
             }
         }
@@ -663,6 +667,7 @@ impl Snapshot {
                 evidence.excerpts.push(Excerpt {
                     file: file + 1,
                     nonblank: Vec::new(),
+                    direct_read: action[0] == "read",
                     path: files[file].0.clone(),
                     first: n,
                     last: n,
@@ -847,12 +852,14 @@ fn editor_lookup(
     let mut rows = Evidence::default();
     let (lines, summary) = Snapshot::lookup(files, action, &mut rows)?;
     let mut access = "this lookup does not extend the editable lines";
-    if action[0] == "read" {
-        if let Some(ranges) = ranges {
-            for excerpt in rows.excerpts.iter().filter(|e| e.path == target) {
-                ranges.push(excerpt.first..=excerpt.last);
-                access = "these original lines are editable";
-            }
+    if let Some(ranges) = ranges {
+        for excerpt in rows
+            .excerpts
+            .iter()
+            .filter(|e| e.direct_read && e.path == target)
+        {
+            ranges.push(excerpt.first..=excerpt.last);
+            access = "these original lines are editable";
         }
     }
     Ok((
