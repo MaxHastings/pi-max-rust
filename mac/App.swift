@@ -92,6 +92,7 @@ private struct ReviewEditor: View {
     private var paired: Bool { fields["companion"] != nil }
     private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
     @State private var includeFeedback = false
+    @State private var includeRemoved = false
     let failure: String?
     let previousCorrection: Turn?
     @State var checkExcerpt: String
@@ -143,6 +144,7 @@ private struct ReviewEditor: View {
         let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no",
                            "review": fields["review"] ?? "", "member": shown["review"] ?? "", "note": note,
                            "includeFeedback": includeFeedback ? "yes" : "no",
+                           "includeRemoved": includeRemoved ? "yes" : "no",
                            "checkExcerpt": checkExcerpt, "lookups": lookups ? "yes" : "no"])
         if let error = result["error"] {
             problem = error
@@ -189,6 +191,7 @@ private struct ReviewEditor: View {
                             if second && companion(fields) != nil { reviewedSecond = true }
                             section = "diff"
                             includeFeedback = false
+                            includeRemoved = false
                             problem = ""
                         }
                 } else {
@@ -255,6 +258,11 @@ private struct ReviewEditor: View {
                     HStack(spacing: 18) {
                         Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
                             .onChange(of: diffOnly) { problem = "" }
+                        if shown["canIncludeRemoved"] == "yes" {
+                            Toggle("Include removed lines", isOn: $includeRemoved)
+                                .help("Add the removed lines from the original scope as read-only context. Review them before sending.")
+                                .onChange(of: includeRemoved) { problem = "" }
+                        }
                         if shown["feedback"] != nil {
                             Toggle("Include earlier feedback", isOn: $includeFeedback)
                                 .help("Send the notes shown in Earlier feedback. Prior check attachments stay out.")

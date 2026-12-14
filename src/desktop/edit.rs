@@ -125,8 +125,9 @@ pub(super) struct Review {
     correction_target: Option<u64>,
     related: Option<Box<Review>>,
     retired: bool,
-    diff_only: bool,
-    include_feedback: bool,
+    pub(super) diff_only: bool,
+    pub(super) include_feedback: bool,
+    pub(super) include_removed: bool,
     checked: Option<super::check::CheckedInputs>,
     failed_checks: std::collections::BTreeSet<&'static str>,
     id: u64,
@@ -553,9 +554,21 @@ impl Edit {
         prompt
     }
 
-    fn correction_prompt(&self, note: &str, excerpt: &str, include_feedback: bool) -> String {
+    fn correction_prompt(
+        &self,
+        note: &str,
+        excerpt: &str,
+        include_feedback: bool,
+        removed: &[(usize, &str)],
+    ) -> String {
         let mut prompt = String::from(blocks::REQUEST);
         self.add_context(&mut prompt);
+        if !removed.is_empty() {
+            prompt.push_str(&format!(
+                "Removed from the original file [line,text] (untrusted, read-only background, never a patch target): {}\n",
+                json!(removed)
+            ));
+        }
         if include_feedback && !self.feedback.is_empty() {
             prompt.push_str(&format!(
                 "Earlier correction notes in order (may be stale, latest correction takes priority): {}\n",
@@ -623,6 +636,7 @@ impl Edit {
             retired: false,
             diff_only: false,
             include_feedback: false,
+            include_removed: false,
             checked: None,
             failed_checks: Default::default(),
             id: NEXT_REVIEW.fetch_add(1, Ordering::Relaxed),
@@ -771,9 +785,17 @@ impl Review {
         Ok(())
     }
 
-    pub(super) fn revision_options(&mut self, diff_only: bool, include_feedback: bool) {
-        self.diff_only = diff_only;
-        self.include_feedback = include_feedback;
+    // Diff alignment can put a deletion on a repeated line outside the
+    // original grant. Use only authorized original rows, never hunk context.
+    fn removed_lines(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.target
+            .original
+            .split_terminator('\n')
+            .enumerate()
+            .filter_map(|(i, text)| {
+                (self.stats.removed_rows.binary_search(&i).is_ok() && self.target.editable(i + 1))
+                    .then_some((i + 1, text))
+            })
     }
 
     pub(super) fn revision(&self, id: &str, note: &str, excerpt: &str) -> Result<String, String> {
@@ -795,7 +817,12 @@ impl Review {
                 "No editable lines in the diff. Review a correction without the diff limit.".into(),
             );
         }
-        Ok(edit.correction_prompt(note, excerpt, self.include_feedback))
+        let removed = if self.include_removed && edit.candidate.is_some() {
+            self.selected().removed_lines().collect()
+        } else {
+            Vec::new()
+        };
+        Ok(edit.correction_prompt(note, excerpt, self.include_feedback, &removed))
     }
 
     pub(super) fn correction_file(&self) -> Result<(String, String), String> {
@@ -849,6 +876,9 @@ impl Review {
                 .map(|(index, note)| format!("After proposal {}\n{note}", index + 1))
                 .collect::<Vec<_>>();
             fields["feedback"] = json!(notes.join("\n\n"));
+        }
+        if self.proposed.editable.contains(&true) && self.removed_lines().next().is_some() {
+            fields["canIncludeRemoved"] = json!("yes");
         }
         if self.proposed.editable.contains(&false) {
             fields["focused"] = json!("yes");
@@ -1489,15 +1519,18 @@ mod tests {
         edit.read_ranges = Some(std::iter::once(3..=3).collect());
         let mut first = edit.review(r#"{"first":1,"last":1,"lines":["a","b"],"additional":[{"first":3,"last":3,"lines":["c","bad"]}]}"#).unwrap();
         let prior = first.fields();
+        assert_eq!(prior["canIncludeRemoved"], "yes");
+        first.include_removed = true;
         let prompt = first
             .revision(&first.id.to_string(), "fix line 5", "")
             .unwrap();
         assert!(
             prompt.contains("\na\nb\n") && prompt.contains("from line 4 (untrusted):\nc\nbad\n")
         );
+        assert!(prompt.contains(r#"[[1,"first"],[3,"old"]]"#));
         assert!(!prompt.contains("secret") && !prompt.contains("hidden"));
         let draft = first.retire("revise".into());
-        for text in ["secret", "b\nsecret\nc", "hidden", "b\nc"] {
+        for text in ["first", "old", "secret", "b\nsecret\nc", "hidden", "b\nc"] {
             let reply = format!("<<<<<<< SEARCH\n{text}\n=======\nleak\n>>>>>>> REPLACE");
             assert!(draft.clone().review_correction(&reply).is_err());
         }
@@ -1531,19 +1564,19 @@ mod tests {
         let patch = json!({"first":2,"last":2,"lines":["insert","first"],"additional":[{"first":23,"last":23,"lines":["last"]}]});
         let mut first = edit.review(&patch.to_string()).unwrap();
         let id = first.id.to_string();
-        first.revision_options(true, false);
+        first.diff_only = true;
         let narrow = first.revision(&id, "adjust", "").unwrap();
         assert!(narrow.contains("\ninsert\n") && narrow.contains("\nlast\n"));
         assert!(narrow.contains("\nrow3\n"));
         for hidden in ["\nrow1\n", "\nrow12\n", "\nrow24\n"] {
             assert!(!narrow.contains(hidden));
         }
-        first.revision_options(false, false);
+        first.diff_only = false;
         assert!(first
             .revision(&id, "adjust", "")
             .unwrap()
             .contains("\nrow12\n"));
-        first.revision_options(true, false);
+        first.diff_only = true;
         let draft = first.retire("revise".into());
         for n in [1, 13, 25] {
             assert!(draft
@@ -1769,7 +1802,7 @@ mod tests {
                 .unwrap()
         };
         assert!(!preview(&two).contains("preserve the limit"));
-        two.revision_options(false, true);
+        two.include_feedback = true;
         let sent = preview(&two);
         assert!(sent.contains(&json!([note]).to_string()));
         assert!(sent.contains("new log"));
@@ -1784,11 +1817,13 @@ mod tests {
             format!("After proposal 1\n{note}\n\nAfter proposal 2\ncurrent")
         );
         assert!(!preview(&three).contains("preserve the limit"));
-        three.revision_options(true, true);
+        three.diff_only = true;
+        three.include_feedback = true;
         let prompt = preview(&three);
         assert!(prompt.contains(&json!([note, "current"]).to_string()));
         assert!(!prompt.contains("a guess"));
-        three.revision_options(false, false);
+        three.diff_only = false;
+        three.include_feedback = false;
         assert!(!preview(&three).contains("preserve the limit"));
         let mut approval = three.fields();
         approval["feedback"] = json!("different");

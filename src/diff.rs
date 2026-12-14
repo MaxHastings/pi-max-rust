@@ -73,6 +73,8 @@ impl ChangedLines {
 pub(crate) struct DiffStats {
     removed: ChangedLines,
     added: ChangedLines,
+    /// Zero-based original rows removed by this diff, without context.
+    pub(crate) removed_rows: Vec<usize>,
     /// Zero-based rows on the proposed side of each displayed hunk.
     pub(crate) proposed_rows: Vec<std::ops::Range<usize>>,
 }
@@ -197,6 +199,7 @@ fn render(ops: &[Op], a: &[Line<'_>], b: &[Line<'_>]) -> (String, DiffStats) {
                         i += 1;
                     }
                     stats.removed.record(ai, removed);
+                    stats.removed_rows.extend(ai..ai + removed);
                     stats.added.record(bi, added);
                     for _ in 0..removed {
                         push_line(&mut out, '-', &a[ai]);

@@ -435,6 +435,13 @@ within the existing scope. Other proposed lines stay intact. Attachments
 are still included. Check the editable sections before sending.
 The final diff always compares all changes with the original on disk.
 
+If a proposal lost important behavior, **Include removed lines** adds
+the original lines marked as deletions within the shared source to
+the correction preview. This is off by default. Check the text before
+sending. It covers only the selected file. The removed lines are
+background, and do not expand which lines Qwen can edit. The comparison
+is always against the original file, even after several corrections.
+
 After a correction, **Earlier feedback** shows which notes led to each
 revision of this edit. A failed or stopped reply adds no revision.
 **Include earlier feedback** adds those notes in order to the next

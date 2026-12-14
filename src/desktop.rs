@@ -410,10 +410,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "revise" {
         let review = state.review.as_mut().ok_or("No pending file change.")?;
         review.select_correction(input["member"].as_str())?;
-        review.revision_options(
-            input["diffOnly"] == "yes",
-            input["includeFeedback"] == "yes",
-        );
+        review.diff_only = input["diffOnly"] == "yes";
+        review.include_feedback = input["includeFeedback"] == "yes";
+        review.include_removed = input["includeRemoved"] == "yes";
         let note = field("note")?;
         let prompt = review.revision(
             field("review")?,
@@ -421,7 +420,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             field("checkExcerpt").unwrap_or_default(),
         )?;
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
-            return Err("Correction exceeds 16,000 UTF-16 units. Limit the correction to the diff, omit earlier feedback, shorten the note or remove attachments in a new edit. The current proposal is still available.".into());
+            return Err("Correction exceeds 16,000 UTF-16 units. Limit the correction to the diff, omit removed lines or earlier feedback, shorten the note or remove attachments in a new edit. The current proposal is still available.".into());
         }
         let details = if input["lookups"] == "yes" {
             let file = review.correction_file()?;
@@ -1015,7 +1014,7 @@ mod tests {
         let make = |path: &str| {
             fs::write(
                 root.join(path),
-                format!("original\n{}private {path}\n", "line\n".repeat(60)),
+                format!("original {path}\n{}private {path}\n", "line\n".repeat(60)),
             )
             .unwrap();
             edit::Edit::open(&root, path, "goal", "", "1")
@@ -1026,14 +1025,26 @@ mod tests {
         let pair = make("one.txt").with_related(make("two.txt")).unwrap();
         let fields = pair.fields();
         let other: Value = serde_json::from_str(fields["companion"].as_str().unwrap()).unwrap();
-        let revise = json!({"op":"revise","review": fields["review"],"member":other["review"],"note":"fix","lookups":"yes"});
+        let mut revise = json!({"op":"revise","review": fields["review"],"member":other["review"],"note":"fix","lookups":"yes"});
         SESSION.lock().unwrap().review = Some(pair);
         let preview = dispatch(&revise).unwrap();
         let source = preview["source"].as_str().unwrap();
         assert!(source.contains("private two.txt") && !source.contains("one.txt"));
         assert!(!preview["prompt"].as_str().unwrap().contains("private"));
         dispatch(&json!({"op":"back"})).unwrap();
+        assert!(!preview["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("original two.txt"));
+        revise["includeRemoved"] = json!("yes");
+        let with_original = dispatch(&revise).unwrap();
+        let evidence = with_original["prompt"].as_str().unwrap();
+        assert!(evidence.contains("original two.txt"));
+        assert!(!evidence.contains("original one.txt") && !evidence.contains("private"));
+        dispatch(&json!({"op":"back"})).unwrap();
+        revise["includeRemoved"] = json!("no");
         let next = dispatch(&revise).unwrap();
+        assert_eq!(next["prompt"], preview["prompt"]);
         fs::write(root.join("one.txt"), "other work").unwrap();
         let send = json!({"op":"send","scope":next["scope"],"prompt":next["prompt"]});
         assert!(dispatch(&send).unwrap_err().contains("changed"));

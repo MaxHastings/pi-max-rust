@@ -1116,7 +1116,7 @@ fn correction_lookups_see_shifted_proposal_lines_without_expanding_edits() {
     let id = review.fields()["review"].as_str().unwrap().to_owned();
     let full = review.revision(&id, "fix", "").unwrap();
     assert!(full.contains("from line 48 ") && full.contains("from line 53 "));
-    review.revision_options(true, false);
+    review.diff_only = true;
     let prompt = review.revision(&id, "fix", "diagnostic").unwrap();
     assert!(!prompt.contains("distant evidence"));
     assert!(prompt.contains("\ninserted\n") && !prompt.contains("from line 48 "));
