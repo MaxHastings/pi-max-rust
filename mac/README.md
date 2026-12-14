@@ -172,7 +172,11 @@ edges. A parse failure leaves the original focus in place. This does
 not expand the lines in a manual **Edit file** request.
 
 When space permits, Qwen can search and read the same snapshots while
-drafting. Native carries over complete reads of the target from this
+drafting. In a task draft or a correction with approved task files, Qwen
+can request up to four independent lookups together. They share a single
+round’s result budget. Native rejects the whole group if any lookup is
+invalid or mixed with another action. Grouping does not add model requests
+or increase the byte limit. Native carries over complete reads of the target from this
 investigation when they fit alongside the focus and another lookup.
 These lines and new reads of the target are editable in the draft.
 Search hits, other files and earlier tasks never extend the editable

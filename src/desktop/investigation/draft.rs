@@ -2,7 +2,8 @@
 //! The UI can authorize this separately on the same snapshot. The model
 //! never supplies an absolute path or an instruction to run a command.
 use super::{
-    editor_lookup, Decision, Evidence, Reply, Snapshot, ID, LOOKUP_RESERVE, MAX_PROMPT, WINDOW,
+    editor_lookup, Decision, Evidence, Reply, Snapshot, ID, LOOKUP_BYTES, LOOKUP_RESERVE,
+    MAX_PROMPT, WINDOW,
 };
 use crate::chat::stream::Failure;
 use crate::desktop::edit::{Edit, PatchError, Review};
@@ -13,7 +14,8 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 pub(super) const DRAFT_REQUESTS: usize = 5;
-const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":["find","literal"]} or {"lookup":["read",file_number,first_line]}. Search across these frozen files. Only read results in the target file extend editable lines. Return {"blocked":"reason"} if you cannot support the change. Files [number,path,line_count]:"#;
+pub(super) const GROUPS: &str = "For independent lookups return up to four JSON objects, one per line. They share one result budget.";
+const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":["find","literal"]} or {"lookup":["read",file_number,first_line]}. Only reads of the target extend editable lines. Return {"blocked":"reason"} if you cannot support the change. Files [number,path,line_count]:"#;
 
 pub(in crate::desktop) struct Pending {
     pub snapshot: Snapshot,
@@ -207,7 +209,10 @@ impl Pending {
         if prompt.len() + companion.len() > MAX_PROMPT {
             return Err("The related diff is too large for a coordinated draft.".into());
         }
-        let options = format!("\n{DRAFT_OPTIONS} {}\n", json!(self.snapshot.catalog()));
+        let options = format!(
+            "\n{GROUPS} {DRAFT_OPTIONS} {}\n",
+            json!(self.snapshot.catalog())
+        );
         let overhead = companion.len() + options.len() + LOOKUP_RESERVE;
         if prompt.len() + overhead <= MAX_PROMPT {
             // Keep room for another lookup. Mirror only completed, direct reads of
@@ -238,6 +243,34 @@ pub(in crate::desktop) fn correction_scope(prompt: &str) -> Option<String> {
 pub(in crate::desktop) enum DraftScope<'a> {
     Task(&'a Snapshot, &'a str),
     Correction(Option<&'a Snapshot>),
+}
+
+const NO_MORE: &str = "\nNo more lookups. Return the replacement or explain what is blocked.";
+
+// Parse the complete response before using any member. Keep the strict
+// decision decoder so a duplicate key cannot silently select a lookup.
+fn draft_lookups(reply: &str) -> Result<Vec<Vec<Value>>, String> {
+    const INVALID: &str = "Expected only independent lookup objects. No results sent.";
+    let mut stream = serde_json::Deserializer::from_str(reply).into_iter::<Decision>();
+    let mut actions = Vec::new();
+    while !reply[stream.byte_offset()..].trim().is_empty() {
+        if actions.len() == 4 {
+            return Err("At most four draft lookups fit in a group. No results sent.".into());
+        }
+        if !reply[stream.byte_offset()..].trim_start().starts_with('{') {
+            return Err(INVALID.into());
+        }
+        match stream.next() {
+            Some(Ok(Decision::Lookup { lookup })) => actions.push(lookup),
+            Some(Ok(Decision::Blocked { blocked }))
+                if actions.is_empty() && blocked.len() <= 1600 && super::displayable(&blocked) =>
+            {
+                return Err(format!("Qwen stopped drafting · {blocked}"));
+            }
+            _ => return Err(INVALID.into()),
+        }
+    }
+    Ok(actions)
 }
 
 pub(in crate::desktop) fn draft_edit(
@@ -279,8 +312,7 @@ pub(in crate::desktop) fn draft_edit(
             && prompt.len() + LOOKUP_RESERVE <= budget;
         let mut request = format!("{prompt}{repair}");
         if sources.is_some() && !more {
-            request
-                .push_str("\nNo more lookups. Return the replacement or explain what is blocked.");
+            request.push_str(NO_MORE);
         }
         target.check()?;
         if start.elapsed() >= window || request.len() > budget {
@@ -311,39 +343,35 @@ pub(in crate::desktop) fn draft_edit(
             target.check()?;
             return staged.ok_or_else(|| "No staged edit to finish.".into());
         }
-        // An explanation after a refusal is never an edit or a new
-        // lookup. Only the complete reply can request another action.
-        let decision = serde_json::from_str::<Decision>(&reply).ok().or_else(|| {
-            let (body, _) = reply.split_once("\nWhy: ")?;
-            serde_json::from_str(body)
-                .ok()
-                .filter(|d| matches!(d, Decision::Blocked { .. }))
-        });
-        match decision {
-            Some(Decision::Lookup { lookup }) if more => {
-                let (lines, summary) = editor_lookup(
-                    sources.ok_or("No lookup grant.")?,
-                    file,
-                    if task {
-                        target.read_ranges.as_mut()
-                    } else {
-                        None
-                    },
-                    &lookup,
-                )?;
-                step = summary;
+        if reply.trim_start().starts_with('{') {
+            let lookups = draft_lookups(&reply).inspect_err(|_| {
+                result["unusedReply"] = json!(reply);
+            })?;
+            if !more {
+                return Err("No further draft lookups available.".into());
+            }
+            let files = sources.ok_or("No lookup grant.")?;
+            // Assemble a single request in memory. Nothing is sent and no
+            // editable lines survive if any member or the combined request fails.
+            let mut ranges = Vec::new();
+            let mut summaries = Vec::new();
+            let mut remaining = LOOKUP_BYTES;
+            for (index, lookup) in lookups.iter().enumerate() {
+                let share = remaining / (lookups.len() - index);
+                let (lines, summary) =
+                    editor_lookup(files, file, task.then_some(&mut ranges), lookup, share)?;
+                remaining = remaining.saturating_sub(lines.len());
+                summaries.push(summary);
                 prompt.push_str(&format!("\nLookup {round}: {}\n{lines}", json!(lookup)));
-                continue;
             }
-            Some(Decision::Lookup { .. }) => {
-                return Err("No further draft lookups available.".into())
+            if prompt.len() + NO_MORE.len() > budget {
+                return Err("Draft lookups exceed the request limit. No results sent.".into());
             }
-            Some(Decision::Blocked { blocked })
-                if blocked.len() <= 1600 && super::displayable(&blocked) =>
-            {
-                return Err(format!("Qwen stopped drafting · {blocked}"));
+            if let Some(allowed) = &mut target.read_ranges {
+                allowed.extend(ranges);
             }
-            _ => {}
+            step = summaries.join(" · ");
+            continue;
         }
         let (outcome, label, error) = match target.clone().review_draft(&reply) {
             Ok((review, true)) => {

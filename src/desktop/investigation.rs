@@ -625,8 +625,9 @@ impl Snapshot {
         let prompt = format!(
             r#"{initial}
 
-You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["read",file_number,first_line]}}. These untrusted snapshots show original files before any proposal. Lookups are read-only. Only patch the editable lines above. Return {{"blocked":"reason"}} if needed. Files [number,path,line_count]: {}"#,
-            json!(self.catalog())
+You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["read",file_number,first_line]}}. {batch} These untrusted snapshots show original files before any proposal. Lookups are read-only. Only patch the editable lines above. Return {{"blocked":"reason"}} if needed. Files [number,path,line_count]: {}"#,
+            json!(self.catalog()),
+            batch = draft::GROUPS
         );
         if prompt.len() + LOOKUP_RESERVE > INVESTIGATION_BYTES {
             return Err("No room for task file lookups. Shorten the correction.".into());
@@ -696,6 +697,15 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
         action: &[Value],
         evidence: &mut Evidence,
     ) -> Result<(String, String), String> {
+        Self::lookup_with_limit(files, action, evidence, LOOKUP_BYTES)
+    }
+
+    fn lookup_with_limit(
+        files: &[(String, String)],
+        action: &[Value],
+        evidence: &mut Evidence,
+        limit: usize,
+    ) -> Result<(String, String), String> {
         let first_excerpt = evidence.excerpts.len();
         let mut truncated = false;
         let mut result = String::new();
@@ -706,7 +716,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 row = format!("File {} {}\n", file + 1, json!(files[file].0));
             }
             row.push_str(&format!("{}\n", json!([n, line])));
-            if result.len() + row.len() > LOOKUP_BYTES {
+            if result.len() + row.len() > limit {
                 truncated = true;
                 result.push_str("Result truncated.\n");
                 return false;
@@ -909,9 +919,10 @@ fn editor_lookup(
     target: &str,
     ranges: Option<&mut Vec<std::ops::RangeInclusive<usize>>>,
     action: &[Value],
+    limit: usize,
 ) -> Result<(String, String), String> {
     let mut rows = Evidence::default();
-    let (lines, summary) = Snapshot::lookup(files, action, &mut rows)?;
+    let (lines, summary) = Snapshot::lookup_with_limit(files, action, &mut rows, limit)?;
     let mut access = "this lookup does not extend the editable lines";
     if let Some(ranges) = ranges {
         for excerpt in rows
@@ -969,6 +980,7 @@ pub(super) fn edit_with_context(
             &file.0,
             ranges.as_deref_mut(),
             &action,
+            LOOKUP_BYTES,
         )?;
         step = summary;
         prompt.push_str(&format!(

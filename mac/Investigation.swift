@@ -302,7 +302,7 @@ struct InvestigationSheet: View {
                         ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
                         : "Draft one file in up to 5 extra requests. Review the diff before writing."
                     let outcome = replacement == nil ? "Allow and propose stops at a suggestion." : "Sending retires the entire old proposal, even if the new task stops or fails."
-                    Text("An invalid proposal format can use one remaining investigation request to try again with existing evidence. " + limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen may revisit any snapshot. Drafts can include complete Rust functions and target lines read during this investigation. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. " + outcome).font(.callout)
+                    Text("An invalid proposal format can use one remaining investigation request to try again with existing evidence. " + limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen can group up to four lookups per draft request across these snapshots. Drafts can include complete Rust functions and target lines read during this investigation. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. " + outcome).font(.callout)
                 }
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())

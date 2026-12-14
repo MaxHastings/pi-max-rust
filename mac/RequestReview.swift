@@ -126,7 +126,7 @@ struct TaskFileCorrection: View {
                 Text("Qwen can search and read any lines from these original files, including private data. Review the snapshots before sharing.").bold()
                 let requests = preview["requests"] ?? "0"
                 let budget = (Int(preview["investigationBytes"] ?? "") ?? 0).formatted()
-                Text("Up to \(requests) requests in 90 seconds with your Strata credential, \(budget) bytes each. Requests may repeat the correction, results, failed drafts and validation errors.")
+                Text("Up to \(requests) requests in 90 seconds with your Strata credential, \(budget) bytes each. Requests may group up to four lookups and repeat the correction, results, failed drafts and validation errors.")
                 Text("Only the editable lines in the first request can change. Sending retires this proposal. Review the new diff before approving. No commands or writes.")
                 SnapshotPreview(files: files, prompt: prompt)
             } else {

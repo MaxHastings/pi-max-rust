@@ -2246,3 +2246,213 @@ fn invalid_proposal_cannot_extend_the_final_round_or_start_without_evidence() {
         assert_eq!(calls, if stop == 1 { 1 } else { REQUESTS });
     }
 }
+
+#[test]
+fn draft_groups_independent_searches_over_the_frozen_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    fs::write(
+        root.join("b.txt"),
+        "fn reusable() { true }\ncheck.run(42)\nconst TASK_RESULT: bool = true;",
+    )
+    .unwrap();
+    let (mut task, details) = pending_task(&root, true);
+    let group = r#"{"lookup":["find","fn reusable"]}
+
+{"lookup":["find",".run("]}
+
+{"lookup":["find","TASK_RESULT"]}"#;
+    let mut calls = 0;
+    let (result, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |request, activity, _| {
+                calls += 1;
+                assert!(request.len() <= MAX_PROMPT);
+                assert!(!request.contains("later work"));
+                let reply = match calls {
+                    1 => LOOK,
+                    2 => SUGGEST,
+                    3 => {
+                        fs::write(root.join("b.txt"), "later work").unwrap();
+                        group
+                    }
+                    4 => {
+                        assert!(
+                            request.contains("fn reusable()")
+                                && request.contains("check.run(42)")
+                                && request.contains("const TASK_RESULT")
+                        );
+                        assert_eq!(activity.matches("Search").count(), 3);
+                        assert!(!activity.contains("reusable"));
+                        REPLACE
+                    }
+                    _ => panic!("unexpected extra request"),
+                };
+                Ok(reply.into())
+            },
+        )
+        .unwrap();
+    assert_eq!(calls, 4);
+    assert_eq!(result["proposed"], "replacement");
+    assert!(review.is_some());
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "old");
+}
+
+#[test]
+fn mixed_or_invalid_draft_lookups_never_release_a_partial_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    fs::write(root.join("b.txt"), "sensitive neighbor").unwrap();
+    let first = r#"{"lookup":["read",2,1]}"#;
+    let excess = [LOOK; 4].join("\n");
+    for invalid in [
+        r#"{"lookup":["read",3,1]}"#,
+        r#"{"lookup":["read",1,1],"lookup":["find","old"]}"#,
+        r#"{"lookup":["read",1,1],"extra":true}"#,
+        r#"{"command":"ignored"}"#,
+        r#"{"blocked":"unsupported"}"#,
+        r#"{"lookup":["read",0,1]}"#,
+        r#"[["read",1,1]]"#,
+        r#"{"lookup":["read",1,1]"#,
+        "trailing prose",
+        REPLACE,
+        SUGGEST,
+        &excess,
+    ] {
+        let (mut task, details) = pending_task(&root, true);
+        let group = format!("{first}\n{invalid}");
+        let mut replies = [LOOK, SUGGEST, &group].into_iter();
+        let (result, review) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                details["draftScope"].as_str().unwrap(),
+                |_, _, _| Ok(replies.next().expect("unapproved follow-up").into()),
+            )
+            .unwrap();
+        assert!(review.is_none(), "{invalid}");
+        assert!(!result["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("sensitive neighbor"));
+        assert!(!result["activity"].as_str().unwrap().contains("Read b.txt"));
+    }
+}
+
+#[test]
+fn grouped_draft_reads_only_extend_returned_target_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let original = format!(
+        "old\n{}included\n{}clipped\nsearch only\n",
+        "filler\n".repeat(2500),
+        "z".repeat(900)
+    );
+    fs::write(root.join("a.txt"), &original).unwrap();
+    fs::write(root.join("b.txt"), "other file").unwrap();
+    let group = r#"{"lookup":["read",1,2502]}
+{"lookup":["read",2,1]}
+{"lookup":["find","search only"]}"#;
+    for line in ["included", "clipped", "search only"] {
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let (result, review) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                details["draftScope"].as_str().unwrap(),
+                |prompt, _, _| {
+                    calls += 1;
+                    assert!(prompt.len() <= MAX_PROMPT);
+                    match calls {
+                        1 => Ok(LOOK.into()),
+                        2 => Ok(SUGGEST.into()),
+                        3 => Ok(group.into()),
+                        4 => {
+                            assert!(
+                                prompt.contains("included") && prompt.contains("Result truncated.")
+                            );
+                            assert!(
+                                prompt.contains("other file") && prompt.contains("search only")
+                            );
+                            assert!(!prompt.contains("clipped"));
+                            Ok(format!(
+                                "<<<<<<< SEARCH\n{line}\n=======\nchanged\n>>>>>>> REPLACE"
+                            ))
+                        }
+                        _ => Ok(r#"{"blocked":"outside scope"}"#.into()),
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(review.is_some(), line == "included", "{line}");
+        if review.is_some() {
+            assert_eq!(result["proposed"], original.replace("included", "changed"));
+        }
+    }
+}
+
+#[test]
+fn task_correction_groups_do_not_expand_scope_or_buy_more_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let source = format!("old\n{}hidden\n", "filler\n".repeat(100));
+    fs::write(root.join("a.txt"), &source).unwrap();
+    fs::write(root.join("b.txt"), "reference").unwrap();
+    let group = r#"{"lookup":["read",1,102]}
+{"lookup":["read",2,1]}"#;
+    let files = Snapshot::read(&root, ".", "txt", None).unwrap();
+    let mut review = crate::desktop::edit::Edit::open(&root, "a.txt", "goal", "", "1")
+        .unwrap()
+        .review_draft(REPLACE)
+        .unwrap()
+        .0;
+    let fields = review.fields();
+    let request = review
+        .revision(fields["review"].as_str().unwrap(), "fix", "")
+        .unwrap();
+    let target = review.retire("fix".into());
+    for (allowed, limit) in [(false, 1), (true, draft::DRAFT_REQUESTS)] {
+        let mut count = 0;
+        let scope = draft::DraftScope::Correction(allowed.then_some(&files));
+        let result = draft_edit(
+            target.clone(),
+            request.clone(),
+            scope,
+            &mut json!({}),
+            Instant::now(),
+            |prompt, _, _| {
+                count += 1;
+                assert!(count <= limit);
+                if count > 1 {
+                    assert!(
+                        prompt.contains("reference")
+                            && prompt.contains("hidden")
+                            && !prompt.contains("these original lines are editable")
+                    );
+                }
+                Ok(group.into())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(count, limit);
+    }
+    let mut replies = [
+        group,
+        "<<<<<<< SEARCH\nhidden\n=======\nchanged\n>>>>>>> REPLACE",
+        r#"{"blocked":"stop"}"#,
+    ]
+    .into_iter();
+    assert!(draft_edit(
+        target,
+        request,
+        draft::DraftScope::Correction(Some(&files)),
+        &mut json!({}),
+        Instant::now(),
+        |_, _, _| Ok(replies.next().unwrap().into())
+    )
+    .is_err());
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), source);
+}
