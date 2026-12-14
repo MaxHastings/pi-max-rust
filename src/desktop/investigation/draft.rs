@@ -76,6 +76,14 @@ impl Pending {
         }
     }
 
+    // Only the wording and existing input paths. The caller must separately
+    // select the turn and opt in before anything is saved to the profile.
+    pub fn retry_task(&self) -> Option<String> {
+        let draft = self.draft.as_ref()?;
+        let paths: Vec<_> = self.snapshot.files.iter().map(|(name, _)| name).collect();
+        Some(json!({"goal":draft.goal,"paths":paths}).to_string())
+    }
+
     pub fn into_record(self) -> super::TaskRecord {
         let mut record = self.snapshot.into_record(self.rows);
         record.rechecks = self.rechecks;

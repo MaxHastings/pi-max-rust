@@ -37,6 +37,12 @@ struct InvestigationSheet: View {
         let back: () -> Void
     }
 
+    struct Saved {
+        let task: SavedTask
+        let revision: String
+        let entry: Int
+    }
+    var saved: Saved? = nil
     var history: Fields? = nil
     var replacement: Replacement? = nil
     let root: String
@@ -224,6 +230,13 @@ struct InvestigationSheet: View {
             input.merge(history) { current, _ in current }
             input["iterative"] = "yes"
         }
+        if let saved {
+            guard let paths = try? JSONEncoder().encode(saved.task.paths) else { return }
+            input["historyRevision"] = saved.revision
+            input["entry"] = String(saved.entry)
+            input["retryPaths"] = String(decoding: paths, as: UTF8.self)
+            input["iterative"] = "yes"
+        }
         if input["iterative"] == "yes" { input["newSource"] = newSource }
         let request = input
         reading = true
@@ -270,7 +283,9 @@ struct InvestigationSheet: View {
 
     @ViewBuilder private var taskFields: some View {
         HStack {
-            if history != nil {
+            if saved != nil {
+                Text("New iterative task").bold()
+            } else if history != nil {
                 Text("Iterative task with selected saved turns").bold()
             } else {
                 Toggle("Work iteratively", isOn: $iterative)
@@ -278,7 +293,7 @@ struct InvestigationSheet: View {
             }
             Toggle("Allow a related draft in a second file", isOn: $related)
         }
-        if iterative || history != nil {
+        if iterative || history != nil || saved != nil {
             TextField("Optional new Rust file, e.g. tests/navigation.rs", text: $newSource)
                 .accessibilityLabel("New Rust source path")
                 .help("Choose an unused .rs path under an existing src, tests, examples or benches folder. Counts as one draft.")
@@ -412,7 +427,7 @@ struct InvestigationSheet: View {
                     .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
                 SnapshotPreview(files: files, prompt: prompt)
                 HStack {
-                    if replacement == nil && review["resuming"] == nil {
+                    if replacement == nil && saved == nil && review["resuming"] == nil {
                         Button("Add folder…") {
                             folder = ""
                             suffix = ""
@@ -434,6 +449,22 @@ struct InvestigationSheet: View {
                     if !working && replacement == nil {
                         Button(task ? "Allow and propose" : "Allow and investigate") { start(prompt, scope, retry: retryInterrupted) }.buttonStyle(.borderedProminent)
                     }
+                }
+            } else if let saved {
+                taskFields
+                Text("Review the saved input paths. Read current contents locally before deciding what to send. Earlier permissions, saved turns, new file destinations and check output are omitted.")
+                ScrollView {
+                    Text(verbatim: saved.task.paths.joined(separator: "\n")).font(.callout.monospaced())
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.background(.background)
+                if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
+                HStack {
+                    leaveReview
+                    Spacer()
+                    if reading { ProgressView().controlSize(.small) }
+                    Button("Read saved paths locally", action: read)
+                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(.borderedProminent)
                 }
             } else if replacement != nil {
                 Text("Choose a fresh set of project files. Qwen will start from the current files, the request and any check output below. Earlier lookups and drafts stay out.")

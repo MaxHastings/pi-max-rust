@@ -44,6 +44,7 @@ private struct Turn: Identifiable {
     var failure = ""
     var unusedReply: String?
     var taskOutput = ""
+    var retryTask: SavedTask?
     var taskEvidence: String?
     var taskPlan: String?
     var task: String?
@@ -918,6 +919,7 @@ private struct Workspace: View {
             if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
             if let activity = result["activity"] { turns[index].activity = activity }
             if let tail = result["activityTail"] { turns[index].activity += tail }
+            turns[index].retryTask = SavedTask.decode(result["retryTask"])
             if let key = result["taskEvidence"] { turns[index].taskEvidence = key }
             if let raw = result["excerpts"],
                let rows = try? JSONDecoder().decode([LookupResult].self, from: Data(raw.utf8)) {
@@ -1392,7 +1394,7 @@ private struct Workspace: View {
             if root.isEmpty && !lastProject.isEmpty { load(lastProject) }
         }
         .sheet(isPresented: $conversations) {
-            ConversationLibrary(root: root, current: turns.map(\.localTranscript), draft: answer,
+            ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map(\.retryTask), draft: answer,
                                 active: threadNumber,
                                 threads: otherThreads.sorted { $0.value.number > $1.value.number }.map { ($0.key, $0.value.number, $0.value.title) },
                                 switchThread: switchThread, restore: { text in

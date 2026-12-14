@@ -33,6 +33,21 @@ up to 256 turns and 2 MiB of plain text. The project archive holds up to
 256 snapshots and 16 MiB including encoding. An unreadable archive, a
 replaced folder or a concurrent update can prevent saving.
 
+To return to a specific task, select just its turn. When available,
+**Remember task wording and input paths for retry** adds the displayed
+goal and list of existing source paths to this snapshot. Review both
+before saving. It does not add file contents. The turn itself may still
+include code, output and paths.
+
+After reopening, choose the saved conversation and **Retry saved task**.
+Edit the goal and inspect the saved list. **Read saved paths locally**
+reads fresh versions of exactly those files. Check them and the new
+request before sharing. If a file is missing, linked or no longer fits,
+start a new task with a different selection. This retry starts an iterative
+task without historical turns, plan, attachments or old read permissions.
+A second draft and a new source destination need fresh choices. Include
+any guidance you still need in the goal.
+
 Open the same project and choose a saved title. Read the conversation
 locally and select the turns you want to share. The saved draft, if any,
 starts in the editable question box. **Use text as draft** transfers just

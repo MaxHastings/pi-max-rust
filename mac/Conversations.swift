@@ -1,14 +1,26 @@
 import SwiftUI
 
+struct SavedTask: Codable {
+    let goal: String
+    let paths: [String]
+
+    static func decode(_ raw: String?) -> SavedTask? {
+        guard let raw else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: Data(raw.utf8))
+    }
+}
+
 private struct LocalConversation: Encodable {
     let title: String
     let turns: [String]
     let draft: String
+    let retry: SavedTask?
 }
 
 struct ConversationLibrary: View {
     let root: String
     let current: [String]
+    let retryTasks: [SavedTask?]
     let draft: String
     let active: Int
     let threads: [(id: String, number: Int, title: String)]
@@ -29,6 +41,14 @@ struct ConversationLibrary: View {
     @State private var edits: [Int: String] = [:]
     @State private var preview: Fields?
     @State private var task = false
+    @State private var rememberTask = false
+    @State private var savedTask: SavedTask?
+    @State private var retrying = false
+    private var selectedTask: SavedTask? {
+        guard entry == nil, selected.count == 1, let index = selected.first,
+              retryTasks.indices.contains(index) else { return nil }
+        return retryTasks[index]
+    }
     @State private var error = ""
     @State private var saved = false
 
@@ -51,6 +71,7 @@ struct ConversationLibrary: View {
 
     private func choose(_ index: Int?) {
         if let entry { edits[entry] = question }
+        var retry: SavedTask?
         var rows = current
         var text = ""
         if let index {
@@ -60,21 +81,24 @@ struct ConversationLibrary: View {
                 error = result["error"] ?? "Could not open this conversation."
                 return
             }
+            retry = SavedTask.decode(result["retryTask"])
             rows = loaded
             text = edits[index] ?? result["draft"] ?? ""
         }
+        savedTask = retry
         turns = rows
         question = text
         entry = index
         selected = []
         includeDraft = false
+        rememberTask = false
         error = ""
         saved = false
     }
 
     private func save() {
         let snapshot = LocalConversation(title: title, turns: selected.sorted().map { turns[$0] },
-                                         draft: includeDraft ? draft : "")
+                                         draft: includeDraft ? draft : "", retry: rememberTask ? selectedTask : nil)
         guard let bytes = try? JSONEncoder().encode(snapshot) else { return }
         let result = call(["op":"save_conversation", "root":root, "historyRevision":revision,
                            "selection":String(decoding: bytes, as: UTF8.self)])
@@ -82,6 +106,7 @@ struct ConversationLibrary: View {
         title = ""
         selected = []
         includeDraft = false
+        rememberTask = false
         saved = true
         error = ""
         list()
@@ -127,6 +152,7 @@ struct ConversationLibrary: View {
                 ForEach(turns.indices, id: \.self) { i in
                     Toggle("Turn \(i + 1)", isOn: Binding(get: { selected.contains(i) }, set: { on in
                         if on { selected.insert(i) } else { selected.remove(i) }
+                        rememberTask = false
                         saved = false
                     })).font(.headline)
                     Text(verbatim: turns[i]).font(.callout).textSelection(.enabled)
@@ -138,6 +164,15 @@ struct ConversationLibrary: View {
     }
 
     @ViewBuilder private var saveControls: some View {
+        if let retry = selectedTask {
+            Toggle("Remember task wording and input paths for retry", isOn: $rememberTask)
+            if rememberTask {
+                ScrollView {
+                    Text(verbatim: retry.goal + "\n\n" + retry.paths.joined(separator: "\n"))
+                        .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 78)
+            }
+        }
         if !draft.isEmpty {
             Toggle("Save this unsent draft too", isOn: $includeDraft)
             ScrollView { Text(verbatim: draft).textSelection(.enabled) }.frame(maxHeight: 52)
@@ -152,6 +187,10 @@ struct ConversationLibrary: View {
 
     private var continueControls: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if savedTask != nil {
+                Button("Retry saved task…") { retrying = true }.disabled(!draft.isEmpty)
+                Text("Review the original goal and file list. Saved turns and attachments are omitted.").font(.caption)
+            }
             Text("Next question or task · starts with the saved draft, if any")
             TextEditor(text: $question).frame(height: 72).accessibilityLabel("Continue conversation")
             HStack {
@@ -168,7 +207,11 @@ struct ConversationLibrary: View {
     }
 
     var body: some View {
-        if task {
+        if retrying, let savedTask, let entry {
+            InvestigationSheet(saved: .init(task: savedTask, revision: revision, entry: entry),
+                               root: root, task: true, reuse: nil, priorPlan: nil,
+                               question: savedTask.goal, output: "", begin: startTask)
+        } else if task {
             InvestigationSheet(history: context, root: root, task: true, reuse: nil, priorPlan: nil,
                                question: question, output: "", begin: startTask)
         } else if let preview, let prompt = preview["prompt"] {

@@ -237,26 +237,56 @@ impl TaskRecord {
     }
 
     pub(super) fn refresh(&self, root: &Path) -> Result<Snapshot, String> {
+        Snapshot::read_again(
+            root,
+            self.project,
+            self.scope,
+            self.files.iter().map(|(name, _)| name.as_str()),
+        )
+    }
+}
+
+impl Snapshot {
+    pub(super) fn reopen(
+        root: &Path,
+        project: (u64, u64),
+        paths: &[String],
+    ) -> Result<Self, String> {
+        if paths.is_empty() || paths.len() > Scope::Selected.limits().0 {
+            return Err("Choose a smaller selection.".into());
+        }
+        Self::read_again(
+            root,
+            project,
+            Scope::Selected,
+            paths.iter().map(String::as_str),
+        )
+    }
+
+    fn read_again<'a>(
+        root: &Path,
+        project: (u64, u64),
+        scope: Scope,
+        names: impl Iterator<Item = &'a str>,
+    ) -> Result<Self, String> {
         let changed = "Project changed. Start a new task.";
         if root.canonicalize().as_deref().ok() != Some(root)
-            || !root
-                .metadata()
-                .is_ok_and(|m| (m.dev(), m.ino()) == self.project)
+            || !root.metadata().is_ok_and(|m| (m.dev(), m.ino()) == project)
         {
             return Err(changed.into());
         }
         let mut files = Vec::new();
-        let mut remaining = self.scope.limits().1;
-        for (name, _) in &self.files {
+        let mut remaining = scope.limits().1;
+        for name in names {
             evidence::check_path(name)?;
             let text = read_file(&root.join(name), &mut remaining, None)?
                 .ok_or_else(|| format!("Cannot reuse {name}. Choose a new scope."))?;
-            files.push((name.clone(), text));
+            files.push((name.to_owned(), text));
         }
         Ok(Snapshot {
-            scope: self.scope,
+            scope,
             files,
-            project: self.project,
+            project,
             folders: HashSet::new(),
             plan_edit: true,
             allow_related: false,

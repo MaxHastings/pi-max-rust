@@ -1,4 +1,4 @@
-//! User-selected conversation snapshots. Only display text lives here.
+//! User-selected conversation snapshots. Optional task wording and input names are local.
 //! No pending operation, attachment, approval or provider session is stored.
 use super::edit::displayable;
 use crate::{project_file, proposal::escape_prompt_text, read_record, save_record};
@@ -18,6 +18,36 @@ struct Conversation {
     title: String,
     turns: Vec<String>,
     draft: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry: Option<SavedTask>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedTask {
+    goal: String,
+    paths: Vec<String>,
+}
+
+impl SavedTask {
+    fn valid(&self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        !self.goal.trim().is_empty()
+            && displayable(&self.goal)
+            && self.goal.len() <= 1600
+            && !self.paths.is_empty()
+            && self.paths.len() <= 96
+            && self.paths.iter().all(|name| {
+                displayable(name)
+                    && name.len() <= 1024
+                    && super::evidence::check_path(name).is_ok()
+                    && seen.insert(name)
+            })
+    }
+
+    fn bytes(&self) -> usize {
+        self.goal.len() + self.paths.iter().map(String::len).sum::<usize>()
+    }
 }
 
 impl Conversation {
@@ -33,7 +63,14 @@ impl Conversation {
                 .iter()
                 .all(|turn| !turn.trim().is_empty() && displayable(turn))
             && displayable(&self.draft)
-            && self.turns.iter().map(String::len).sum::<usize>() + self.draft.len() <= MAX_SNAPSHOT
+            && self
+                .retry
+                .as_ref()
+                .is_none_or(|task| self.turns.len() == 1 && task.valid())
+            && self.turns.iter().map(String::len).sum::<usize>()
+                + self.draft.len()
+                + self.retry.as_ref().map_or(0, SavedTask::bytes)
+                <= MAX_SNAPSHOT
     }
 }
 
@@ -125,9 +162,11 @@ pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value
         }
         Some("open_conversation") => {
             let entry = history.entry(input)?;
-            Ok(
-                json!({"turns":json!(entry.turns).to_string(),"draft":entry.draft,"title":entry.title}),
-            )
+            let mut result = json!({"turns":json!(entry.turns).to_string(),"draft":entry.draft,"title":entry.title});
+            if let Some(task) = &entry.retry {
+                result["retryTask"] = json!(json!(task).to_string());
+            }
+            Ok(result)
         }
         Some("save_conversation") => {
             history.check(input)?;
@@ -156,6 +195,23 @@ pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value
         }
         _ => Err("Unknown conversation operation.".into()),
     }
+}
+
+// Reopen the same displayed paths from the same archive revision. This
+// supplies a local preview only. The user can change the objective.
+pub(super) fn read_task(
+    profile: &Path,
+    root: &Path,
+    input: &Value,
+) -> Result<super::investigation::Snapshot, String> {
+    let history = History::open(profile, root)?;
+    let retry = history.entry(input)?.retry.as_ref().ok_or(STALE)?;
+    let names: Vec<String> =
+        serde_json::from_str(input["retryPaths"].as_str().ok_or(STALE)?).map_err(|_| STALE)?;
+    if names != retry.paths {
+        return Err(STALE.into());
+    }
+    super::investigation::Snapshot::reopen(root, history.archive.project, &names)
 }
 
 // Only explicitly selected turns become context. The title and saved draft
@@ -230,5 +286,69 @@ mod tests {
         std::fs::write(&current.path, b"bad").unwrap();
         assert!(History::open(&profile, &root).is_err());
         assert_eq!(std::fs::read(&current.path).unwrap(), b"bad");
+    }
+
+    #[test]
+    fn saved_retry_is_separate_from_turns_and_reopens_only_current_files_on_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("project");
+        let profile = base.join("profile");
+        std::fs::create_dir(&root).unwrap();
+        let list = handle(&profile, &root, &json!({"op":"conversations"})).unwrap();
+        let retry = json!({"goal":"editable goal","paths":["input.rs"]});
+        let mut selection =
+            json!({"title":"task","turns":["old result"],"draft":"unsent","retry":retry});
+        let save = |selection: &Value| {
+            handle(
+                &profile,
+                &root,
+                &json!({"op":"save_conversation","historyRevision":list["historyRevision"],"selection":selection.to_string()}),
+            )
+        };
+        for paths in [
+            json!([]),
+            json!(["input.rs", "input.rs"]),
+            json!(["../other"]),
+            json!([".env"]),
+            json!(["/outside"]),
+        ] {
+            selection["retry"]["paths"] = paths;
+            assert!(save(&selection).is_err());
+        }
+        selection["retry"] = retry.clone();
+        let saved = save(&selection).unwrap();
+        let mut open = json!({"op":"open_conversation","entry":"0","historyRevision":saved["historyRevision"],"retryPaths":retry["paths"].to_string()});
+        let restored = handle(&profile, &root, &open).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(restored["retryTask"].as_str().unwrap()).unwrap(),
+            retry
+        );
+        let mut ask = open.clone();
+        ask["indices"] = json!("[0]");
+        let prompt = context(&profile, &root, &ask).unwrap();
+        assert!(!prompt.contains("input.rs") && !prompt.contains("editable goal"));
+        assert!(read_task(&profile, &root, &open).is_err());
+        let path = root.join("input.rs");
+        std::fs::write(&path, "fn current() {}").unwrap();
+        let first = read_task(&profile, &root, &open)
+            .unwrap()
+            .preview_mode("fresh goal", "", true)
+            .unwrap();
+        assert!(first["files"].as_str().unwrap().contains("fn current()"));
+        assert!(!first.to_string().contains("old result"));
+        std::fs::write(&path, "fn updated() {}").unwrap();
+        let next = read_task(&profile, &root, &open)
+            .unwrap()
+            .preview_mode("fresh goal", "", true)
+            .unwrap();
+        assert_ne!(first["scope"], next["scope"]);
+        assert!(next["files"].as_str().unwrap().contains("updated"));
+        assert!(next["allowRelated"].is_null());
+        std::fs::rename(&path, root.join("other.rs")).unwrap();
+        std::os::unix::fs::symlink("other.rs", &path).unwrap();
+        assert!(read_task(&profile, &root, &open).is_err());
+        open["retryPaths"] = json!(json!(["other.rs"]).to_string());
+        assert!(read_task(&profile, &root, &open).is_err());
     }
 }

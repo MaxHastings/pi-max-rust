@@ -495,7 +495,24 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Err("File suggestions expired. Review names again.".into());
         }
         let mut rechecks = state.review.as_ref().map(edit::Review::unresolved_checks);
-        let mut snapshot = if let Some(id) = input["refresh"].as_str().filter(|id| !id.is_empty()) {
+        let reopening = input["retryPaths"].is_string();
+        let mut snapshot = if reopening {
+            if previous.is_some()
+                || catalog.is_some()
+                || state.review.is_some()
+                || state.preview.is_some()
+                || input["purpose"] != "task"
+                || input["iterative"] != "yes"
+                || input["refresh"] != ""
+                || input["carry"] != ""
+                || input["continueDraft"] == "yes"
+                || input["indices"].is_string()
+            {
+                return Err("Start a new request to retry a saved task.".into());
+            }
+            state.verify_project(&root)?;
+            history::read_task(&profile, &root, input)?
+        } else if let Some(id) = input["refresh"].as_str().filter(|id| !id.is_empty()) {
             if previous.is_some()
                 || catalog.is_some()
                 || input["purpose"] != "task"
@@ -532,7 +549,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else {
             String::new()
         };
-        if input["historyRevision"].is_string() {
+        if !reopening && input["historyRevision"].is_string() {
             if !iterative || state.review.is_some() {
                 return Err("Choose a new iterative task with saved turns.".into());
             }
@@ -800,6 +817,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 Err(error) => json!({"error":error, "evidence":evidence, "activityTail":tail}),
             };
             if let Some(mut pending) = pending {
+                if let Some(retry) = pending.retry_task() {
+                    reply["retryTask"] = json!(retry);
+                }
                 pending.rows.retain_completed();
                 if pending.snapshot.plan_edit
                     && (pending.rows.reusable() || reply["review"].is_string())
