@@ -92,6 +92,14 @@ request to see the evidence prepared for the most recent call, including
 after a stop or failure. Delivery of an interrupted call is uncertain. Results can
 be incomplete and citations can be wrong. The next question starts fresh.
 
+During a task, if a JSON proposal has invalid fields but only proposal
+keys, Native may spend one remaining investigation request to ask for a
+fresh proposal using the completed evidence. This ends investigation
+lookups. Native discards the rejected values and validates the new reply
+against the same inspected lines and draft permissions. It cannot extend
+the time or request limits. Invalid JSON, unsupported actions, attempted
+lookups mixed with proposals and refusals do not start this recovery.
+
 If the investigation stops or fails after preparing a request, choose
 Retry answer to review a single explanation request. This reuses the
 question and evidence from the latest request, even if files have since

@@ -311,8 +311,16 @@ pub(in crate::desktop) fn draft_edit(
             target.check()?;
             return staged.ok_or_else(|| "No staged edit to finish.".into());
         }
-        match serde_json::from_str::<Decision>(&reply) {
-            Ok(Decision::Lookup { lookup }) if more => {
+        // An explanation after a refusal is never an edit or a new
+        // lookup. Only the complete reply can request another action.
+        let decision = serde_json::from_str::<Decision>(&reply).ok().or_else(|| {
+            let (body, _) = reply.split_once("\nWhy: ")?;
+            serde_json::from_str(body)
+                .ok()
+                .filter(|d| matches!(d, Decision::Blocked { .. }))
+        });
+        match decision {
+            Some(Decision::Lookup { lookup }) if more => {
                 let (lines, summary) = editor_lookup(
                     sources.ok_or("No lookup grant.")?,
                     file,
@@ -327,8 +335,10 @@ pub(in crate::desktop) fn draft_edit(
                 prompt.push_str(&format!("\nLookup {round}: {}\n{lines}", json!(lookup)));
                 continue;
             }
-            Ok(Decision::Lookup { .. }) => return Err("No further draft lookups available.".into()),
-            Ok(Decision::Blocked { blocked })
+            Some(Decision::Lookup { .. }) => {
+                return Err("No further draft lookups available.".into())
+            }
+            Some(Decision::Blocked { blocked })
                 if blocked.len() <= 1600 && super::displayable(&blocked) =>
             {
                 return Err(format!("Qwen stopped drafting · {blocked}"));

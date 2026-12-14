@@ -2109,3 +2109,140 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
     );
     assert_eq!(fs::read_to_string(root.join("b.txt")).unwrap(), "caller");
 }
+
+#[test]
+fn proposal_format_recovery_uses_only_completed_evidence_and_the_existing_grant() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    fs::write(root.join("b.txt"), "never requested").unwrap();
+    for grant in ["scope", "draftScope"] {
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let prompt = details["prompt"].as_str().unwrap();
+        let scope = details[grant].as_str().unwrap();
+        let malformed =
+            r#"{"file":1,"line":"wrong","change":"discarded payload","reason":"guess"}"#;
+        let (result, review) = task
+            .run(prompt, scope, |prompt, activity, format| {
+                calls += 1;
+                assert!(prompt.len() <= INVESTIGATION_BYTES);
+                assert!(
+                    !prompt.contains("discarded payload") && !prompt.contains("never requested")
+                );
+                let response = match calls {
+                    1 => LOOK,
+                    2 => malformed,
+                    3 => {
+                        assert_eq!(format, Reply::Json);
+                        assert!(activity.contains("proposal format"));
+                        assert!(prompt.starts_with("No more lookups"));
+                        assert!(prompt.contains("old") && prompt.contains("engineer intent"));
+                        SUGGEST
+                    }
+                    4 if grant == "draftScope" => REPLACE,
+                    _ => panic!("extra request"),
+                };
+                Ok(response.into())
+            })
+            .unwrap();
+        if grant == "draftScope" {
+            assert_eq!(review.unwrap().fields()["proposed"], "replacement");
+        } else {
+            assert!(review.is_none());
+            assert_eq!(result["suggestedFile"], "a.txt");
+        }
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "old");
+    }
+}
+
+#[test]
+fn proposal_format_recovery_never_opens_another_lookup_or_overrides_a_refusal() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    let bad = r#"{"edits":"discarded payload","reason":""}"#;
+    for (reply, limit) in [
+        (bad, 3),
+        (r#"{"lookup":["find","x"],"lookup":["read",1,1]}"#, 2),
+        (r#"{"lookup":["read",1,1],"reason":"unexpected"}"#, 2),
+        (r#"{"command":"example"}"#, 2),
+        (r#"{"blocked":"not enough evidence"}"#, 2),
+        (r#"{"blocked":"no","file":1}"#, 2),
+    ] {
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let result = task.run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |_, _, _| {
+                calls += 1;
+                assert!(calls <= limit);
+                Ok(match calls {
+                    1 => LOOK,
+                    2 => reply,
+                    _ => LOOK,
+                }
+                .into())
+            },
+        );
+        assert_eq!(calls, limit);
+        if let Ok((value, review)) = result {
+            assert!(review.is_none());
+            assert_eq!(value["reply"], "not enough evidence");
+        }
+    }
+}
+
+#[test]
+fn a_draft_refusal_with_an_explanation_remains_a_refusal() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    let (mut task, details) = pending_task(&root, true);
+    let mut replies = [
+        LOOK,
+        SUGGEST,
+        "{\"blocked\":\"missing example\"}\n\nWhy: insufficient evidence",
+    ]
+    .into_iter();
+    let (result, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |_, _, _| Ok(replies.next().unwrap().into()),
+        )
+        .unwrap();
+    assert!(review.is_none());
+    assert!(result["reply"]
+        .as_str()
+        .unwrap()
+        .contains("stopped drafting · missing example"));
+}
+
+#[test]
+fn invalid_proposal_cannot_extend_the_final_round_or_start_without_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    for stop in [1, REQUESTS - 1, REQUESTS] {
+        let (mut task, details) = pending_task(&root, true);
+        let mut calls = 0;
+        let outcome = task.run(
+            details["prompt"].as_str().unwrap(),
+            details["scope"].as_str().unwrap(),
+            |_, _, _| {
+                calls += 1;
+                assert!(calls <= REQUESTS);
+                Ok(if calls < stop {
+                    LOOK
+                } else {
+                    r#"{"change":"missing fields"}"#
+                }
+                .into())
+            },
+        );
+        assert!(matches!(outcome,Err(reason) if reason.contains("invalid proposal fields")));
+        assert_eq!(calls, if stop == 1 { 1 } else { REQUESTS });
+    }
+}

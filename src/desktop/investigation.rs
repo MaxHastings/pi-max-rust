@@ -82,6 +82,29 @@ enum Decision {
     },
 }
 
+// Only classify the envelope after strict decoding failed. Never use a
+// value from this map to choose an action (including a lookup or a draft).
+fn require_proposal_keys(reply: &str) -> Result<(), &'static str> {
+    let parsed = serde_json::from_str::<Value>(reply)
+        .map_err(|_| "Qwen returned invalid JSON. No action taken.")?;
+    let fields = parsed
+        .as_object()
+        .ok_or("Qwen did not return a decision object. No action taken.")?;
+    if !fields
+        .keys()
+        .any(|key| matches!(key.as_str(), "file" | "change" | "edits"))
+        || !fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "file" | "line" | "change" | "edits" | "reason" | "support"
+            )
+        })
+    {
+        return Err("Qwen returned an unsupported or ambiguous decision. No action taken.");
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Evidence {
     excerpts: Vec<Excerpt>,
@@ -821,11 +844,22 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                     json!({"reply":reply,"activity":activity,"evidence":prompt,"excerpts":json!(evidence.excerpts).to_string()}),
                 );
             }
-            let malformed = "Native could not read Qwen’s reply. The investigation stopped without changing any files. Review your request and try again.";
-            if !reply.trim_start().starts_with('{') {
-                return Err(malformed.into());
-            }
-            let decision: Decision = serde_json::from_str(&reply).map_err(|_| malformed)?;
+            // A fresh proposal may use the same completed evidence. End
+            // lookup access first. The final round cannot retry or search.
+            let decision: Decision = match serde_json::from_str(&reply) {
+                Ok(decision) if reply.trim_start().starts_with('{') => decision,
+                _ => {
+                    require_proposal_keys(&reply)?;
+                    if !self.plan_edit || finish || !evidence.reusable() {
+                        return Err(
+                            "Qwen returned invalid proposal fields. No edit was drafted.".into(),
+                        );
+                    }
+                    finish = true;
+                    step = "Invalid proposal format · Reusing evidence".into();
+                    continue;
+                }
+            };
             let action = match decision {
                 Decision::Lookup { lookup } if !finish => lookup,
                 Decision::Finish { finish: true } if !finish => {
@@ -836,7 +870,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 decision if self.plan_edit => {
                     return evidence.conclude(decision, &activity, &prompt, self.allow_related)
                 }
-                _ => return Err(malformed.into()),
+                _ => return Err("Qwen did not choose a lookup or finish the investigation.".into()),
             };
             let (lines, summary) = Self::lookup(&self.files, &action, evidence)?;
             step = summary;
