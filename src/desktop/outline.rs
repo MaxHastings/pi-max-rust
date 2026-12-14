@@ -77,6 +77,10 @@ fn declaration(kind: &str, id: &Ident) -> String {
     format!("{}: {kind} {id}", id.span().start().line)
 }
 
+fn method_declaration(owner: &Ident, id: &Ident) -> String {
+    format!("{}: fn {owner}::{id}", id.span().start().line)
+}
+
 pub(super) fn declarations(items: &[Item], lines: &mut Vec<String>) {
     for item in items {
         match item {
@@ -95,14 +99,21 @@ pub(super) fn declarations(items: &[Item], lines: &mut Vec<String>) {
                 }
             }
             Item::Impl(block) => {
-                if let syn::Type::Path(path) = &*block.self_ty {
-                    if let Some(segment) = path.path.segments.last() {
-                        lines.push(declaration("impl", &segment.ident))
+                let owner = match &*block.self_ty {
+                    syn::Type::Path(path) => {
+                        path.path.segments.last().map(|segment| &segment.ident)
                     }
+                    _ => None,
+                };
+                if let Some(ident) = owner {
+                    lines.push(declaration("impl", ident));
                 }
                 for method in &block.items {
                     if let syn::ImplItem::Fn(m) = method {
-                        lines.push(declaration("fn", &m.sig.ident));
+                        match owner {
+                            Some(owner) => lines.push(method_declaration(owner, &m.sig.ident)),
+                            None => lines.push(declaration("fn", &m.sig.ident)),
+                        }
                     }
                 }
             }
@@ -136,7 +147,7 @@ mod tests {
         fs::write(root.join("a.rs"),"pub struct A;\nimpl A { fn go(&self){ secret(); } }\n#[test]\nfn works(){ let _ = \"secret\"; }").unwrap();
         let rs = preview(root, "a.rs").unwrap();
         assert!(
-            rs.ends_with("1: struct A\n2: impl A\n2: fn go\n4: #[test] fn works"),
+            rs.ends_with("1: struct A\n2: impl A\n2: fn A::go\n4: #[test] fn works"),
             "{rs}"
         );
         assert!(!rs.contains("secret"));
@@ -164,5 +175,39 @@ mod tests {
         ] {
             assert!(preview(root, name).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn methods_are_disambiguated_by_owner_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("same.rs"),
+            "struct A;\nstruct B;\nimpl A { fn go(&self) {} }\nimpl B { fn go(&self) {} }\n",
+        )
+        .unwrap();
+        let outline = preview(root, "same.rs").unwrap();
+        assert!(
+            outline.ends_with(
+                "1: struct A\n2: struct B\n3: impl A\n3: fn A::go\n4: impl B\n4: fn B::go"
+            ),
+            "{outline}"
+        );
+    }
+
+    #[test]
+    fn multiline_impls_keep_the_type_name_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("multi.rs"),
+            "struct A;\nimpl\n    A\n{\n    fn go(&self) {}\n}\n",
+        )
+        .unwrap();
+        let outline = preview(root, "multi.rs").unwrap();
+        assert!(
+            outline.ends_with("1: struct A\n3: impl A\n5: fn A::go"),
+            "{outline}"
+        );
     }
 }

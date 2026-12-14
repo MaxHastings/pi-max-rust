@@ -593,7 +593,7 @@ impl Snapshot {
                     continue;
                 }
                 let name = ident.to_ascii_lowercase();
-                let words: HashSet<_> = name.split('_').filter(|s| !s.is_empty()).collect();
+                let words: HashSet<_> = name.split(['_', ':']).filter(|s| !s.is_empty()).collect();
                 let matched = words.iter().filter(|&&s| terms.contains(s)).count();
                 if matched > 0 {
                     // Favor names covered by the question, then more terms

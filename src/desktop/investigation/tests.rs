@@ -1830,6 +1830,23 @@ fn related_drafts_need_consent_and_two_inspected_targets_before_either_edit() {
 }
 
 #[test]
+fn method_search_matches_qualified_and_unqualified_names_without_signatures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(
+        root.join("owners.rs"),
+        "impl First { fn summarize(&self) {} }\nimpl Trait for app::Second<Hidden> { fn summarize(&self) { secret(); } }",
+    )
+    .unwrap();
+    let snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    let first = (1, "1: fn First::summarize".into());
+    let second = (1, "2: fn Second::summarize".into());
+    assert_eq!(snapshot.anchors("summarize"), [first, second.clone()]);
+    assert_eq!(snapshot.anchors("Second::summarize")[0], second);
+    assert!(snapshot.anchors("hidden secret").is_empty());
+}
+
+#[test]
 fn declarations_favor_close_matches_across_the_snapshot_over_early_partial_hits() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().canonicalize().unwrap();
