@@ -37,7 +37,7 @@ struct ProposalCheck: View {
                     Spacer()
                     Button("Cancel") { dismiss() }
                     Button(swiftFile ? "Read Swift inputs" : "Read Cargo inputs") {
-                        let result = call(["op":"check_preview", "proposalId":review, "suite":swiftFile ? "swift" : "library"])
+                        let result = call(["op":"check_preview", "proposalId":review, "suite":swiftFile ? "swift" : "recommended"])
                         if let problem = result["error"] { error = problem } else { details = result }
                     }.buttonStyle(.borderedProminent)
                 }

@@ -2023,6 +2023,15 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
     {
         let mut state = SESSION.lock().unwrap();
         state.review = review;
+        state.review.as_mut().unwrap().record_check(
+            first["review"].as_str().unwrap(),
+            crate::desktop::check::CheckedInputs {
+                digest: "c".repeat(64),
+                library_only: false,
+                success: false,
+                swift: false,
+            },
+        );
         state.last_task = Some(task.snapshot.into_record(task.rows));
     }
     let request = json!({"op":"snapshot","purpose":"task","scope":"","root":root,
@@ -2062,6 +2071,7 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
     let fresh = dispatch(&request).unwrap();
     assert_ne!(preview["draftScope"], fresh["draftScope"]);
     let mut replacement = SESSION.lock().unwrap().investigation.take().unwrap();
+    assert!(replacement.rechecks.contains("Project tests"));
     let mut answers = [
         r#"{"lookup":["read",2,1]}"#,
         r#"{"file":2,"line":1,"change":"fix the caller","reason":"verified"}"#,
@@ -2080,6 +2090,11 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
         .unwrap();
     assert_ne!(second["review"], first["review"]);
     assert_eq!(second["proposed"], "fixed");
+    assert!(second["checkWarning"]
+        .as_str()
+        .unwrap()
+        .contains("Project tests"));
+    assert!(replacement.into_record().rechecks.is_empty());
     assert!(review.unwrap().apply(&first).is_err());
     dispatch(&json!({"op":"back"})).unwrap();
     let renewed = dispatch(&request).unwrap();

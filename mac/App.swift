@@ -89,7 +89,7 @@ private struct ReviewEditor: View {
     @State private var testing = false
     @State private var completedCheck = ""
     @State private var checkProblem = ""
-    @State private var checkWarning: String?
+    @State var checkWarning: String?
 
     @State private var section = "diff"
     @State var second: Bool
@@ -111,11 +111,11 @@ private struct ReviewEditor: View {
 
     private var applyTitle: String {
         if paired {
-            if checkWarning != nil { return "Apply both despite failed check" }
+            if checkWarning != nil { return "Apply both with check warning" }
             if fields["diagnostic"] != nil || companion(fields)?["diagnostic"] != nil { return "Apply both despite syntax error" }
             return completedCheck.isEmpty ? "Apply both without a check" : "Apply both reviewed files"
         }
-        if checkWarning != nil { return "Apply despite failed check" }
+        if checkWarning != nil { return "Apply with check warning" }
         if fields["diagnostic"] != nil { return "Apply despite syntax error" }
         if completedCheck.isEmpty {
             return swiftFile ? "Apply without type-check result" : "Apply without test result"
@@ -1153,7 +1153,7 @@ private struct Workspace: View {
                 guard change?.id == review.id else { return }
                 if let progress { turns[review.index].proposalChecks.append(progress) }
                 turns[review.index].response += "\n\nProposal check · " + record
-            }, second: review.retrySecond, failure: review.retry.map { turns[$0].failure },
+            }, checkWarning: review.fields["checkWarning"], second: review.retrySecond, failure: review.retry.map { turns[$0].failure },
             unusedReply: review.retry.flatMap { turns[$0].unusedReply },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
             checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? "",

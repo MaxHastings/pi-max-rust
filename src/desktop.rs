@@ -248,11 +248,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Err("Review this check first.".into());
         }
         let check = if let Some(id) = input["proposalId"].as_str() {
-            state
-                .review
-                .as_ref()
-                .ok_or("No proposal to test.")?
-                .test_copy(id, &home, field("suite")?)?
+            let review = state.review.as_ref().ok_or("No proposal to test.")?;
+            let suite = match field("suite")? {
+                "recommended" if op == "check_preview" => review.suggested_cargo_suite(),
+                suite => suite,
+            };
+            review.test_copy(id, &home, suite)?
         } else {
             if state.review.is_some() {
                 return Err("Finish the current review first.".into());
@@ -377,6 +378,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if catalog.is_none() && input["catalog"].as_str().is_some_and(|id| !id.is_empty()) {
             return Err("File suggestions expired. Review names again.".into());
         }
+        let mut rechecks = Default::default();
         let mut snapshot = if let Some(id) = input["refresh"].as_str().filter(|id| !id.is_empty()) {
             if previous.is_some()
                 || catalog.is_some()
@@ -385,12 +387,16 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             {
                 return Err("Finish reviewing the current request first.".into());
             }
-            state
+            let task = state
                 .last_task
                 .as_ref()
                 .filter(|task| task.id == id)
-                .ok_or("Earlier file list expired. Start a new task.")?
-                .refresh(&root)?
+                .ok_or("Earlier file list expired. Start a new task.")?;
+            rechecks = state
+                .review
+                .as_ref()
+                .map_or_else(|| task.rechecks.clone(), edit::Review::unresolved_checks);
+            task.refresh(&root)?
         } else if let Some(names) = catalog {
             names.read(&root, field("catalog")?, field("approved")?)?
         } else {
@@ -418,15 +424,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             investigation::Evidence::default()
         };
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
-        state.investigation = Some(investigation::Pending::new(
-            snapshot,
-            rows,
-            &mut details,
-            root,
-            goal,
-            output,
-            selected,
-        ));
+        let mut pending =
+            investigation::Pending::new(snapshot, rows, &mut details, root, goal, output, selected);
+        pending.rechecks = rechecks;
+        state.investigation = Some(pending);
         return Ok(details);
     }
     let snapshot = state.investigation.take();
@@ -638,7 +639,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             if let Some(mut pending) = pending {
                 pending.rows.retain_completed();
                 if pending.snapshot.plan_edit && pending.rows.reusable() {
-                    let record = pending.snapshot.into_record(pending.rows);
+                    let record = pending.into_record();
                     reply["taskEvidence"] = json!(record.id);
                     state.last_task = Some(record);
                 }

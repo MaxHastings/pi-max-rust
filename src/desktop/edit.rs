@@ -131,6 +131,7 @@ pub(super) struct Review {
     pub(super) include_removed: bool,
     checked: Option<super::check::CheckedInputs>,
     failed_checks: std::collections::BTreeSet<&'static str>,
+    pub(super) prior_failures: std::collections::BTreeSet<&'static str>,
     id: u64,
     target: Edit,
     proposed: Candidate,
@@ -641,6 +642,7 @@ impl Edit {
             include_removed: false,
             checked: None,
             failed_checks: Default::default(),
+            prior_failures: Default::default(),
             id: NEXT_REVIEW.fetch_add(1, Ordering::Relaxed),
             target: self,
             proposed,
@@ -688,6 +690,7 @@ impl Review {
         if !self.retired && self.id.to_string() == id {
             // Only completion of the same check can supersede its failure.
             // Command output and failures to start carry no such authority.
+            self.prior_failures.remove(inputs.label());
             if inputs.success {
                 self.failed_checks.remove(inputs.label());
             } else {
@@ -697,17 +700,42 @@ impl Review {
         }
     }
 
+    // A new candidate inherits outstanding questions, never an earlier result.
+    pub(super) fn unresolved_checks(&self) -> std::collections::BTreeSet<&'static str> {
+        self.failed_checks
+            .union(&self.prior_failures)
+            .copied()
+            .collect()
+    }
+
     pub(super) fn check_warning(&self) -> Option<String> {
-        (!self.failed_checks.is_empty()).then(|| {
-            format!(
-                "Failed or interrupted · {}",
-                self.failed_checks
-                    .iter()
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })
+        let mut warnings = Vec::new();
+        for (checks, label) in [
+            (&self.failed_checks, "Failed or interrupted"),
+            (
+                &self.prior_failures,
+                "Not rechecked on this proposal after an earlier failure or interruption",
+            ),
+        ] {
+            if !checks.is_empty() {
+                warnings.push(format!(
+                    "{label} · {}",
+                    checks.iter().copied().collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
+        (!warnings.is_empty()).then(|| warnings.join("\n"))
+    }
+
+    pub(super) fn suggested_cargo_suite(&self) -> &'static str {
+        if self
+            .unresolved_checks()
+            .contains(super::check::CheckedInputs::PROJECT)
+        {
+            "project"
+        } else {
+            "library"
+        }
     }
 
     pub(super) fn test_copy(
@@ -791,6 +819,7 @@ impl Review {
         }
         self.check_originals()?;
         revised.target.check()?;
+        let rechecks = self.unresolved_checks();
         if self.selected().id != self.id {
             self.related = Some(Box::new(revised));
             // The first file still owns the joint approval and check.
@@ -803,6 +832,7 @@ impl Review {
             revised.related = self.related.take();
             *self = revised;
         }
+        self.prior_failures = rechecks;
         Ok(())
     }
 
@@ -1033,11 +1063,15 @@ impl Review {
             digest: crate::sha256_hex(self.proposed.text.as_bytes()),
             checked: self.checked,
         };
-        let progress = if let Some(other) = &self.related {
+        let mut progress = if let Some(other) = &self.related {
             format!("Applied both reviewed changes.\n{} · {}\n{} · {}\nBoth files matched at readback. Applying did not run tests.", edit.file,self.stats,other.target.file,other.stats)
         } else {
             format!("Applied a change to {}.\nReviewed diff · {}\nThe saved file matched the reviewed proposal at the time. Applying the edit did not run tests.", applied.file, self.stats)
         };
+        if let Some(warning) = fields["checkWarning"].as_str() {
+            progress.push('\n');
+            progress.push_str(warning);
+        }
         Ok((
             json!({
                 "changeId": applied.id,
@@ -1225,7 +1259,8 @@ mod tests {
             } else {
                 pair.accept_correction(corrected).unwrap();
                 assert_ne!(pair.id.to_string(), id);
-                assert!(pair.checked.is_none() && pair.check_warning().is_none());
+                assert!(pair.checked.is_none());
+                assert!(pair.check_warning().unwrap().contains("Not rechecked"));
                 let mut next = pair.fields();
                 next["approveBoth"] = json!("yes");
                 if old_approval {
@@ -1299,6 +1334,50 @@ mod tests {
         let approval = corrected.fields();
         corrected.apply(&approval).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "corrected");
+    }
+
+    #[test]
+    fn changed_candidate_needs_the_failed_suite_again_without_inheriting_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("example"), "before").unwrap();
+        let mut review = Edit::open(dir.path(), "example", "goal", "", "")
+            .unwrap()
+            .review(r#"{"first":1,"last":1,"lines":["first"]}"#)
+            .unwrap();
+        let check = |review: &mut Review, library_only, success| {
+            review.record_check(
+                &review.id.to_string(),
+                super::super::check::CheckedInputs {
+                    digest: "a".repeat(64),
+                    library_only,
+                    success,
+                    swift: false,
+                },
+            );
+        };
+        assert_eq!(review.suggested_cargo_suite(), "library");
+        check(&mut review, false, false);
+        let revise = |review: &mut Review, text: &str| {
+            let draft = review
+                .retire("fix".into())
+                .review(&json!({"first":1,"last":1,"lines":[text]}).to_string())
+                .unwrap();
+            review.accept_correction(draft).unwrap();
+        };
+        revise(&mut review, "second");
+        assert!(review.checked.is_none());
+        let warning = review.check_warning().unwrap();
+        assert!(warning.contains("Not rechecked") && warning.contains("Project tests"));
+        assert_eq!(review.suggested_cargo_suite(), "project");
+        check(&mut review, true, true);
+        assert_eq!(review.suggested_cargo_suite(), "project");
+        assert_eq!(review.check_warning().unwrap(), warning);
+        revise(&mut review, "third");
+        assert_eq!(review.check_warning().unwrap(), warning);
+        let prior = review.fields();
+        check(&mut review, false, true);
+        assert!(review.check_warning().is_none());
+        assert!(review.apply(&prior).is_err());
     }
 
     #[test]

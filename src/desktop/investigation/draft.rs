@@ -18,6 +18,7 @@ const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":[
 pub(in crate::desktop) struct Pending {
     pub snapshot: Snapshot,
     pub rows: Evidence,
+    pub rechecks: std::collections::BTreeSet<&'static str>,
     draft: Option<Draft>,
 }
 
@@ -56,8 +57,15 @@ impl Pending {
         Self {
             snapshot,
             rows,
+            rechecks: Default::default(),
             draft,
         }
+    }
+
+    pub fn into_record(self) -> super::TaskRecord {
+        let mut record = self.snapshot.into_record(self.rows);
+        record.rechecks = self.rechecks;
+        record
     }
 
     pub fn accepts(&self, scope: &str) -> bool {
@@ -129,7 +137,10 @@ impl Pending {
             review.with_related(second)
         })();
         match prepared {
-            Ok(review) => {
+            Ok(mut review) => {
+                // A suggestion without a usable draft leaves the reminder
+                // with this task for the next explicitly scoped retry.
+                review.prior_failures = std::mem::take(&mut self.rechecks);
                 let mut fields = review.fields();
                 for key in ["activity", "evidence", "excerpts", "reply"] {
                     fields[key] = result[key].take();

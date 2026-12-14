@@ -271,7 +271,10 @@ than 8 MiB of inputs can prevent this check. Packages using other resources,
 local dependencies or workspace configuration may fail or behave differently.
 
 Review the file list, the proposed replacement and the Cargo command.
-Choose **Project tests** to include integration tests. Cancel returns to
+Choose **Project tests** to include integration tests. If that suite failed
+or was interrupted, it is preselected for another attempt. Corrections and
+reconsidered drafts keep a reminder until the same check finishes again.
+A replacement does not inherit the previous result. Cancel returns to
 the proposal without copying or running anything. **Keep copy and run
 tests** explicitly authorizes both. Native checks the proposal and input
 digest again before launch. Changed inputs require another review.

@@ -472,13 +472,15 @@ pub(super) struct CheckedInputs {
 }
 
 impl CheckedInputs {
+    pub(super) const PROJECT: &'static str = "Project tests";
+
     pub fn label(&self) -> &'static str {
         if self.swift {
             "Swift type check"
         } else if self.library_only {
             "Library only"
         } else {
-            "Project tests"
+            Self::PROJECT
         }
     }
 
