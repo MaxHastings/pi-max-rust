@@ -667,7 +667,18 @@ private struct Workspace: View {
             save()
             guard error.isEmpty, !dirty else { return }
         }
-        prepare(label)
+        if answer.isEmpty {
+            prepare(label)
+            return
+        }
+        guard asking else { return }
+        let result = call(["op":"objective", "action":label, "objective":answer, "root":root, "revision":revision])
+        guard let goal = result["task"] else {
+            error = result["error"] ?? "Could not prepare the task."
+            return
+        }
+        error = ""
+        investigation = InvestigationDraft(text: goal, task: true, planRevision: includePlan ? plan["revision"] : nil, iterative: true)
     }
 
     private func save() {
@@ -1306,6 +1317,9 @@ private struct Workspace: View {
             if asking && !busy && !editingFile && !planText.isEmpty {
                 Toggle("Include saved plan", isOn: $includePlan)
             }
+            if asking && !busy && !editingFile && !blankDirection && !answer.isEmpty {
+                Text("Build or Maintain uses this message as the objective with Direction. Review sources before sending.").font(.caption).foregroundStyle(.secondary)
+            }
             TextField(busy ? "Draft a follow-up while Qwen writes…" :
                         editingFile ? "Describe the change…" : asking ? "Ask about this project…" : "Answer Qwen or correct the proposal…",
                       text: $answer, axis: .vertical)
@@ -1421,7 +1435,8 @@ private struct Workspace: View {
                     Group {
                         Button(dirty ? "Save & Maintain" : "Maintain") { suggest("Maintain") }
                         Button(dirty ? "Save & Build" : "Build") { suggest("Build") }.buttonStyle(.borderedProminent)
-                    }.disabled(busy || editingFile || blankDirection || !answer.isEmpty)
+                    }.disabled(busy || editingFile || blankDirection || (!answer.isEmpty && (!asking || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
+                    .help(answer.isEmpty ? "Review a suggestion request using Direction and top-level names." : "Use your message as the objective and choose which sources to share.")
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if turns.isEmpty && !planText.isEmpty {
@@ -1573,7 +1588,7 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output) { request in
+            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative) { request in
                 investigation = nil
                 action = draft.task ? "Task" : "Investigate"
                 answer = request.question

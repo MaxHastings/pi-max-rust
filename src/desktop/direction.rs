@@ -41,6 +41,33 @@ pub(super) fn parse(reply: &str) -> Result<Value, String> {
     Ok(json!({"direction":text,"question":draft.question.trim()}))
 }
 
+// Start a task locally without listing the project or preparing a grant.
+pub(super) fn task(
+    goal: &crate::ProjectGoal,
+    revision: &str,
+    action: &str,
+    objective: &str,
+) -> Result<String, String> {
+    if goal.revision != revision || goal.text.is_empty() {
+        return Err("Reopen the project and save your direction first.".into());
+    }
+    let instruction = match action {
+        "Build" => "Build toward the objective. Include a way to verify the result.",
+        "Maintain" => {
+            "Investigate the reported issue and address its cause. Explain how to check the repair."
+        }
+        _ => return Err("Choose Build or Maintain.".into()),
+    };
+    if objective.trim().is_empty() {
+        return Err("Enter an objective first.".into());
+    }
+    Ok(format!(
+        "{instruction}\n\nImmediate objective\n{}\n\nProject direction\n{}",
+        objective.trim(),
+        goal.text
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +99,22 @@ mod tests {
         ] {
             assert!(parse(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn objective_is_separate_from_the_saved_direction_and_revision_bound() {
+        let goal = crate::ProjectGoal {
+            text: "Stay local.".into(),
+            revision: "v2".into(),
+        };
+        let request = task(&goal, "v2", "Build", "Add filtering.").unwrap();
+        assert!(request
+            .contains("Immediate objective\nAdd filtering.\n\nProject direction\nStay local."));
+        assert!(task(&goal, "v2", "Maintain", "Filter is broken.")
+            .unwrap()
+            .starts_with("Investigate"));
+        assert!(task(&goal, "v1", "Build", "Add filtering.").is_err());
+        assert!(task(&goal, "v2", "Maintain", " ").is_err());
+        assert!(task(&goal, "v2", "Reply", "x").is_err());
     }
 }

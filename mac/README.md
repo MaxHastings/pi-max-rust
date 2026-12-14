@@ -13,8 +13,17 @@ question, then choose **Keep original** or **Use draft**. Undo refinement
 restores the prior text until you type or save.
 
 **Save & Build** and **Save & Maintain** save first and then show the request
-for review. Canceling the request leaves your direction saved. Build and
-Maintain prepare read-only requests using only that direction and the immediate
+for review. Canceling the request leaves your direction saved.
+
+To work toward a specific objective, type it as a **New question** and
+choose **Build** or **Maintain** with a direction in the sidebar. Review
+the editable task, including your objective and Direction. This goes
+straight to source selection with **Work iteratively** selected. It skips
+the suggestion request. **Include saved plan** carries the plan selection
+into the task. Cancel leaves the original message in the composer.
+**Review question** still prepares an ordinary question without Direction.
+
+With an empty composer, Build and Maintain prepare read-only requests using only that direction and the immediate
 entry names from Rust project inspection. Review the full prompt, destination
 and model. Cancel discards it. Send makes one request. Responses are untrusted
 text. Chat, Build and Maintain have no write or command tools.

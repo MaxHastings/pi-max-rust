@@ -7,6 +7,7 @@ struct InvestigationDraft: Identifiable {
     var output = ""
     var reuse: String?
     var planRevision: String?
+    var iterative = false
 }
 
 struct SnapshotPreview: View {
@@ -53,6 +54,7 @@ struct InvestigationSheet: View {
     private var planRevision: String? { includePlan ? priorPlan : nil }
     @State var question: String
     @State var output: String
+    @State var iterative = false
     struct Request {
         let prompt: String
         let scope: String
@@ -81,7 +83,6 @@ struct InvestigationSheet: View {
     private var previousScope: String? { choosingNewFiles ? nil : reuse }
     @State private var adding = false
     @State private var related = false
-    @State private var iterative = false
     @State var newSource = ""
     @State private var continuing = false
     @State private var error = ""

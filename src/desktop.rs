@@ -249,6 +249,19 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if state.refining && !matches!(op, "send" | "cancel") {
         return Err("Finish reviewing the direction request first.".into());
     }
+    if op == "objective" {
+        state.require_idle()?;
+        let root = std::path::Path::new(field("root")?);
+        state.verify_project(root)?;
+        let goal = read_project_goal(&profile, root).map_err(|e| e.to_string())?;
+        let task = direction::task(
+            &goal,
+            field("revision")?,
+            field("action")?,
+            field("objective")?,
+        )?;
+        return Ok(json!({"task":task}));
+    }
     if op == "refine" {
         state.require_idle()?;
         let details = state.preview(direction::prompt(field("text")?)?)?;
