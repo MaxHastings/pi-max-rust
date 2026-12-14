@@ -10,6 +10,12 @@ Build a separate app bundle with [the local packaging instructions](mac/README.m
 The script links the Rust library to the Mac window and signs the bundle locally.
 Use a disposable copy of a trusted project while testing the alpha.
 
+To edit a file without contacting a model, open a folder and press **⌘P**.
+Choose **List project paths**, filter by name or abbreviation and open a
+file. **Edit locally** lets you change the text and review the diff before
+applying. You can also revise a model proposal in this editor. Earlier
+checks stay with the previous version.
+
 1. Open the folder and save a direction. **Build** and **Maintain** prepare
    read-only requests with the direction and top-level entry names. Review
    the destination and prompt before choosing **Send**.

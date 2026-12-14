@@ -282,7 +282,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if matches!(
         op,
-        "browse_list" | "browse_search" | "browse_open" | "browse_page" | "browse_close"
+        "browse_list"
+            | "browse_search"
+            | "browse_open"
+            | "browse_page"
+            | "browse_close"
+            | "browse_edit"
+            | "browse_review"
     ) {
         let root = std::path::Path::new(field("root")?);
         if op == "browse_close" {
@@ -294,6 +300,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 state.browser = None;
             }
             return Ok(json!({}));
+        }
+        if state.review.is_some()
+            || state.edit.is_some()
+            || state.preview.is_some()
+            || state.check_preview.is_some()
+            || state.investigation.is_some()
+            || state.catalog.is_some()
+        {
+            return Err("Finish the pending review first.".into());
         }
         state.verify_project(root)?;
         if op == "browse_list" {
@@ -310,6 +325,16 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .filter(|b| b.matches(&input["browser"]))
             .ok_or("List project paths again.")?;
         return match op {
+            "browse_review" => {
+                let index = field("index")?
+                    .parse()
+                    .map_err(|_| "Open the file again.")?;
+                let review = browser.local_review(root, index, field("text")?)?;
+                let fields = review.fields();
+                state.browser = None;
+                state.review = Some(review);
+                Ok(fields)
+            }
             "browse_search" => Ok(browser.search(field("query")?)),
             _ => browser.page(root, input),
         };

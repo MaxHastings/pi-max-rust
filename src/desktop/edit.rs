@@ -694,6 +694,40 @@ impl Edit {
         Ok(self)
     }
 
+    pub(super) fn local_file(
+        root: &Path,
+        name: &str,
+        original: &str,
+        text: &str,
+    ) -> Result<Review, String> {
+        let target = Self::open(root, name, &format!("Edit {name} locally"), "", "1")?;
+        if target.original != original {
+            return Err("The file changed. Refresh paths and review the current file.".into());
+        }
+        target.local_draft(text)
+    }
+
+    fn local_draft(mut self, text: &str) -> Result<Review, String> {
+        if text.len() >= EDIT_CAP || text.trim().is_empty() || !displayable(text) {
+            return Err("Use nonempty plain LF text up to 512 KiB.".into());
+        }
+        if (self.creating() || self.original.ends_with('\n')) != text.ends_with('\n') {
+            return Err("Preserve the final newline of the proposed file.".into());
+        }
+        // A local full-file edit grants no read or correction rights.
+        self.window = 0..=0;
+        self.read_ranges = None;
+        let mut review = self.finish_review(
+            Candidate {
+                text: text.to_owned(),
+                editable: vec![false; text.lines().count()],
+            },
+            None,
+        )?;
+        review.local = true;
+        Ok(review)
+    }
+
     pub(super) fn review_spans(self, spans: &[Span]) -> Result<Review, PatchError> {
         if spans.is_empty() {
             return Err(PatchError::Format("Include a replacement range."));
@@ -1008,27 +1042,11 @@ impl Review {
         if selected.proposed.text == text {
             return Err("No changes to review.".into());
         }
-        if text.len() >= EDIT_CAP || text.trim().is_empty() || !displayable(text) {
-            return Err("Use nonempty plain LF text up to 512 KiB.".into());
-        }
-        if selected.proposed.text.ends_with('\n') != text.ends_with('\n') {
-            return Err("Preserve the final newline of the proposed file.".into());
-        }
         let mut target = selected.target.clone();
         target
             .feedback
             .push("Edited locally by the engineer.".into());
-        // This full-file edit gives the model no new access. Start another
-        // scoped task for further model changes, even after pause and resume.
-        target.window = 0..=0;
-        target.read_ranges = None;
-        let revised = target.finish_review(
-            Candidate {
-                text: text.to_owned(),
-                editable: vec![false; text.lines().count()],
-            },
-            None,
-        )?;
+        let revised = target.local_draft(text)?;
         self.replace_candidate(revised)?;
         self.local = true;
         self.explanation = None;

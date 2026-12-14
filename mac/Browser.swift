@@ -2,6 +2,9 @@ import SwiftUI
 
 struct FileBrowser: View {
     let root: String
+    @Binding var original: String?
+    let review: (Fields) -> Void
+    @EnvironmentObject private var quit: ReviewQuit
     let add: (String, [String]) -> Void
     let edit: (String, String) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -121,7 +124,12 @@ struct FileBrowser: View {
                             .help("Add the marked line and up to four lines on each side. Nothing is sent.")
                     }
                     Spacer()
-                    Button("Edit at line " + focus) { edit(file, focus); dismiss() }
+                    Button("Edit locally…") {
+                        let result = call(["op":"browse_edit", "root":root, "browser":browser, "index":index])
+                        error = result["error"] ?? ""
+                        original = result["original"]
+                    }
+                    Button("Ask to edit line " + focus) { edit(file, focus); dismiss() }
                         .help("Prepare an edit request. Review reads the file again.")
                 }
             }
@@ -132,6 +140,23 @@ struct FileBrowser: View {
     }
 
     var body: some View {
+        Group {
+            if let original, let file = page["file"] {
+                LocalEditor(path: file,
+                            request: ["op":"browse_review", "root":root, "browser":browser, "index":index],
+                            original: original, back: { self.original = nil }, review: review)
+            } else {
+                browserPane
+            }
+        }.onChange(of: quit.request) {
+            if original != nil { quit.requireReview() }
+        }.onDisappear {
+            original = nil
+            if !browser.isEmpty { _ = call(["op":"browse_close", "browser":browser, "root":root]) }
+        }
+    }
+
+    private var browserPane: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Find files").font(.title2.bold())
@@ -162,9 +187,6 @@ struct FileBrowser: View {
             if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
         }.padding(20).frame(width: 860, height: browser.isEmpty ? 245 : 590)
             .disabled(reading).interactiveDismissDisabled(reading)
-            .onDisappear {
-                if !browser.isEmpty { _ = call(["op":"browse_close", "browser":browser, "root":root]) }
-            }
     }
 }
 
@@ -194,7 +216,9 @@ struct LocalEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Edit locally").font(.title2.bold())
             Text(verbatim: path).font(.callout.monospaced()).textSelection(.enabled)
-            Text("Edit the whole draft here. Review starts a new proposal and retires earlier checks. Nothing is sent or written.")
+            Text(request["op"] == "browse_review"
+                 ? "Review compares your draft with the original file. Nothing is sent or written until you choose a separate action."
+                 : "Edit the whole draft here. Review starts a new proposal and retires earlier checks. Nothing is sent or written.")
             TextEditor(text: $text).font(.body.monospaced()).accessibilityLabel("Local draft")
                 .autocorrectionDisabled().onChange(of: text) { error = "" }
             if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }

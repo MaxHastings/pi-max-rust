@@ -77,10 +77,17 @@ the first result or choose a path.
 Opening a file reads that snapshot into memory. **Find next** looks for
 exact text and wraps. Enter a line number and choose **Go** to mark a
 line. Page through the numbered text or use **Add nearby lines to draft**
-to append the marked line and up to four lines on each side. **Edit at
-line** keeps your draft as an editable instruction and sets the file and
-focus line. Review reads from disk again. Nothing is sent without a
-separate request review.
+to append the marked line and up to four lines on each side. **Ask to edit line**
+uses your draft as an editable instruction and sets the file and focus
+line. Review reads from disk again. Nothing is sent without a separate
+request review.
+
+For a direct change, choose **Edit locally**. The full text of the open
+snapshot starts in the editor. Your chat draft stays separate. Preserve
+the final newline convention and choose **Review my changes**. If the
+file has changed, cancel and refresh paths. Review the diff and check
+the proposal before applying. Only Apply writes the project file.
+Local editing, review and Apply work without a model request.
 
 **Refresh paths** replaces the local list and clears the open snapshot.
 Closing the sheet drops the list and file. The browser skips hidden

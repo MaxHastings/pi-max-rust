@@ -5,6 +5,7 @@ use super::{
     catalog::{entries, Filter, Identity},
     read_file, ID, MAX_BYTES,
 };
+use crate::desktop::edit::{Edit, Review};
 use serde_json::{json, Value};
 use std::{fmt::Write, path::Path, sync::atomic::Ordering};
 
@@ -69,6 +70,33 @@ impl Browser {
         json!({"browser":self.id, "matches":json!(results).to_string(), "count":total.to_string()})
     }
 
+    fn open_document(&self, index: usize) -> Result<(&str, &str), String> {
+        let (_, text) = self
+            .document
+            .as_ref()
+            .filter(|(i, _)| *i == index)
+            .ok_or("Open the file again.")?;
+        Ok((&self.names[index].0, text))
+    }
+
+    pub(in crate::desktop) fn local_review(
+        &self,
+        root: &Path,
+        index: usize,
+        text: &str,
+    ) -> Result<Review, String> {
+        let (name, original) = self.open_document(index)?;
+        let identity = &self.names[index].1;
+        let metadata = root
+            .join(name)
+            .symlink_metadata()
+            .map_err(|_| "Refresh paths and reopen the file.")?;
+        if !metadata.is_file() || &Identity::of(&metadata) != identity {
+            return Err("File changed. Refresh paths and reopen it.".into());
+        }
+        Edit::local_file(root, name, original, text)
+    }
+
     pub(in crate::desktop) fn page(&mut self, root: &Path, input: &Value) -> Result<Value, String> {
         let index = input["index"]
             .as_str()
@@ -82,11 +110,10 @@ impl Browser {
                 .ok_or("File unavailable. List paths again.")?;
             self.document = Some((index, text));
         }
-        let (_, text) = self
-            .document
-            .as_ref()
-            .filter(|(i, _)| *i == index)
-            .ok_or("Open the file again.")?;
+        let (name, text) = self.open_document(index)?;
+        if input["op"] == "browse_edit" {
+            return Ok(json!({"file":name,"original":text}));
+        }
         let line = input["line"]
             .as_str()
             .and_then(|n| n.parse::<usize>().ok())
@@ -255,5 +282,37 @@ mod tests {
                 .is_err());
         }
         assert!(browser.document.is_none());
+    }
+
+    #[test]
+    fn local_editor_needs_the_open_snapshot_and_review_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("draft.md");
+        fs::write(&path, "old line").unwrap();
+        fs::write(root.join("other.md"), "other").unwrap();
+        let mut browser = Browser::list(&root, "").unwrap();
+        let open = json!({"op":"browse_open","index":"0","line":"1"});
+        let editor = json!({"op":"browse_edit","index":"0"});
+        assert!(browser.page(&root, &editor).is_err());
+        assert!(browser.local_review(&root, 0, "new line").is_err());
+        browser.page(&root, &open).unwrap();
+        assert_eq!(
+            browser.page(&root, &editor).unwrap()["original"],
+            "old line"
+        );
+        assert!(browser.local_review(&root, 1, "new line").is_err());
+        assert!(browser.local_review(&root, 0, "new line\n").is_err());
+        let review = browser.local_review(&root, 0, "new line").unwrap();
+        let fields = review.fields();
+        assert_eq!(fields["local"], "yes");
+        assert!(fields["taskFiles"].is_null());
+        assert!(fields["diff"].as_str().unwrap().contains("-old line"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old line");
+        review.apply(&fields).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new line");
+        assert_eq!(fs::read_to_string(root.join("other.md")).unwrap(), "other");
+        assert!(browser.local_review(&root, 0, "stale").is_err());
+        assert!(Edit::local_file(&root, "draft.md", "old line", "stale").is_err());
     }
 }

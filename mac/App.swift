@@ -545,6 +545,7 @@ private struct Workspace: View {
         return turns.reversed().flatMap(\.excerpts).filter { seen.insert($0.id).inserted }
     }
     @State private var browsing = false
+    @State private var localFile: String?
     @State private var recentFiles: [String] = []
     @State private var unfinishedSave = false
     @State private var recoveringSave = false
@@ -701,7 +702,7 @@ private struct Workspace: View {
         error = ""
     }
 
-    private func presentLocalReview(_ fields: Fields) {
+    private func presentLocalReview(_ fields: Fields, afterDismiss: Bool = false) {
         var turn = Turn(label: "Local edit", message: fields["instruction"] ?? "")
         turn.proposalLabel = fields["proposalLabel"]
         turn.originalRequest = fields["instruction"]
@@ -709,7 +710,8 @@ private struct Workspace: View {
         turn.response = drafts.map { ($0["path"] ?? "") + "\n" + ($0["diff"] ?? "") }.joined(separator: "\n\n")
         if let warning = fields["checkWarning"] { turn.response += "\n" + warning }
         turns.append(turn)
-        change = ChangeReview(fields: fields, index: turns.count - 1)
+        let review = ChangeReview(fields: fields, index: turns.count - 1)
+        if afterDismiss { restored = review } else { change = review }
     }
 
     private func decide(_ review: ChangeReview, apply: Bool, warning: String?, keepRemaining: Bool) {
@@ -1414,8 +1416,8 @@ private struct Workspace: View {
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear {
-            quit.pending = { [change = $change, restored = $restored] in
-                change.wrappedValue != nil || restored.wrappedValue != nil
+            quit.pending = { [change = $change, restored = $restored, local = $localFile] in
+                change.wrappedValue != nil || restored.wrappedValue != nil || local.wrappedValue != nil
             }
             if root.isEmpty && !lastProject.isEmpty { load(lastProject) }
         }
@@ -1556,8 +1558,14 @@ private struct Workspace: View {
                 }
             }
         }
-        .sheet(isPresented: $browsing) {
-            FileBrowser(root: root, add: addEvidence) { file, number in
+        .sheet(isPresented: $browsing, onDismiss: {
+            if let restored { change = restored; self.restored = nil }
+        }) {
+            FileBrowser(root: root, original: $localFile, review: { fields in
+                presentLocalReview(fields, afterDismiss: true)
+                localFile = nil
+                browsing = false
+            }, add: addEvidence) { file, number in
                 clearEdit()
                 target = file
                 focus = number
