@@ -817,6 +817,22 @@ The last folder is stored in app preferences. Saved directions live under
 path. Unless you choose to pause a review, replies stay in the current
 window until you change projects or quit. Save Direction before quitting.
 
+### Editing a proposal yourself
+
+Choose **Edit locally** in a pending review to change the selected draft
+directly. Clear unsent correction notes and selected check output first.
+**Cancel local edit** returns to the previous review. **Review my changes**
+creates a fresh diff against the same original bytes. It checks that the
+files still match and preserves the final newline convention. A paired
+change keeps its other file and needs joint review again.
+
+Local revisions have their own transcript entries. Earlier successful
+checks and model explanations do not carry forward. Unresolved checks
+and unfinished tasks keep their warnings. No request, command or write
+is part of editing locally. Check the new proposal before applying.
+For further model changes use **Reconsider task** with a fresh scope.
+A local revision cannot reuse an earlier model correction permission.
+
 ### Pausing an unfinished review
 
 **Pause review** opens a local storage preview. **Save and pause** closes

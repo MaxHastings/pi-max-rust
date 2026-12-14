@@ -164,6 +164,7 @@ pub(super) struct Review {
     related: Option<Box<Review>>,
     retired: bool,
     pub(super) interrupted: bool,
+    local: bool,
     pub(super) diff_only: bool,
     pub(super) include_feedback: bool,
     pub(super) include_removed: bool,
@@ -733,6 +734,7 @@ impl Edit {
             related: None,
             retired: false,
             interrupted: false,
+            local: false,
             diff_only: false,
             include_feedback: false,
             include_removed: false,
@@ -879,8 +881,12 @@ impl Review {
         let mut warnings = Vec::new();
         if self.interrupted {
             warnings.push(
-                "Unfinished task · Only earlier staged edits are shown. Check for missing work."
-                    .to_owned(),
+                if self.local {
+                    "Unfinished task · Revised locally. Check for missing work."
+                } else {
+                    "Unfinished task · Only earlier staged edits are shown. Check for missing work."
+                }
+                .to_owned(),
             );
         }
         for (checks, label) in [
@@ -980,7 +986,7 @@ impl Review {
         Ok(())
     }
 
-    pub(super) fn accept_correction(&mut self, mut revised: Self) -> Result<(), String> {
+    pub(super) fn accept_correction(&mut self, revised: Self) -> Result<(), String> {
         if !self.retired
             || self.selected().target.file != revised.target.file
             || self.target.root != revised.target.root
@@ -988,6 +994,51 @@ impl Review {
         {
             return Err("Correction does not match this proposal.".into());
         }
+        self.replace_candidate(revised)
+    }
+
+    pub(super) fn revise_locally(&mut self, input: &Value) -> Result<Value, String> {
+        let invalid = "Choose a file in the current review.";
+        if self.retired || input["review"].as_str() != Some(self.id.to_string().as_str()) {
+            return Err(invalid.into());
+        }
+        self.select_correction(Some(input["member"].as_str().ok_or(invalid)?))?;
+        let selected = self.selected();
+        let text = input["text"].as_str().ok_or("Missing draft.")?;
+        if selected.proposed.text == text {
+            return Err("No changes to review.".into());
+        }
+        if text.len() >= EDIT_CAP || text.trim().is_empty() || !displayable(text) {
+            return Err("Use nonempty plain LF text up to 512 KiB.".into());
+        }
+        if selected.proposed.text.ends_with('\n') != text.ends_with('\n') {
+            return Err("Preserve the final newline of the proposed file.".into());
+        }
+        let mut target = selected.target.clone();
+        target
+            .feedback
+            .push("Edited locally by the engineer.".into());
+        // This full-file edit gives the model no new access. Start another
+        // scoped task for further model changes, even after pause and resume.
+        target.window = 0..=0;
+        target.read_ranges = None;
+        let revised = target.finish_review(
+            Candidate {
+                text: text.to_owned(),
+                editable: vec![false; text.lines().count()],
+            },
+            None,
+        )?;
+        self.replace_candidate(revised)?;
+        self.local = true;
+        self.explanation = None;
+        if let Some(other) = self.related.as_mut() {
+            other.explanation = None;
+        }
+        Ok(self.fields())
+    }
+
+    fn replace_candidate(&mut self, mut revised: Self) -> Result<(), String> {
         self.check_originals()?;
         revised.target.check()?;
         let rechecks = self.unresolved_checks();
@@ -1022,6 +1073,9 @@ impl Review {
     }
 
     pub(super) fn revision(&self, id: &str, note: &str, excerpt: &str) -> Result<String, String> {
+        if self.local {
+            return Err("Review a fresh task to share a local revision.".into());
+        }
         if self.related.is_some() && self.correction_target.is_none() {
             return Err("Choose a file from the current proposal.".into());
         }
@@ -1117,6 +1171,9 @@ impl Review {
         if self.proposed.editable.contains(&false) {
             fields["focused"] = json!("yes");
         }
+        if self.local {
+            fields["local"] = json!("yes");
+        }
         if self.interrupted {
             fields["interrupted"] = json!("yes");
         }
@@ -1171,6 +1228,7 @@ impl Review {
             "diagnostic",
             "checkWarning",
             "interrupted",
+            "local",
         ] {
             if input[key] != fields[key] {
                 return Err("The approval does not match the displayed proposal.".into());
@@ -2239,6 +2297,7 @@ mod tests {
             "diagnostic",
             "checkWarning",
             "interrupted",
+            "local",
         ] {
             let r = review();
             let mut input = r.fields();

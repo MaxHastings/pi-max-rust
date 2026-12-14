@@ -93,6 +93,8 @@ struct Paused {
     unresolved: Vec<String>,
     #[serde(default)]
     interrupted: bool,
+    #[serde(default)]
+    local: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     correction: Option<Correction>,
 }
@@ -254,6 +256,7 @@ pub(in crate::desktop) fn handle(
             transcript: transcript.to_owned(),
             history: history.to_owned(),
             interrupted: review.interrupted,
+            local: review.local,
             unresolved: review
                 .unresolved_checks()
                 .into_iter()
@@ -318,6 +321,7 @@ pub(in crate::desktop) fn handle(
         review = review.with_related(second.restore(root)?)?;
     }
     review.interrupted = paused.interrupted;
+    review.local = paused.local;
     review.prior_failures = paused
         .unresolved
         .iter()
@@ -658,5 +662,96 @@ mod tests {
             .unwrap()["files"],
             "a"
         );
+    }
+
+    #[test]
+    fn local_revision_replaces_joint_approval_and_keeps_failure_reminders_across_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("profile");
+        let mut pair = draft(&root, "a").with_related(draft(&root, "b")).unwrap();
+        pair.interrupted = true;
+        pair.explain("earlier summary");
+        let id = pair.id.to_string();
+        pair.record_check(
+            &id,
+            CheckedInputs {
+                digest: "c".repeat(64),
+                success: false,
+                swift: false,
+                library_only: true,
+            },
+        );
+        let previous = pair.fields();
+        let member = pair.related.as_ref().unwrap().id.to_string();
+        let change = json!({"review":id,"member":member,"text":"my draft\n"});
+        let fields = pair.revise_locally(&change).unwrap();
+        assert_ne!(fields["review"], previous["review"]);
+        assert_eq!(fields["local"], "yes");
+        assert!(fields["explanation"].is_null());
+        assert!(fields["checkWarning"]
+            .as_str()
+            .unwrap()
+            .contains("Not rechecked"));
+        assert!(pair.checked.is_none());
+        assert_eq!(pair.related.as_ref().unwrap().proposed.text, "my draft\n");
+        assert_eq!(fields["proposed"], previous["proposed"]);
+        assert!(pair.revise_locally(&change).is_err());
+        assert!(pair
+            .revision(fields["review"].as_str().unwrap(), "send", "")
+            .is_err());
+        let mut active = Some(pair);
+        let status = handle(&profile, &root, &mut active, &json!({"op":"paused_status"})).unwrap();
+        let save = json!({"op":"pause_review","review":fields["review"],"revision":status["revision"],"transcript":"edited here","history":""});
+        handle(&profile, &root, &mut active, &save).unwrap();
+        let mut open = handle(
+            &profile,
+            &root,
+            &mut active,
+            &json!({"op":"inspect_paused"}),
+        )
+        .unwrap();
+        open["op"] = json!("resume_paused");
+        let mut restored = handle(&profile, &root, &mut active, &open).unwrap();
+        assert_eq!(restored["local"], "yes");
+        assert_eq!(restored["interrupted"], "yes");
+        restored["approveBoth"] = json!("yes");
+        active.unwrap().apply(&restored).unwrap();
+        assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "my draft\n");
+    }
+
+    #[test]
+    fn invalid_local_changes_do_not_retire_a_review_or_revive_an_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut review = draft(&root, "file.rs");
+        let id = review.id.to_string();
+        let fields = review.fields();
+        for text in [
+            "",
+            "after\nunchanged\n",
+            "bad\r\n",
+            "no newline",
+            "before\nunchanged\n",
+        ] {
+            assert!(review
+                .revise_locally(&json!({"review":id,"member":id,"text":text}))
+                .is_err());
+            assert_eq!(review.fields(), fields);
+        }
+        let change = json!({"review":id,"member":id,"text":"fn locally() {}\n"});
+        let revised = review.revise_locally(&change).unwrap();
+        assert_eq!(revised["proposed"], "fn locally() {}\n");
+        assert!(review.apply(&fields).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("file.rs")).unwrap(),
+            "before\nunchanged\n"
+        );
+        let mut retired = draft(&root, "retired");
+        let id = retired.id.to_string();
+        retired.retire("try again".into());
+        assert!(retired
+            .revise_locally(&json!({"review":id,"member":id,"text":"manual\n"}))
+            .is_err());
     }
 }

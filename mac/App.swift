@@ -103,6 +103,9 @@ private struct ReviewEditor: View {
     @State private var replacing = false
     let fields: Fields
     let decide: (Bool, String?, Bool) -> Void
+    let localRevision: (Fields) -> Void
+    @State private var editingLocally = false
+    private var local: Bool { fields["local"] == "yes" }
     @State private var keepRemaining = false
     let revise: (Fields, String, String, Bool, Bool) -> Void
     let recordCheck: (String, String?) -> Void
@@ -162,7 +165,7 @@ private struct ReviewEditor: View {
     var body: some View {
         content.onChange(of: quit.request) {
             if pausing != nil { return }
-            if testing || replacing || reviewingTaskFiles || outbound != nil {
+            if testing || replacing || editingLocally || reviewingTaskFiles || outbound != nil {
                 quit.requireReview()
             } else {
                 pausing = .quit
@@ -171,7 +174,12 @@ private struct ReviewEditor: View {
     }
 
     @ViewBuilder private var content: some View {
-        if replacing, let review = fields["review"] {
+        if editingLocally, let review = fields["review"], let member = shown["review"] {
+            LocalEditor(path: shown["path"] ?? "",
+                        request: ["op":"revise_locally", "root":root, "review":review, "member":member],
+                        original: shown["proposed"] ?? "",
+                        back: { editingLocally = false }, review: localRevision)
+        } else if replacing, let review = fields["review"] {
             let label = fields["proposalLabel"] ?? "previous proposal"
             let request = (fields["instruction"] ?? "") + "\n\nFeedback on " + label + " (not applied)\n" + note
             InvestigationSheet(replacement: .init(review: review, back: { replacing = false }),
@@ -267,8 +275,15 @@ private struct ReviewEditor: View {
                     Text("Review file change").font(.title2.bold())
                 }
                 Spacer()
+                if failure == nil && note.isEmpty && checkExcerpt.isEmpty {
+                    Button("Edit locally…") { editingLocally = true }
+                }
                 Button("Pause review…") { pausing = .pause }
                 Text(verbatim: shown["lines"] ?? "").foregroundStyle(.secondary)
+            }
+            if local {
+                Text("Local revision · Review and check again. Use Reconsider task for further model changes.")
+                    .font(.callout.bold())
             }
             if let interruption = fields["interruption"] {
                 Text(verbatim: interruption).foregroundStyle(.orange).font(.callout)
@@ -315,7 +330,7 @@ private struct ReviewEditor: View {
                 }.frame(height: 62)
             }
             Group {
-                if paired && (!note.isEmpty || !checkExcerpt.isEmpty) {
+                if !local && paired && (!note.isEmpty || !checkExcerpt.isEmpty) {
                     Text("A correction edits File \(second ? 2 : 1) only. Reconsidering replaces both drafts. Review and check any new proposal again.")
                         .font(.callout.bold())
                 }
@@ -339,7 +354,7 @@ private struct ReviewEditor: View {
                         Button("Remove output") { checkExcerpt = ""; problem = "" }
                     }
                 }
-                if !note.isEmpty {
+                if !local && !note.isEmpty {
                     HStack(spacing: 18) {
                         Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
                             .onChange(of: diffOnly) { problem = "" }
@@ -405,7 +420,7 @@ private struct ReviewEditor: View {
                     if paired && !reviewedBoth { Text(second ? "Review File 1 to continue" : "Review File 2 to continue").foregroundStyle(.secondary) }
                     Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
                         .disabled(paired && !reviewedBoth).buttonStyle(.borderedProminent)
-                } else {
+                } else if !local {
                     Group {
                         if shown["taskFiles"] != nil {
                             Button("Inspect task files…") { reviewingTaskFiles = true }
@@ -684,6 +699,17 @@ private struct Workspace: View {
         }
         target = String(path.dropFirst(prefix.count))
         error = ""
+    }
+
+    private func presentLocalReview(_ fields: Fields) {
+        var turn = Turn(label: "Local edit", message: fields["instruction"] ?? "")
+        turn.proposalLabel = fields["proposalLabel"]
+        turn.originalRequest = fields["instruction"]
+        let drafts = [fields, companion(fields)].compactMap { $0 }
+        turn.response = drafts.map { ($0["path"] ?? "") + "\n" + ($0["diff"] ?? "") }.joined(separator: "\n\n")
+        if let warning = fields["checkWarning"] { turn.response += "\n" + warning }
+        turns.append(turn)
+        change = ChangeReview(fields: fields, index: turns.count - 1)
     }
 
     private func decide(_ review: ChangeReview, apply: Bool, warning: String?, keepRemaining: Bool) {
@@ -1027,7 +1053,7 @@ private struct Workspace: View {
                                 let active = turn.id == activeTurn
                                 HStack(spacing: 8) {
                                     Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
-                                    Text("Qwen").fontWeight(.semibold)
+                                    Text(turn.label == "Local edit" ? "Local change" : turn.label == "Resumed review" ? "Saved review" : "Qwen").fontWeight(.semibold)
                                     if let suggestion = turn.suggestion {
                                         Spacer()
                                         Button("Review search…") { evidence = suggestion }.disabled(busy || editingFile)
@@ -1458,7 +1484,12 @@ private struct Workspace: View {
                 turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
                 action = "Task"
                 investigate(request, replacing: true)
-            }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, revise: { request, note, excerpt, limited, second in
+            }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, localRevision: { result in
+                guard change?.id == review.id else { return }
+                turns[review.index].response += "\nRevised locally. Earlier checks only cover this draft."
+                turns[review.index].finishProposal("Superseded by local edits.", superseded: true)
+                presentLocalReview(result)
+            }, revise: { request, note, excerpt, limited, second in
                 guard change?.id == review.id, let prompt = request["prompt"] else { return }
                 change = nil
                 revising = review
@@ -1492,7 +1523,7 @@ private struct Workspace: View {
             unusedReply: review.retry.flatMap { turns[$0].unusedReply },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
             checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? review.fields["checkExcerpt"] ?? "",
-            note: review.retry.map { turns[$0].message } ?? review.fields["correctionNote"] ?? "", diffOnly: review.diffOnly)
+            note: review.retry.map { turns[$0].message } ?? review.fields["correctionNote"] ?? "", diffOnly: review.diffOnly).id(review.id)
         }
         .sheet(isPresented: $pickingExcerpts) {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }

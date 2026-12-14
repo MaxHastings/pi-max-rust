@@ -167,3 +167,46 @@ struct FileBrowser: View {
             }
     }
 }
+
+// The editor has no write or provider controls. Rust returns a new
+// proposal tied to the same original file for another review.
+struct LocalEditor: View {
+    let path: String
+    let request: Fields
+    let original: String
+    let back: () -> Void
+    let review: (Fields) -> Void
+    @State private var text = ""
+    @State private var error = ""
+
+    private func preview() {
+        var input = request
+        input["text"] = text
+        let response = call(input)
+        guard response["review"] != nil else {
+            error = response["error"] ?? "Could not prepare the revision."
+            return
+        }
+        review(response)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Edit locally").font(.title2.bold())
+            Text(verbatim: path).font(.callout.monospaced()).textSelection(.enabled)
+            Text("Edit the whole draft here. Review starts a new proposal and retires earlier checks. Nothing is sent or written.")
+            TextEditor(text: $text).font(.body.monospaced()).accessibilityLabel("Local draft")
+                .autocorrectionDisabled().onChange(of: text) { error = "" }
+            if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
+            HStack {
+                Button("Cancel local edit", action: back)
+                Spacer()
+                Text("\(text.utf8.count) bytes").foregroundStyle(.secondary)
+                Button("Review my changes", action: preview)
+                    .disabled(text.utf8.elementsEqual(original.utf8)).buttonStyle(.borderedProminent)
+            }
+        }.padding(22).frame(width: 820, height: 595)
+            .interactiveDismissDisabled()
+            .onAppear { text = original }
+    }
+}

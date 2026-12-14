@@ -314,6 +314,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             _ => browser.page(root, input),
         };
     }
+    if op == "revise_locally" {
+        if state.preview.is_some() || state.edit.is_some() || state.check_preview.is_some() {
+            return Err("Finish the pending review first.".into());
+        }
+        let review = state.review.as_mut().ok_or("No proposal to revise.")?;
+        review.check_review_id(field("review")?, std::path::Path::new(field("root")?))?;
+        return review.revise_locally(input);
+    }
     let check_preview = state.check_preview.take();
     if matches!(
         op,
