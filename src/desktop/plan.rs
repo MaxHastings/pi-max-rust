@@ -294,6 +294,13 @@ impl<'a> Plan<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Swift decodes the whole response as [String: String]. One extra
+    // non-string field makes even a correct status unreadable.
+    fn window_fields(response: Value) -> std::collections::BTreeMap<String, String> {
+        serde_json::from_value(response).expect("Mac window requires string fields")
+    }
+
     #[test]
     fn comparison_is_separate_from_the_note_and_requires_a_current_selection() {
         use std::os::unix::fs::{symlink, MetadataExt};
@@ -332,21 +339,15 @@ mod tests {
                 && !prompt.contains(file)
                 && !prompt.contains(&applied.digest)
         );
-        let compare = || open().compare(&root, revision, file);
+        let compare = || open().compare(&root, revision, file).map(window_fields);
         assert!(compare().is_err());
         let path = root.join(file);
         std::fs::write(&path, "approved source").unwrap();
         assert!(open().compare(&root, old, file).is_err());
         assert!(open().compare(&root, revision, "other.rs").is_err());
-        assert!(compare().unwrap()["status"]
-            .as_str()
-            .unwrap()
-            .contains("matches"));
+        assert!(compare().unwrap()["status"].contains("matches"));
         std::fs::write(&path, "other").unwrap();
-        assert!(compare().unwrap()["status"]
-            .as_str()
-            .unwrap()
-            .contains("differs"));
+        assert!(compare().unwrap()["status"].contains("differs"));
         std::fs::rename(&path, root.join("other.rs")).unwrap();
         symlink("other.rs", &path).unwrap();
         assert!(compare().is_err());
@@ -377,7 +378,7 @@ mod tests {
         });
         let label = "first.rs\nsecond.rs";
         let check = |expected: &str, matched: bool| {
-            let result = plan.compare(&root, &plan.note.revision, label).unwrap();
+            let result = window_fields(plan.compare(&root, &plan.note.revision, label).unwrap());
             assert_eq!(result["status"], expected);
             assert_eq!(result["matches"], matched.to_string());
             assert_eq!(
