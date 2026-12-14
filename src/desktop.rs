@@ -224,6 +224,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if matches!(op, "check_poll" | "check_stop") {
         return Err("No active local check.".into());
     }
+    // A replacement preview keeps the original review alive until Send.
+    // Back drops the new grant. No other operation can consume either.
+    if state.review.is_some()
+        && state.investigation.is_some()
+        && !matches!(op, "back" | "cancel" | "send" | "load")
+    {
+        return Err("Finish reviewing the replacement task first.".into());
+    }
     let check_preview = state.check_preview.take();
     if op == "check_cancel" {
         return Ok(json!({}));
@@ -340,8 +348,23 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Ok(details);
     }
     if op == "snapshot" {
-        if state.review.is_some() || state.edit.is_some() {
+        if state.edit.is_some() {
             return Err("Finish the file review first.".into());
+        }
+        let root = PathBuf::from(field("root")?);
+        let replacing = field("replaceReview").unwrap_or_default();
+        if let Some(review) = &state.review {
+            let task = field("refresh")?;
+            if task.is_empty()
+                || input["carry"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && id != task)
+            {
+                return Err("Reconsider the current task files only.".into());
+            }
+            review.check_replacement(replacing, task, &root)?;
+        } else if !replacing.is_empty() {
+            return Err("No proposal to replace.".into());
         }
         let previous = state
             .investigation
@@ -351,7 +374,6 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if !previous.map_or_else(|| scope.is_empty(), |s| s.matches(scope)) {
             return Err("Review the scope again.".into());
         }
-        let root = PathBuf::from(field("root")?);
         if catalog.is_none() && input["catalog"].as_str().is_some_and(|id| !id.is_empty()) {
             return Err("File suggestions expired. Review names again.".into());
         }
@@ -492,6 +514,17 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return state.preview(prompt);
     }
     if op == "send" {
+        // A freshly authorized task replaces the entire proposal. Never
+        // merge it with a previous member or reuse its checks on failure.
+        let review = if let (Some(pending), Some(prior)) = (&snapshot, &review) {
+            if !pending.accepts_draft(field("scope")?) {
+                return Err("Review this replacement snapshot again.".into());
+            }
+            prior.check_originals()?;
+            None
+        } else {
+            review
+        };
         // Keep correction context through errors and Stop, never its write authority.
         let correction = review.is_some();
         let mut edit = if let Some(mut prior) = review {

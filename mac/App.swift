@@ -77,6 +77,10 @@ private func companion(_ fields: Fields) -> Fields? {
 }
 
 private struct ReviewEditor: View {
+    let root: String
+    let priorPlan: String?
+    let reconsider: (String, String, String, String, String?) -> Void
+    @State private var replacing = false
     let fields: Fields
     let decide: (Bool, String?) -> Void
     let revise: (Fields, String, String, Bool, Bool) -> Void
@@ -120,7 +124,13 @@ private struct ReviewEditor: View {
     }
 
     var body: some View {
-        if reviewingTaskFiles {
+        if replacing, let task = fields["taskFiles"], let review = fields["review"] {
+            let label = fields["proposalLabel"] ?? "previous proposal"
+            let request = (fields["instruction"] ?? "") + "\n\nFeedback on " + label + " (not applied)\n" + note
+            InvestigationSheet(replacement: .init(review: review, back: { replacing = false }),
+                               root: root, task: true, reuse: task, priorPlan: priorPlan,
+                               question: request, output: checkExcerpt, begin: reconsider)
+        } else if reviewingTaskFiles {
             TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
                 revise($0, note, checkExcerpt, diffOnly, second)
             }
@@ -249,12 +259,18 @@ private struct ReviewEditor: View {
             }
             Group {
                 if paired && (!note.isEmpty || !checkExcerpt.isEmpty) {
-                    Text("Correct File \(second ? 2 : 1) only. The other draft stays unchanged. Review both again. Prior checks no longer apply.")
+                    Text("A correction edits File \(second ? 2 : 1) only. Reconsidering replaces both drafts. Review and check any new proposal again.")
                         .font(.callout.bold())
                 }
-                TextField(paired ? "What should change in the selected file?" : "What should change in this proposal?", text: $note, axis: .vertical)
-                    .lineLimit(1...3).accessibilityLabel("Correction")
-                    .onChange(of: note) { problem = "" }
+                HStack {
+                    TextField("What should change in this proposal?", text: $note, axis: .vertical)
+                        .lineLimit(1...3).accessibilityLabel("Correction")
+                        .onChange(of: note) { problem = "" }
+                    if fields["taskFiles"] != nil && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button("Reconsider task…") { replacing = true }
+                            .help("Investigate the task again with this feedback. Qwen can propose changes in a different file.")
+                    }
+                }
                 if !checkExcerpt.isEmpty {
                     HStack {
                         DisclosureGroup("Selected check output · untrusted, may be stale") {
@@ -1109,7 +1125,17 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { request, note, excerpt, limited, second in
+            let plan = review.fields["taskFiles"].flatMap { key in
+                turns.last(where: { $0.taskEvidence == key })?.taskPlan
+            }
+            ReviewEditor(root: root, priorPlan: plan, reconsider: { prompt, scope, text, output, revision in
+                guard change?.id == review.id else { return }
+                change = nil
+                turns[review.index].response += "\nReconsidering task. This proposal cannot be applied."
+                turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
+                action = "Task"
+                send(prompt, scope: scope, taskOutput: output, taskPlan: revision, correction: text)
+            }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { request, note, excerpt, limited, second in
                 guard change?.id == review.id, let prompt = request["prompt"] else { return }
                 change = nil
                 revising = review

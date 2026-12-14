@@ -61,7 +61,11 @@ impl Pending {
     }
 
     pub fn accepts(&self, scope: &str) -> bool {
-        self.snapshot.matches(scope) || self.draft.as_ref().is_some_and(|d| d.scope == scope)
+        self.snapshot.matches(scope) || self.accepts_draft(scope)
+    }
+
+    pub fn accepts_draft(&self, scope: &str) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.scope == scope)
     }
 
     pub fn run(

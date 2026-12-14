@@ -517,6 +517,22 @@ first draft allowed edits on lines returned by reads. Back to change
 drops the lookup request. A retry needs a new review and grant.
 Applying a change still requires review of the exact replacement.
 
+When a multi-file task focused on the wrong place, enter feedback in
+the review and choose **Reconsider task…**. The draft combines the
+request, the previous proposal label and your new feedback. Edit it
+before sharing. The request may already include previous feedback.
+Only the current check excerpt is attached. The prior diff, separate
+correction notes and model explanations stay out. You can
+choose to include the saved plan or earlier evidence from unchanged files.
+
+**Read same files locally** rereads the original list. Review the fresh
+snapshots, task and request limits. Back to change keeps the proposal.
+**Replace proposal and investigate** retires the whole proposal, including
+both files in a pair, even on Stop or failure. Qwen can choose a new
+target from the reviewed files. A second file needs the related draft
+option. The new proposal needs its own checks and approval. Nothing
+changes in the project until you approve the exact diff.
+
 For a draft made directly from a multi-file task, **Inspect task files…**
 lets Qwen check callers and other context while correcting the selected
 file. Review the names first. **Read task files locally** reads only

@@ -32,6 +32,12 @@ struct SnapshotPreview: View {
 }
 
 struct InvestigationSheet: View {
+    struct Replacement {
+        let review: String
+        let back: () -> Void
+    }
+
+    var replacement: Replacement? = nil
     let root: String
     let task: Bool
     let reuse: String?
@@ -173,7 +179,7 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        let input = ["op":"snapshot", "related":related ? "yes" : "no", "carry":carry ? (reuse ?? "") : "", "refresh": files.isEmpty ? (reuse ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let input = ["op":"snapshot", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (reuse ?? "") : "", "refresh": files.isEmpty ? (reuse ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
@@ -202,9 +208,18 @@ struct InvestigationSheet: View {
 
     private func forget() {
         clearCatalog()
-        _ = call(["op":"cancel"])
+        _ = call(["op":replacement == nil ? "cancel" : "back"])
         review = [:]
         files = []
+    }
+
+    @ViewBuilder private var leaveReview: some View {
+        if let replacement {
+            Button("Back to change") { forget(); replacement.back() }
+                .keyboardShortcut(.cancelAction)
+        } else {
+            Button("Cancel") { forget(); dismiss() }
+        }
     }
 
     @ViewBuilder private var taskFields: some View {
@@ -225,9 +240,13 @@ struct InvestigationSheet: View {
                               cancel: forget, send: { begin(prompt, reuse, question, output, planRevision) })
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Clarify task").font(.title2.bold())
+                    Text(replacement == nil ? "Clarify task" : "Reconsider task").font(.title2.bold())
                     Text(verbatim: root).textSelection(.enabled)
-                    Text("Review clarification uses only earlier results. For new lookups, read the current files below and review a fresh snapshot before sharing.")
+                    if replacement != nil {
+                        Text("Qwen can choose a different file from this list. Review the task and feedback before reading the files again. The old diff and its checks stay out of the new task unless you attach check output.")
+                    } else {
+                        Text("Review clarification uses only earlier results. For new lookups, read the current files below and review a fresh snapshot before sharing.")
+                    }
                     if priorPlan != nil {
                         Toggle("Include the same saved plan in each request", isOn: $includePlan)
                     }
@@ -243,11 +262,13 @@ struct InvestigationSheet: View {
                             .disabled(priorNames.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if reading { ProgressView().controlSize(.small) }
                         Spacer()
-                        Button("Cancel") { forget(); dismiss() }
-                        Button("Review clarification") {
-                            review = call(["op":"clarify_task", "root":root, "planRevision":planRevision ?? "", "scope":reuse, "answer":question, "output":output])
-                            error = review["error"] ?? ""
-                        }.buttonStyle(.borderedProminent)
+                        leaveReview
+                        if replacement == nil {
+                            Button("Review clarification") {
+                                review = call(["op":"clarify_task", "root":root, "planRevision":planRevision ?? "", "scope":reuse, "answer":question, "output":output])
+                                error = review["error"] ?? ""
+                            }.buttonStyle(.borderedProminent)
+                        }
                     }
                 }.padding(22).frame(width: 710).disabled(reading).interactiveDismissDisabled()
                     .onAppear {
@@ -263,7 +284,7 @@ struct InvestigationSheet: View {
 
     private var investigation: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(task ? "Create task" : "Investigate").font(.title2.bold())
+            Text(replacement != nil ? "Reconsider task" : task ? "Create task" : "Investigate").font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
             if priorPlan != nil && review["prompt"] == nil {
                 Toggle("Include this saved plan in file suggestions and lookups", isOn: $includePlan)
@@ -280,26 +301,32 @@ struct InvestigationSheet: View {
                     let limit = review["allowRelated"] == "yes"
                         ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
                         : "Draft one file in up to 5 extra requests. Review the diff before writing."
-                    Text(limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen may revisit any snapshot. Drafts can include complete Rust functions and target lines read during this investigation. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. Allow and propose stops at a suggestion.").font(.callout)
+                    let outcome = replacement == nil ? "Allow and propose stops at a suggestion." : "Sending retires the entire old proposal, even if the new task stops or fails."
+                    Text(limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen may revisit any snapshot. Drafts can include complete Rust functions and target lines read during this investigation. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. " + outcome).font(.callout)
                 }
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())
                 }
                 SnapshotPreview(files: files, prompt: prompt)
                 HStack {
-                    Button("Add folder…") {
-                        folder = ""
-                        suffix = ""
-                        error = ""
-                        adding = true
-                    }.disabled(review["canAdd"] != "yes")
+                    if replacement == nil {
+                        Button("Add folder…") {
+                            folder = ""
+                            suffix = ""
+                            error = ""
+                            adding = true
+                        }.disabled(review["canAdd"] != "yes")
+                    }
                     Button(reuse == nil ? "Start over" : "Back to task", action: forget)
                     Spacer()
-                    Button("Cancel") { forget(); dismiss() }
+                    leaveReview
                     if let draft = review["draftScope"] {
-                        Button(review["allowRelated"] == "yes" ? "Allow coordinated draft" : "Allow and draft edit") { begin(prompt, draft, question, output, planRevision) }
+                        let label = review["allowRelated"] == "yes" ? "Allow coordinated draft" : "Allow and draft edit"
+                        Button(replacement == nil ? label : "Replace proposal and investigate") { begin(prompt, draft, question, output, planRevision) }
                     }
-                    Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output, planRevision) }.buttonStyle(.borderedProminent)
+                    if replacement == nil {
+                        Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output, planRevision) }.buttonStyle(.borderedProminent)
+                    }
                 }
             } else {
                 if task && !adding {

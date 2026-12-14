@@ -2002,3 +2002,95 @@ fn unused_model_reply_is_display_only_and_does_not_trigger_a_retry() {
     assert_eq!(trace["evidence"], "approved");
     assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "old");
 }
+
+#[test]
+fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
+    use crate::desktop::{dispatch, tests::DISPATCH_TEST, SESSION};
+    let _guard = DISPATCH_TEST.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    fs::write(root.join("b.txt"), "caller").unwrap();
+    let (mut task, details) = pending_task(&root, true);
+    let mut answers = [LOOK, SUGGEST, REPLACE].into_iter();
+    let (first, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |_, _, _| Ok(answers.next().unwrap().into()),
+        )
+        .unwrap();
+    {
+        let mut state = SESSION.lock().unwrap();
+        state.review = review;
+        state.last_task = Some(task.snapshot.into_record(task.rows));
+    }
+    let request = json!({"op":"snapshot","purpose":"task","scope":"","root":root,
+        "answer":"original intent and new feedback","output":"selected diagnostic",
+        "refresh":first["taskFiles"], "replaceReview":first["review"]});
+    for field in [
+        "replaceReview",
+        "refresh",
+        "root",
+        "purpose",
+        "carry",
+        "scope",
+    ] {
+        let mut wrong = request.clone();
+        wrong[field] = json!("wrong");
+        assert!(dispatch(&wrong).is_err(), "{field}");
+    }
+    fs::write(root.join("extra.txt"), "private file").unwrap();
+    let preview = dispatch(&request).unwrap();
+    assert!(!preview["files"].as_str().unwrap().contains("extra.txt"));
+    let prompt = preview["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("original intent and new feedback")
+            && prompt.contains("selected diagnostic")
+    );
+    assert!(
+        !prompt.contains("prior failure")
+            && !prompt.contains("frozen plan")
+            && !prompt.contains("replacement")
+    );
+    assert!(dispatch(&json!({"op":"apply"})).is_err());
+    dispatch(&json!({"op":"back"})).unwrap();
+    assert_eq!(
+        SESSION.lock().unwrap().review.as_ref().unwrap().fields()["review"],
+        first["review"]
+    );
+    let fresh = dispatch(&request).unwrap();
+    assert_ne!(preview["draftScope"], fresh["draftScope"]);
+    let mut replacement = SESSION.lock().unwrap().investigation.take().unwrap();
+    let mut answers = [
+        r#"{"lookup":["read",2,1]}"#,
+        r#"{"file":2,"line":1,"change":"fix the caller","reason":"verified"}"#,
+        "<<<<<<< SEARCH\ncaller\n=======\nfixed\n>>>>>>> REPLACE",
+    ]
+    .into_iter();
+    let (second, review) = replacement
+        .run(
+            fresh["prompt"].as_str().unwrap(),
+            fresh["draftScope"].as_str().unwrap(),
+            |request, _, _| {
+                assert!(!request.contains("private file"));
+                Ok(answers.next().unwrap().into())
+            },
+        )
+        .unwrap();
+    assert_ne!(second["review"], first["review"]);
+    assert_eq!(second["proposed"], "fixed");
+    assert!(review.unwrap().apply(&first).is_err());
+    dispatch(&json!({"op":"back"})).unwrap();
+    let renewed = dispatch(&request).unwrap();
+    fs::write(root.join("a.txt"), "later edit").unwrap();
+    let stale = json!({"op":"send","scope":renewed["draftScope"],"prompt":renewed["prompt"]});
+    assert!(dispatch(&stale).unwrap_err().contains("changed"));
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    SESSION.lock().unwrap().last_task = None;
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "later edit"
+    );
+    assert_eq!(fs::read_to_string(root.join("b.txt")).unwrap(), "caller");
+}
