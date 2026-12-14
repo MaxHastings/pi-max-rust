@@ -29,6 +29,7 @@ struct InvestigationSheet: View {
     @State private var carry = false
     @State private var priorNames = ""
     @State private var adding = false
+    @State private var related = false
     @State private var error = ""
 
     @State private var catalog: Fields = [:]
@@ -151,7 +152,7 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        let input = ["op":"snapshot", "carry":carry ? (reuse ?? "") : "", "refresh": files.isEmpty ? (reuse ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let input = ["op":"snapshot", "related":related ? "yes" : "no", "carry":carry ? (reuse ?? "") : "", "refresh": files.isEmpty ? (reuse ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
@@ -187,6 +188,7 @@ struct InvestigationSheet: View {
     }
 
     @ViewBuilder private var taskFields: some View {
+        Toggle("Allow a related change in a second file for review and testing only", isOn: $related)
         TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
         if !output.isEmpty {
             Text("Check output · remove private details. Each request can include this excerpt.").bold()
@@ -253,7 +255,10 @@ struct InvestigationSheet: View {
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
                 Text("Investigation · Up to 6 requests in 90 seconds. All requests are limited to 16,000 bytes. No commands or writes.")
                 if review["draftScope"] != nil {
-                    Text("Allow and propose stops at a suggestion. Drafting adds up to 5 requests within 180 seconds of starting. Qwen can revisit these snapshots and propose edits to lines it reads in one file. Native rechecks that file locally and may send its full snapshot, in-memory drafts and validation errors as Qwen revises. Review the diff before writing.").font(.callout)
+                    let limit = review["allowRelated"] == "yes"
+                        ? "Draft up to two files for review and testing. Up to 5 extra requests per file. Two-file drafts cannot be applied here."
+                        : "Draft one file in up to 5 extra requests. Review the diff before writing."
+                    Text(limit + " Requests start within 180 seconds of starting the task. Qwen may revisit any snapshot. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. Allow and propose stops at a suggestion.").font(.callout)
                 }
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())
@@ -282,7 +287,7 @@ struct InvestigationSheet: View {
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
                     if let draft = review["draftScope"] {
-                        Button("Allow and draft edit") { begin(prompt, draft, question, output, planRevision) }
+                        Button(review["allowRelated"] == "yes" ? "Allow coordinated draft" : "Allow and draft edit") { begin(prompt, draft, question, output, planRevision) }
                     }
                     Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output, planRevision) }.buttonStyle(.borderedProminent)
                 }

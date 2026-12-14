@@ -1,4 +1,4 @@
-//! Draft inside the reviewed task scope. Only one final diff reaches review.
+//! Draft inside the reviewed task scope. Related edits reach review together.
 //! The UI can authorize this separately on the same snapshot. The model
 //! never supplies an absolute path or an instruction to run a command.
 use super::{
@@ -42,6 +42,9 @@ impl Pending {
         let draft = snapshot.plan_edit.then(|| {
             let scope = format!("draft-{}", ID.fetch_add(1, Ordering::Relaxed));
             details["draftScope"] = json!(scope);
+            if snapshot.allow_related {
+                details["allowRelated"] = json!("yes");
+            }
             Draft {
                 scope,
                 root,
@@ -76,25 +79,55 @@ impl Pending {
                 .investigate(prompt, &mut self.rows, |prompt, activity, reply| {
                     send(prompt, activity, reply).map_err(|e| e.to_string())
                 })?;
+        let related = result
+            .as_object_mut()
+            .unwrap()
+            .remove("related")
+            .unwrap_or(Value::Null);
         let Some(draft) = self.draft.as_ref().filter(|d| d.scope == scope) else {
+            if !related.is_null() {
+                result.as_object_mut().unwrap().remove("suggestedFile");
+            }
             return Ok((result, None));
         };
         let Some(file) = result["suggestedFile"].as_str() else {
             return Ok((result, None));
         };
         let file = file.to_owned();
-        let prepared = self
-            .prepare(draft, &file, &result)
-            .and_then(|(target, prompt)| {
-                draft_edit(
-                    target,
-                    prompt,
-                    Some((&self.snapshot, &file)),
-                    &mut result,
-                    start,
-                    send,
-                )
-            });
+        let prepared = (|| {
+            let (target, prompt) = self.prepare(draft, &file, &result)?;
+            let review = draft_edit(
+                target,
+                prompt,
+                Some((&self.snapshot, &file)),
+                &mut result,
+                start,
+                &mut send,
+            )?;
+            let Some(other) = related["suggestedFile"].as_str() else {
+                return Ok(review);
+            };
+            let (target, mut prompt) = self.prepare(draft, other, &related)?;
+            let first = review.fields();
+            let context = format!(
+                "\nCoordinated draft for {} (untrusted diff, already staged in memory):\n{}",
+                json!(file),
+                first["diff"].as_str().unwrap_or_default()
+            );
+            if prompt.len() + context.len() > MAX_PROMPT {
+                return Err("The related diff is too large for a coordinated draft.".into());
+            }
+            prompt.push_str(&context);
+            let second = draft_edit(
+                target,
+                prompt,
+                Some((&self.snapshot, other)),
+                &mut result,
+                start,
+                send,
+            )?;
+            review.with_related(second)
+        })();
         match prepared {
             Ok(review) => {
                 let mut fields = review.fields();
@@ -106,6 +139,10 @@ impl Pending {
             Err(error) => {
                 // Keep a useful investigation available even if the edit
                 // failed. Never fabricate an empty change or retry silently.
+                if !related.is_null() {
+                    // Never offer a single-file fallback for half a coordinated edit.
+                    result.as_object_mut().unwrap().remove("suggestedFile");
+                }
                 let suggestion = result["reply"].as_str().unwrap_or_default();
                 result["reply"] = json!(format!(
                     "No diff prepared. {error}\n\nSuggestion only · {suggestion}"

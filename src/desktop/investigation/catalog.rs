@@ -256,6 +256,7 @@ impl Catalog {
             project: self.project,
             folders: HashSet::new(),
             plan_edit: false,
+            allow_related: false,
             id: ID.fetch_add(1, Ordering::Relaxed).to_string(),
         })
     }

@@ -355,6 +355,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             investigation::Snapshot::read(&root, field("folder")?, field("suffix")?, previous)?
         };
         snapshot.plan_edit = input["purpose"] == "task";
+        snapshot.allow_related = snapshot.plan_edit && input["related"] == "yes";
         let goal = field("answer")?;
         let output = field("output").unwrap_or_default();
         let mut details = snapshot.preview(goal, output)?;

@@ -69,6 +69,11 @@ private struct ChangeReview: Identifiable {
     var diffOnly = false
 }
 
+private func companion(_ fields: Fields) -> Fields? {
+    guard let raw = fields["companion"] else { return nil }
+    return try? JSONDecoder().decode(Fields.self, from: Data(raw.utf8))
+}
+
 private struct ReviewEditor: View {
     let fields: Fields
     let decide: (Bool, String?) -> Void
@@ -81,6 +86,9 @@ private struct ReviewEditor: View {
     @State private var checkWarning: String?
 
     @State private var section = "diff"
+    @State private var second = false
+    private var paired: Bool { fields["companion"] != nil }
+    private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
     @State private var includeFeedback = false
     let failure: String?
     let previousCorrection: Turn?
@@ -133,12 +141,12 @@ private struct ReviewEditor: View {
     }
 
     @ViewBuilder private var syntaxCheck: some View {
-        if let status = fields["syntax"] {
+        if let status = shown["syntax"] {
             HStack {
                 Text(verbatim: "Local syntax · " + status).font(.callout).textSelection(.enabled)
-                    .foregroundStyle(fields["diagnostic"] == nil ? Color.primary : Color.orange)
+                    .foregroundStyle(shown["diagnostic"] == nil ? Color.primary : Color.orange)
                 Spacer()
-                if let diagnostic = fields["diagnostic"] {
+                if !paired, let diagnostic = shown["diagnostic"] {
                     Button("Use diagnostic") {
                         note += (note.isEmpty ? "" : "\n") + "Please correct the syntax. " + diagnostic
                     }.disabled(note.contains(diagnostic))
@@ -160,14 +168,22 @@ private struct ReviewEditor: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Review file change").font(.title2.bold())
+                if paired {
+                    Text("Review both changes").font(.title2.bold())
+                    Picker("File", selection: $second) {
+                        Text("File 1").tag(false)
+                        Text("File 2").tag(true)
+                    }.pickerStyle(.segmented).frame(width: 175)
+                } else {
+                    Text("Review file change").font(.title2.bold())
+                }
                 Spacer()
-                Text(verbatim: fields["lines"] ?? "").foregroundStyle(.secondary)
+                Text(verbatim: shown["lines"] ?? "").foregroundStyle(.secondary)
             }
-            Text(verbatim: fields["path"] ?? "").textSelection(.enabled)
+            Text(verbatim: shown["path"] ?? "").textSelection(.enabled)
             HStack(alignment: .top, spacing: 14) {
-                reviewText("Original edit request", fields["instruction"] ?? "Request unavailable")
-                if let explanation = fields["explanation"] {
+                reviewText("Original edit request", shown["instruction"] ?? "Request unavailable")
+                if let explanation = shown["explanation"] {
                     Divider()
                     reviewText("Qwen’s explanation", explanation)
                 }
@@ -175,22 +191,22 @@ private struct ReviewEditor: View {
             Picker("Show", selection: $section) {
                 Text("Changes").tag("diff")
                 Text("Proposed file").tag("proposed")
-                if fields["feedback"] != nil { Text("Earlier feedback").tag("feedback") }
+                if shown["feedback"] != nil { Text("Earlier feedback").tag("feedback") }
             }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 428)
             Group {
-                if section == "feedback", let feedback = fields["feedback"] {
+                if section == "feedback", let feedback = shown["feedback"] {
                     ScrollView {
                         Text(verbatim: feedback).textSelection(.enabled).padding()
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
                     ScrollView([.vertical, .horizontal]) {
-                        Text(verbatim: fields[section] ?? "")
+                        Text(verbatim: shown[section] ?? "")
                             .font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .fixedSize().padding()
                     }.defaultScrollAnchor(.topLeading, for: .alignment)
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
+            }.id(second).frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
             syntaxCheck
             if !completedCheck.isEmpty || !checkProblem.isEmpty {
                 let checkStatus = [checkProblem, completedCheck].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -199,32 +215,34 @@ private struct ReviewEditor: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 62)
             }
-            TextField("What should change in this proposal?", text: $note, axis: .vertical)
-                .lineLimit(1...3).accessibilityLabel("Correction")
-                .onChange(of: note) { problem = "" }
-            if !checkExcerpt.isEmpty {
-                HStack {
-                    DisclosureGroup("Selected check output · untrusted, may be stale") {
-                        ScrollView {
-                            Text(verbatim: checkExcerpt).font(.caption.monospaced()).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(height: 58)
-                    }
-                    Button("Remove output") { checkExcerpt = ""; problem = "" }
-                }
-            }
-            if !note.isEmpty {
-                HStack(spacing: 18) {
-                    Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
-                        .onChange(of: diffOnly) { problem = "" }
-                    if fields["feedback"] != nil {
-                        Toggle("Include earlier feedback", isOn: $includeFeedback)
-                            .help("Send the notes shown in Earlier feedback. Prior check attachments stay out.")
-                            .onChange(of: includeFeedback) { problem = "" }
+            if !paired {
+                TextField("What should change in this proposal?", text: $note, axis: .vertical)
+                    .lineLimit(1...3).accessibilityLabel("Correction")
+                    .onChange(of: note) { problem = "" }
+                if !checkExcerpt.isEmpty {
+                    HStack {
+                        DisclosureGroup("Selected check output · untrusted, may be stale") {
+                            ScrollView {
+                                Text(verbatim: checkExcerpt).font(.caption.monospaced()).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }.frame(height: 58)
+                        }
+                        Button("Remove output") { checkExcerpt = ""; problem = "" }
                     }
                 }
+                if !note.isEmpty {
+                    HStack(spacing: 18) {
+                        Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
+                            .onChange(of: diffOnly) { problem = "" }
+                        if fields["feedback"] != nil {
+                            Toggle("Include earlier feedback", isOn: $includeFeedback)
+                                .help("Send the notes shown in Earlier feedback. Prior check attachments stay out.")
+                                .onChange(of: includeFeedback) { problem = "" }
+                        }
+                    }
+                }
+                if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
             }
-            if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
             if let failure {
                 Text("Previous change retired. Review your correction to retry or discard. " + failure)
                     .foregroundStyle(.orange).textSelection(.enabled)
@@ -233,7 +251,7 @@ private struct ReviewEditor: View {
                     Label(checkWarning, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.bold()).foregroundStyle(.red)
                 }
-                Text("Apply replaces this file in your project. No commands or tests will run.")
+                Text(paired ? "Review and check both files together. No changes will be applied." : "Apply replaces this file in your project. No commands or tests will run.")
             }
             HStack {
                 Button("Discard change") { decide(false, nil) }.keyboardShortcut(.cancelAction)
@@ -245,10 +263,12 @@ private struct ReviewEditor: View {
                         .help("Restore the previous correction, including any earlier check output, to this draft. Review it for stale details before sending.")
                 }
                 if failure == nil {
-                    Button(swiftFile ? "Check Swift proposal…" : "Test proposal…") { testing = true }
+                    Button(paired ? "Check both files…" : swiftFile ? "Check Swift proposal…" : "Test proposal…") { testing = true }
                 }
                 Spacer()
-                if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
+                if paired {
+                    Text("Check on a separate copy").foregroundStyle(.secondary)
+                } else if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
                     Button(applyTitle) { decide(true, checkWarning) }.buttonStyle(.borderedProminent)
                 } else {
                     Group {
@@ -661,6 +681,9 @@ private struct Workspace: View {
                 let syntax = result["syntax"].map { "\nLocal syntax · " + $0 } ?? ""
                 let suggestion = result["reply"].map { "Qwen’s suggestion · " + $0 + "\n\n" } ?? ""
                 turns[index].response = suggestion + description + (result["path"] ?? "") + "\n" + diff + syntax
+                if let other = companion(result) {
+                    turns[index].response += "\n\n" + (other["path"] ?? "") + "\n" + (other["diff"] ?? "")
+                }
                 canReply = false
                 newQuestion = false
                 clearEdit()

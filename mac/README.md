@@ -102,11 +102,23 @@ or lookups. A completed retry starts a chat with that evidence.
 Describe an outcome in Create task, or choose Use as task on a proposal
 with a recognized final task line. Edit the description and select folders
 as for Investigate. Read locally prepares a preview. Allow and propose
-authorizes the bounded investigation above. Qwen can suggest one file
+authorizes the bounded investigation above. By default Qwen can suggest one file
 and focus line by number only after receiving that nonblank line. The suggestion
 may still be wrong. If no draft is available, Retry task reopens the description. Select
 the scope again and review before sharing. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
+
+For work that crosses files, choose **Allow a related change** before
+reading the snapshot. **Allow coordinated draft** permits up to two
+targets from the selected snapshot. Both must have an inspected line.
+Each draft has up to five requests within the same 180 seconds from
+task start. The second can include the first diff. If either draft fails,
+neither is offered. A single-file result uses the ordinary review.
+Switch between **File 1** and **File 2** to inspect both diffs and
+the proposed files. **Check both files** prepares one input set for a
+separately approved check. Both targets must be supported Cargo inputs
+or Swift files in one folder. Two-file drafts currently support review,
+checking and discard only. A new task is required for a correction.
 
 **Allow and draft edit** adds up to five drafting requests. No draft
 request starts more than 180 seconds after the task began. Each request

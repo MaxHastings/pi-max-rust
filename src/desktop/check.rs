@@ -223,6 +223,7 @@ impl Check {
         if let Some(copy) = &self.proposal {
             details["proposalId"] = json!(copy.id);
             details["candidateFile"] = json!(copy.targets.join("\n"));
+            details["candidateCount"] = json!(copy.targets.len().to_string());
             details["inputDigest"] = json!(copy.digest());
             details["inputs"] = json!(copy.files.keys().cloned().collect::<Vec<_>>().join("\n"));
         }

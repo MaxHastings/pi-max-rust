@@ -94,6 +94,7 @@ struct Candidate {
 }
 
 pub(super) struct Review {
+    related: Option<Box<Review>>,
     retired: bool,
     diff_only: bool,
     include_feedback: bool,
@@ -561,6 +562,7 @@ impl Edit {
         });
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Review {
+            related: None,
             retired: false,
             diff_only: false,
             include_feedback: false,
@@ -578,6 +580,24 @@ impl Edit {
 }
 
 impl Review {
+    pub(super) fn with_related(mut self, second: Self) -> Result<Self, String> {
+        if self.target.root != second.target.root
+            || self.target.file == second.target.file
+            || self.related.is_some()
+            || second.related.is_some()
+            || self.retired
+            || second.retired
+            || self.checked.is_some()
+            || second.checked.is_some()
+        {
+            return Err("Review two distinct fresh proposals in the same project.".into());
+        }
+        self.target.check()?;
+        second.target.check()?;
+        self.related = Some(Box::new(second));
+        Ok(self)
+    }
+
     pub(super) fn continue_draft(&self) -> Result<Edit, String> {
         if !self.proposed.editable.contains(&true) {
             return Err("No editable lines left for another draft.".into());
@@ -626,12 +646,15 @@ impl Review {
         if self.retired || self.id.to_string() != id {
             return Err("Review the current proposal first.".into());
         }
-        self.target.check()?;
-        let changes = [super::check::Replacement {
-            path: &self.target.file,
-            original: &self.target.original,
-            proposed: &self.proposed.text,
-        }];
+        let mut changes = Vec::new();
+        for review in std::iter::once(self).chain(self.related.as_deref()) {
+            review.target.check()?;
+            changes.push(super::check::Replacement {
+                path: &review.target.file,
+                original: &review.target.original,
+                proposed: &review.proposed.text,
+            });
+        }
         if suite == "swift" {
             return super::check::Check::swift(self.target.root.clone(), home, id, &changes);
         }
@@ -645,6 +668,9 @@ impl Review {
     }
 
     pub(super) fn revision(&self, id: &str, note: &str, excerpt: &str) -> Result<String, String> {
+        if self.related.is_some() {
+            return Err("Start a new task to revise a coordinated draft.".into());
+        }
         if id != self.id.to_string() || note.trim().is_empty() {
             return Err("Choose the current change and explain what needs correcting.".into());
         }
@@ -729,10 +755,18 @@ impl Review {
                 fields["diagnostic"] = diagnostic.clone();
             }
         }
+        if let Some(other) = &self.related {
+            fields["proposalLabel"] =
+                json!(format!("{} and {}", self.target.file, other.target.file));
+            fields["companion"] = json!(other.fields().to_string());
+        }
         fields
     }
 
     pub(super) fn apply(self, input: &Value) -> Result<(Value, Applied), String> {
+        if self.related.is_some() {
+            return Err("Coordinated drafts require review of both files.".into());
+        }
         if self.retired {
             return Err("Revision requested. This proposal can no longer be applied.".into());
         }

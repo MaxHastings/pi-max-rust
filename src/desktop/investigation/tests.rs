@@ -427,6 +427,7 @@ fn names_can_guide_the_first_lookup_without_sharing_bodies() {
         )],
         id: "1".into(),
         plan_edit: false,
+        allow_related: false,
         project: (0, 0),
         folders: HashSet::new(),
     };
@@ -1528,5 +1529,96 @@ fn a_staged_edit_can_finish_without_inventing_another_change() {
             fs::read_to_string(&file).unwrap(),
             if mode == "stale" { "new work" } else { "old" }
         );
+    }
+}
+
+#[test]
+fn related_drafts_need_consent_and_two_inspected_targets_before_either_edit() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(root.join(name), "old\n").unwrap();
+    }
+    for mode in [
+        "no grant",
+        "missing",
+        "unseen line",
+        "same",
+        "suggest",
+        "second failed",
+        "changed",
+        "paired",
+    ] {
+        let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
+        snap.plan_edit = true;
+        snap.allow_related = mode != "no grant";
+        let mut details = snap.preview("rename", "").unwrap();
+        let mut pending = Pending::new(
+            snap,
+            Evidence::default(),
+            &mut details,
+            root.clone(),
+            "rename",
+            "",
+            "".into(),
+        );
+        let scope = if mode == "suggest" {
+            "scope"
+        } else {
+            "draftScope"
+        };
+        let mut calls = 0;
+        let result = pending.run(
+            details["prompt"].as_str().unwrap(),
+            details[scope].as_str().unwrap(),
+            |prompt, _, _| {
+                calls += 1;
+                Ok(match calls {
+                    1 => LOOK.into(),
+                    2 if mode != "missing" => r#"{"lookup":["read",2,1]}"#.into(),
+                    2 | 3 => json!({"reason":"both","edits":[{"file":1,"line":1,"change":"first"},{
+                    "file": if mode=="same" {1} else {2},
+                    "line": if mode=="unseen line" {2} else {1},"change":"second"}]})
+                    .to_string(),
+                    4 => REPLACE.into(),
+                    5 => {
+                        assert!(prompt.contains("+replacement"));
+                        if mode == "changed" {
+                            fs::write(root.join("a.txt"), "other work").unwrap();
+                        }
+                        if mode == "second failed" {
+                            "bad".into()
+                        } else {
+                            REPLACE.replace("replacement", "other")
+                        }
+                    }
+                    _ => panic!("unexpected request"),
+                })
+            },
+        );
+        if matches!(mode, "no grant" | "missing" | "same" | "unseen line") {
+            assert!(result.is_err() && calls <= 3);
+            continue;
+        }
+        let (fields, review) = result.unwrap();
+        assert!(fields.as_object().unwrap().values().all(Value::is_string));
+        if mode == "paired" {
+            assert!(fields["companion"].as_str().unwrap().contains("+other"));
+            let review = review.unwrap();
+            assert!(review
+                .revision(fields["review"].as_str().unwrap(), "revise", "")
+                .is_err());
+            assert!(review.apply(&fields).is_err());
+        } else {
+            assert!(review.is_none() && fields.get("suggestedFile").is_none());
+            if mode == "suggest" {
+                assert_eq!(calls, 3);
+            }
+        }
+        if mode == "changed" {
+            assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"other work");
+            fs::write(root.join("a.txt"), "old\n").unwrap();
+        }
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"old\n");
     }
 }

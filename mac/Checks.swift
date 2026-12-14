@@ -168,7 +168,7 @@ struct CheckSheet: View {
                     Text(verbatim: source + " · " + file + " matched at preview. Native compares it again before launch and after Cargo exits.")
                 }
                 if let inputs = details["inputs"], let file = details["candidateFile"] {
-                    Text(verbatim: "Copy the listed inputs with the proposed version of " + file).bold()
+                    Text(verbatim: "Copy the listed inputs with proposed changes to\n" + file).bold()
                     ScrollView {
                         Text(verbatim: inputs).font(.callout.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -225,7 +225,7 @@ struct CheckSheet: View {
                         Button(swiftCheck ? "Stop check" : "Stop Cargo") { stop = true }.disabled(stop)
                     } else {
                         Button("Close") { close() }
-                        if result["failed"] == "true", let output = result["excerptSource"], !output.isEmpty {
+                        if (!proposal || details["candidateCount"] == "1"), result["failed"] == "true", let output = result["excerptSource"], !output.isEmpty {
                             if excerpt.isEmpty {
                                 if let diagnostic = result["firstDiagnostic"], !diagnostic.isEmpty {
                                     Text("First error available").foregroundStyle(.secondary)
