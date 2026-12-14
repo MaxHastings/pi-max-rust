@@ -16,7 +16,8 @@ Use a disposable copy of a trusted project while testing the alpha.
 2. For a task, choose **Inspect sources** from that review, **Create
    task**, or **Use as task**. To let Qwen investigate and revise a change
    in memory, select **Work iteratively**. A second target needs its own
-   opt-in. Choose source files, read them locally and review the snapshot
+   opt-in. You can specify one new Rust source path for a module or test.
+   Choose source files, read them locally and review the snapshot
    and first request before allowing a draft. You can also request a
    suggestion alone with iterative work off.
 3. Review the diff and full proposal. Authorize a check on a copy if

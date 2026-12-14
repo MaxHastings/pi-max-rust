@@ -3097,3 +3097,63 @@ fn restricted_reads_grant_only_the_lines_actually_shown() {
         assert!(evidence.excerpts.is_empty());
     }
 }
+
+#[test]
+fn an_iterative_task_can_only_create_at_the_reserved_path_and_revise_by_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    let name = "tests/new.rs";
+    let create = r#"{"create":"fn extra() {}"}"#;
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    assert!(task
+        .run(&prompt, &scope, |_, _, _| Ok(create.into()))
+        .is_err());
+    let (mut task, prompt, scope) = iterative_task(&root, true);
+    let mut details = json!({"prompt":prompt});
+    task.reserve_source(name, &mut details).unwrap();
+    let prompt = details["prompt"].as_str().unwrap();
+    assert!(prompt.contains(name));
+    let mut answers = [
+        LOOK,
+        "EDIT 1 0\n<<<<<<< SEARCH\nfn old() {}\n=======\nfn new() {}\n>>>>>>> REPLACE",
+        create,
+        r#"{"lookup":["read",2,1,1]}"#,
+        "EDIT 2 1\n<<<<<<< SEARCH\nfn extra() {}\n=======\n#[test] fn extra() {}\n>>>>>>> REPLACE",
+        FINISH,
+    ]
+    .into_iter();
+    let (mut fields, review) = task
+        .run(prompt, &scope, |_, _, _| Ok(answers.next().unwrap().into()))
+        .unwrap();
+    let review = review.unwrap();
+    assert_eq!(fields["newSource"], name);
+    assert!(task.rows.excerpts.iter().all(|e| e.file == 1));
+    assert_eq!(fields["proposed"], "#[test] fn extra() {}\n");
+    assert!(!root.join(name).exists());
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+    let (mut retry, prompt, _) = iterative_task(&root, true);
+    let mut details = json!({"prompt":prompt});
+    assert!(retry.resume(&review.seeds(), &mut details).is_err());
+    retry.reserve_source(name, &mut details).unwrap();
+    retry.resume(&review.seeds(), &mut details).unwrap();
+    assert!(details["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("#[test] fn extra()"));
+    fields["approveBoth"] = json!("yes");
+    let (_, receipt) = review.apply(&fields).unwrap();
+    receipt.verify(&root).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join(name)).unwrap(),
+        "#[test] fn extra() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn new() {}\n"
+    );
+}

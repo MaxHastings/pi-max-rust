@@ -525,6 +525,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         };
         let mut pending =
             investigation::Pending::new(snapshot, rows, &mut details, root, goal, output, selected);
+        if let Some(file) = input["newSource"].as_str().filter(|file| !file.is_empty()) {
+            pending.reserve_source(file, &mut details)?;
+        }
         if input["continueDraft"] == "yes" {
             if input["carry"].as_str().is_some_and(|id| !id.is_empty()) {
                 return Err("Review a draft without old excerpts.".into());

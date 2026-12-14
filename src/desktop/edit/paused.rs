@@ -16,6 +16,8 @@ const LIMIT: usize = 12 * 1024 * 1024;
 struct FileDraft {
     file: String,
     identity: Option<(u64, u64)>,
+    #[serde(default)]
+    creating: bool,
     original_hash: String,
     instruction: String,
     feedback: Vec<String>,
@@ -30,6 +32,7 @@ impl FileDraft {
         Self {
             file: target.file.clone(),
             identity: target.pin.identity(),
+            creating: target.creating(),
             original_hash: crate::sha256_hex(target.original.as_bytes()),
             instruction: target.instruction.clone(),
             feedback: target.feedback.clone(),
@@ -47,8 +50,12 @@ impl FileDraft {
                 self.file
             )
         };
-        let mut target =
-            Edit::open(root, &self.file, &self.instruction, "", "1").map_err(|_| changed())?;
+        let mut target = if self.creating {
+            Edit::new_source(root, &self.file, &self.instruction)
+        } else {
+            Edit::open(root, &self.file, &self.instruction, "", "1")
+        }
+        .map_err(|_| changed())?;
         if target.pin.identity() != self.identity
             || crate::sha256_hex(target.original.as_bytes()) != self.original_hash
         {
@@ -57,7 +64,7 @@ impl FileDraft {
         if self.proposed.len() >= EDIT_CAP
             || !displayable(&self.proposed)
             || self.proposed.trim().is_empty()
-            || self.proposed.ends_with('\n') != target.original.ends_with('\n')
+            || self.proposed.ends_with('\n') != (self.creating || target.original.ends_with('\n'))
             || self.proposed.lines().count() != self.editable.len()
         {
             return Err(INVALID.into());
@@ -343,6 +350,23 @@ mod tests {
             .review(r#"{"first":1,"last":1,"lines":["after"]}"#)
             .unwrap()
     }
+    #[test]
+    fn restored_creation_rechecks_absence_and_needs_new_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        let pending = Edit::new_source(&root, "src/fresh.rs", "add module")
+            .unwrap()
+            .create("pub fn example() {}".into(), "", "task")
+            .unwrap();
+        let restored = FileDraft::capture(&pending).restore(&root).unwrap();
+        assert_eq!(restored.fields()["newSource"], "src/fresh.rs");
+        assert_ne!(pending.fields()["review"], restored.fields()["review"]);
+        assert!(restored.fields()["taskFiles"].is_null());
+        fs::write(root.join("src/fresh.rs"), "unrelated").unwrap();
+        assert!(FileDraft::capture(&pending).restore(&root).is_err());
+    }
+
     #[test]
     fn incomplete_correction_state_is_never_an_unsent_draft() {
         let data = json!({"second":false,"diff_only":true,"note":"fix","excerpt":""});

@@ -168,6 +168,23 @@ working on the other. Each request can include the goal, the approved
 attachments, source lines, current diffs and local Rust or JSON parse
 results. A parser cannot verify behavior.
 
+To add a Rust module or integration test, enter an unused relative path
+in **New Rust source path** before reading the snapshot. Use an existing
+folder under src, tests, examples or benches. The destination must end
+in .rs. No directories are created. The path is sent with the task.
+Qwen can propose contents there or edit a selected file. Enable the
+second draft if both changes are needed. The new file counts toward the
+same limit. A local syntax check runs on the draft. An integration test
+under tests/ defaults to Project tests in the check preview.
+
+Review the new file and any related edit together. The draft is included
+in approved proposal copies. Only Apply can create the file in your
+project. It refuses an occupied path, including a link. In a pair,
+Native creates the new file first and then replaces the existing file.
+A partial save can leave just the new file in place. Inspect any recovery
+notice before continuing. Checks on paths and directory identities are
+best effort against concurrent changes. Use a trusted working folder.
+
 Up to 24 requests of 40,000 bytes each can start in five minutes. Each
 read can request a short inclusive range or start at a line and continue
 to the result limit. Only returned lines are eligible for editing. Without

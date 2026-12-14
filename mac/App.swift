@@ -175,7 +175,7 @@ private struct ReviewEditor: View {
             let request = (fields["instruction"] ?? "") + "\n\nFeedback on " + label + " (not applied)\n" + note
             InvestigationSheet(replacement: .init(review: review, back: { replacing = false }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
-                               question: request, output: checkExcerpt, begin: reconsider)
+                               question: request, output: checkExcerpt, begin: reconsider, newSource: fields["newSource"] ?? "")
         } else if reviewingTaskFiles {
             TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
                 revise($0, note, checkExcerpt, diffOnly, second)
@@ -272,7 +272,7 @@ private struct ReviewEditor: View {
             if let interruption = fields["interruption"] {
                 Text(verbatim: interruption).foregroundStyle(.orange).font(.callout)
             }
-            Text(verbatim: shown["path"] ?? "").textSelection(.enabled)
+            Text(verbatim: (shown["newSource"] == nil ? "" : "New file · ") + (shown["path"] ?? "")).textSelection(.enabled)
             HStack(alignment: .top, spacing: 14) {
                 reviewText("Original edit request", shown["instruction"] ?? "Request unavailable")
                 if let explanation = shown["explanation"] {
@@ -376,11 +376,15 @@ private struct ReviewEditor: View {
                         .font(.callout.bold()).foregroundStyle(.red)
                 }
                 if paired {
-                    Text("Apply saves in order and can stop partway. Native keeps paths and fingerprints locally until verified. No commands run.").font(.callout)
+                    Text(fields["newSource"] == nil
+                         ? "Apply saves in order and can stop partway. Native keeps paths and fingerprints locally until verified. No commands run."
+                         : "Apply creates File 1, then replaces File 2. It can stop partway. Native keeps paths and fingerprints locally until verified.").font(.callout)
                     Toggle("Also keep a local, unencrypted copy of File 2’s draft until verified for recovery", isOn: $keepRemaining)
                         .font(.callout)
                 } else {
-                    Text("Apply replaces this file in your project. No commands or tests will run.")
+                    Text(fields["newSource"] == nil
+                         ? "Apply replaces this file in your project. No commands or tests will run."
+                         : "Apply creates a new file. It cannot replace an existing file. No commands or tests will run.")
                 }
             }
             HStack {

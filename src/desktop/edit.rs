@@ -1,6 +1,7 @@
 //! The selected file and its original bytes come only from the local editor.
 //! A model response supplies text, never a destination or authority to write.
 mod blocks;
+mod creation;
 pub(super) mod paused;
 pub(super) mod recovery;
 
@@ -20,7 +21,7 @@ const EDIT_CAP: usize = super::investigation::MAX_BYTES + 1;
 pub(super) struct Edit {
     root: PathBuf,
     file: String,
-    pin: WorkspacePin,
+    pin: creation::Pin,
     original: String,
     // Corrections patch a candidate in memory. The pin and original are
     // always the basis for the final diff, check and write.
@@ -359,24 +360,42 @@ impl Edit {
         };
         let pin = crate::workspace_pin::pin_with_cap(root, file.as_ref(), EDIT_CAP)
             .map_err(|e| e.to_string())?;
-        let edit = Self {
+        let mut edit = Self::initial(
+            root,
+            file,
+            instruction,
+            creation::Pin::Existing(pin),
+            original,
+        );
+        edit.window = window;
+        edit.evidence = evidence.into();
+        edit.check()?;
+        Ok(edit)
+    }
+
+    fn initial(
+        root: &Path,
+        file: &str,
+        instruction: &str,
+        pin: creation::Pin,
+        original: String,
+    ) -> Self {
+        Self {
             root: root.to_owned(),
             file: file.into(),
             pin,
             original,
             candidate: None,
-            window,
+            window: 0..=0,
             task_files: None,
             read_ranges: None,
             instruction: instruction.into(),
             feedback: Vec::new(),
-            evidence: evidence.into(),
+            evidence: String::new(),
             references: String::new(),
             suggestion: String::new(),
             plan: String::new(),
-        };
-        edit.check()?;
-        Ok(edit)
+        }
     }
 
     // Freeze only the selected plan text. Revisions reuse the exact context
@@ -408,10 +427,13 @@ impl Edit {
     }
 
     pub(super) fn check(&self) -> Result<(), String> {
+        let creation::Pin::Existing(pin) = &self.pin else {
+            return self.check_absent();
+        };
         if super::evidence::source_text(&self.root, &self.file)? != self.original {
             return Err("The selected file changed. Start a new edit.".into());
         }
-        verify_workspace_pin(&self.root, self.file.as_ref(), &self.pin, &self.original)
+        verify_workspace_pin(&self.root, self.file.as_ref(), pin, &self.original)
             .map_err(|e| e.to_string())
     }
 
@@ -755,6 +777,14 @@ impl Edit {
 
 impl Review {
     pub(super) fn with_related(mut self, second: Self) -> Result<Self, String> {
+        // A created file goes first so the recovery record can still finish
+        // the second save using the existing-file checks.
+        if second.target.creating() {
+            if self.target.creating() {
+                return Err("Only one new source can be proposed.".into());
+            }
+            return second.with_related(self);
+        }
         if self.target.root != second.target.root
             || self.target.file == second.target.file
             || self.related.is_some()
@@ -861,9 +891,12 @@ impl Review {
     }
 
     pub(super) fn suggested_cargo_suite(&self) -> &'static str {
-        if self
-            .unresolved_checks()
-            .contains(super::check::CheckedInputs::PROJECT)
+        if std::iter::once(self)
+            .chain(self.related.as_deref())
+            .any(|item| item.target.file.starts_with("tests/"))
+            || self
+                .unresolved_checks()
+                .contains(super::check::CheckedInputs::PROJECT)
         {
             "project"
         } else {
@@ -885,7 +918,7 @@ impl Review {
             review.target.check()?;
             changes.push(super::check::Replacement {
                 path: &review.target.file,
-                original: &review.target.original,
+                original: (!review.target.creating()).then_some(review.target.original.as_str()),
                 proposed: &review.proposed.text,
             });
         }
@@ -1047,6 +1080,14 @@ impl Review {
             "diff": self.diff,
             "proposed": self.proposed.text,
         });
+        if self.target.creating() {
+            fields["newSource"] = json!(self.target.file);
+            fields["proposalLabel"] = json!(format!(
+                "Create {} · proposal {}",
+                self.target.file,
+                self.target.feedback.len() + 1
+            ));
+        }
         if let Some(task) = &self.target.task_files {
             fields["taskFiles"] = json!(task);
         }
@@ -1108,6 +1149,7 @@ impl Review {
         let fields = self.fields();
         for key in [
             "review",
+            "newSource",
             "companion",
             "instruction",
             "feedback",
@@ -1147,18 +1189,7 @@ impl Review {
         let mut staged = Vec::new();
         for review in reviews.clone() {
             let target = &review.target;
-            target.check()?;
-            let change = crate::stage_with_cap(
-                &target.root,
-                target.file.as_ref(),
-                &target.original,
-                &review.proposed.text,
-                EDIT_CAP,
-            )
-            .map_err(|e| e.to_string())?;
-            if change.resolved != target.pin.resolved() {
-                return Err("The reviewed location changed. No change applied.".into());
-            }
+            let change = target.stage(&review.proposed.text)?;
             staged.push((target, change));
         }
         for review in reviews.clone() {
@@ -1172,7 +1203,7 @@ impl Review {
                     profile,
                     &self,
                     other,
-                    staged[0].1.temp_file.as_file(),
+                    staged[0].1.file(),
                     input["keepRemaining"] == "yes",
                 )
             })

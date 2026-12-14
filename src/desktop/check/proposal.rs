@@ -53,7 +53,8 @@ impl Proposal {
             "benches".into(),
             "build.rs".into(),
         ];
-        let mut entries = paths.len() + queue.len();
+        let mut entries =
+            paths.len() + queue.len() + changes.iter().filter(|c| c.original.is_none()).count();
         while let Some(name) = queue.pop() {
             evidence::check_path(&name)?;
             let path = root.join(&name);
@@ -188,7 +189,7 @@ impl Proposal {
                 return Err(TOO_LARGE.into());
             }
             if let Some(change) = pending.remove(name.as_str()) {
-                if bytes != change.original.as_bytes() {
+                if Some(bytes.as_slice()) != change.original.map(str::as_bytes) {
                     return Err("Review the changed file again.".into());
                 }
                 bytes = change.proposed.as_bytes().to_vec();
@@ -196,8 +197,16 @@ impl Proposal {
             remaining = remaining.checked_sub(bytes.len()).ok_or(TOO_LARGE)?;
             files.insert(name, bytes);
         }
-        if !pending.is_empty() {
-            return Err("A proposed file is outside the inputs for this check.".into());
+        for (name, change) in pending {
+            if change.original.is_some() || !name.ends_with(".rs") {
+                return Err("A proposed file is outside the inputs for this check.".into());
+            }
+            // Only paths explicitly reserved by the engineer are eligible.
+            crate::desktop::edit::Edit::validate_destination(root, name)?;
+            remaining = remaining
+                .checked_sub(change.proposed.len())
+                .ok_or(TOO_LARGE)?;
+            files.insert(name.to_owned(), change.proposed.as_bytes().to_vec());
         }
         Ok(files)
     }
@@ -269,6 +278,33 @@ mod tests {
         assert!(capture(&[library(), test()]).is_err());
         assert_eq!(fs::read(root.join("src/lib.rs")).unwrap(), b"original");
         assert_eq!(fs::read(root.join("tests/score.rs")).unwrap(), b"user work");
+    }
+
+    #[test]
+    fn new_integration_test_is_staged_and_fingerprinted_without_creating_it_in_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for path in ["Cargo.toml", "Cargo.lock"] {
+            fs::write(root.join(path), "inputs").unwrap();
+        }
+        fs::create_dir(root.join("tests")).unwrap();
+        let new = || Replacement {
+            path: "tests/navigation.rs",
+            original: None,
+            proposed: "#[test] fn proof() {}\n",
+        };
+        let proposal = Proposal::capture(&root, "review", &[new()]).unwrap();
+        let copy = root.join("copy");
+        proposal.stage(&copy).unwrap();
+        assert_eq!(
+            fs::read_to_string(copy.join(new().path)).unwrap(),
+            new().proposed
+        );
+        assert_eq!(proposal.digest(), Proposal::current_digest(&copy).unwrap());
+        assert!(!root.join(new().path).exists());
+        assert_ne!(proposal.digest(), Proposal::current_digest(&root).unwrap());
+        fs::write(root.join(new().path), "other").unwrap();
+        assert!(Proposal::capture(&root, "review", &[new()]).is_err());
     }
 
     #[test]

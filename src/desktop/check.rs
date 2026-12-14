@@ -44,7 +44,7 @@ const MAX_OUTPUT: usize = 32768;
 
 pub(super) struct Replacement<'a> {
     pub path: &'a str,
-    pub original: &'a str,
+    pub original: Option<&'a str>,
     pub proposed: &'a str,
 }
 
@@ -607,7 +607,7 @@ impl Run {
 fn replacement<'a>(path: &'a str, original: &'a str, proposed: &'a str) -> Replacement<'a> {
     Replacement {
         path,
-        original,
+        original: Some(original),
         proposed,
     }
 }

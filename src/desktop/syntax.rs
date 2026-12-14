@@ -91,6 +91,7 @@ pub(super) fn check(file: &str, original: &str, proposed: &str) -> Result<Value,
     let language = language(file).ok_or("Only Rust and JSON have local syntax checks.")?;
     on_parser_stack(|| {
         let before = match diagnostic(language, original) {
+            _ if original.is_empty() => "New file.".to_owned(),
             Some(reason) => format!("Original failed to parse. {reason}"),
             None => "Original parsed.".to_owned(),
         };

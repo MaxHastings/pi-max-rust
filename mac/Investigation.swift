@@ -76,6 +76,7 @@ struct InvestigationSheet: View {
     @State private var adding = false
     @State private var related = false
     @State private var iterative = false
+    @State var newSource = ""
     @State private var continuing = false
     @State private var error = ""
 
@@ -223,6 +224,7 @@ struct InvestigationSheet: View {
             input.merge(history) { current, _ in current }
             input["iterative"] = "yes"
         }
+        if input["iterative"] == "yes" { input["newSource"] = newSource }
         let request = input
         reading = true
         error = ""
@@ -275,6 +277,11 @@ struct InvestigationSheet: View {
                     .help("Let Qwen search, draft, inspect and revise in memory until ready for review.")
             }
             Toggle("Allow a related draft in a second file", isOn: $related)
+        }
+        if iterative || history != nil {
+            TextField("Optional new Rust file, e.g. tests/navigation.rs", text: $newSource)
+                .accessibilityLabel("New Rust source path")
+                .help("Choose an unused .rs path under an existing src, tests, examples or benches folder. Counts as one draft.")
         }
         TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
         if !output.isEmpty {
@@ -381,6 +388,9 @@ struct InvestigationSheet: View {
                     let seconds = review["seconds"] ?? "0"
                     let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
                     Text("Qwen can search, read and revise \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. Pause to redirect or review early. Guidance is shared in subsequent requests. No commands or writes. Interrupted drafts can reach review.")
+                    if let path = review["newSource"] {
+                        Text(verbatim: "One draft may create " + path + " · no file is created until Apply.").bold()
+                    }
                     if review["resuming"] == "yes" {
                         Text("Starting with unapproved drafts. Inspect the originals, draft contents and first request below. Only a new review can approve a change.").bold()
                     }

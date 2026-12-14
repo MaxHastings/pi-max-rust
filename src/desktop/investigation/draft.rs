@@ -33,6 +33,7 @@ pub(super) struct Draft {
     scope: String,
     pub(super) root: PathBuf,
     pub(super) goal: String,
+    pub(super) new_source: Option<(String, Edit)>,
     pub(super) output: String,
     pub(super) plan: String,
 }
@@ -57,6 +58,7 @@ impl Pending {
                 scope,
                 root,
                 goal: goal.into(),
+                new_source: None,
                 output: output.into(),
                 plan,
             }

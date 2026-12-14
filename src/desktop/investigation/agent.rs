@@ -35,6 +35,7 @@ Use real line breaks. Prefer small replacements, not whole files. Preserve inden
 #[serde(untagged, deny_unknown_fields)]
 enum Action {
     Lookup { lookup: Vec<Value> },
+    Create { create: String },
     Finish { finish: String },
     Blocked { blocked: String },
 }
@@ -144,6 +145,29 @@ impl Work<'_> {
         Ok(summary)
     }
 
+    fn create(&mut self, text: String) -> Result<String, String> {
+        let (path, target) = self
+            .draft
+            .new_source
+            .as_ref()
+            .ok_or("No new file approved.")?;
+        let file = self.files.len();
+        if self.changes.contains_key(&file) {
+            return Ok(format!(
+                "Already staged. Read file {file} and use EDIT to revise."
+            ));
+        }
+        if !self.snapshot.allow_related && !self.changes.is_empty() {
+            return Err("No permission for another draft file.".into());
+        }
+        let review = target
+            .clone()
+            .create(text, &self.draft.plan, &self.snapshot.id)?;
+        self.files[file - 1].1 = review.staged_text().to_owned();
+        self.changes.insert(file, Change { version: 1, review });
+        Ok(format!("Staged new file {file} · {path} · version 1"))
+    }
+
     fn stage(&mut self, reply: &str) -> Result<String, String> {
         let invalid = "Use EDIT with a file number and version followed by literal blocks.";
         let (header, blocks) = reply.split_once('\n').ok_or(invalid)?;
@@ -250,6 +274,47 @@ impl Work<'_> {
 }
 
 impl Pending {
+    pub(in crate::desktop) fn reserve_source(
+        &mut self,
+        name: &str,
+        details: &mut Value,
+    ) -> Result<(), String> {
+        if !self.iterative {
+            return Err("Choose an iterative task to propose a new file.".into());
+        }
+        if self.snapshot.files.iter().any(|(file, _)| file == name) {
+            return Err("Choose a new path outside the current file list.".into());
+        }
+        let draft = self.draft.as_mut().ok_or("Missing task.")?;
+        let target = Edit::new_source(&draft.root, name, &draft.goal)?;
+        let number = self.snapshot.files.len() + 1;
+        let initial = details["prompt"].as_str().ok_or("Missing request.")?;
+        let prompt = format!(
+            r#"{initial}
+The engineer reserved one new Rust source, file {number} at {}. It counts toward the draft file limit. To draft it, return one JSON object {{"create":"complete Rust source with JSON-escaped newlines"}} without a path or Markdown. No read is needed to create this file. Once staged, read file {number} and use EDIT for further changes. Other files still require reads."#,
+            json!(name)
+        );
+        if prompt.len() > super::MAX_PROMPT {
+            return Err("Shorten the request for the new file.".into());
+        }
+        details["prompt"] = json!(prompt);
+        details["newSource"] = json!(name);
+        draft.new_source = Some((name.into(), target));
+        Ok(())
+    }
+
+    fn working_files(&self) -> Vec<(String, String)> {
+        let mut files = self.snapshot.files.clone();
+        if let Some((name, _)) = self
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.new_source.as_ref())
+        {
+            files.push((name.clone(), String::new()));
+        }
+        files
+    }
+
     pub(in crate::desktop) fn resume(
         &mut self,
         seeds: &[Seed],
@@ -261,7 +326,7 @@ impl Pending {
         {
             return Err(invalid.into());
         }
-        let mut files = self.snapshot.files.clone();
+        let mut files = self.working_files();
         let mut staged = BTreeMap::new();
         for seed in seeds {
             let (index, (name, text)) = files
@@ -269,12 +334,11 @@ impl Pending {
                 .enumerate()
                 .find(|(_, (name, _))| *name == seed.file)
                 .ok_or(invalid)?;
-            let review = Edit::open(&draft.root, name, &draft.goal, &draft.output, "1")?.restart(
-                seed,
-                text,
-                &draft.plan,
-                &self.snapshot.id,
-            )?;
+            let target = match &draft.new_source {
+                Some((path, target)) if name == path => target.clone(),
+                _ => Edit::open(&draft.root, name, &draft.goal, &draft.output, "1")?,
+            };
+            let review = target.restart(seed, text, &draft.plan, &self.snapshot.id)?;
             *text = review.staged_text().to_owned();
             staged.insert(index + 1, Change { version: 1, review });
         }
@@ -316,7 +380,7 @@ impl Pending {
         let mut work = Work {
             draft: self.draft.as_ref().ok_or("No task grant.")?,
             snapshot: &self.snapshot,
-            files: self.snapshot.files.clone(),
+            files: self.working_files(),
             changes: std::mem::take(&mut self.staged),
             lookups: VecDeque::new(),
         };
@@ -384,6 +448,7 @@ impl Pending {
                 let valid = |s: &str| !s.trim().is_empty() && s.len() <= 1200 && displayable(s);
                 match action {
                     Action::Lookup { lookup } => status = work.lookup(lookup, &mut self.rows)?,
+                    Action::Create { create } => status = work.create(create)?,
                     Action::Finish { finish: text } if valid(&text) => {
                         status = format!("Qwen proposes finishing · {text}");
                         finish = Some(text);
