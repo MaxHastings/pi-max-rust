@@ -68,7 +68,10 @@ Press **⌘P** or choose **Find files** beside the thread number. Enter an
 optional project subfolder and choose **List project paths**. Rust reads
 names and metadata locally. Search by filename or several path fragments
 in any order. A–Z match a–z. Exact names and stems rank above partial
-matches. The first 80 results appear. Press Return in the filter to open
+matches. A single term of at least three characters can also match
+abbreviated paths. For example, `dskbrs` matches the letters in
+`src/desktop/investigation/browser.rs` in order. Literal matches come
+first. Multiple terms still require literal matches. The first 80 results appear. Press Return in the filter to open
 the first result or choose a path.
 
 Opening a file reads that snapshot into memory. **Find next** looks for

@@ -33,14 +33,18 @@ impl Browser {
         if terms.len() > 16 || query.len() > 1024 {
             return json!({"browser":self.id,"error":"Use up to 16 search terms and 1,024 bytes."});
         }
+        let abbreviated = terms.len() == 1 && query.chars().count() >= 3;
         let mut hits = Vec::new();
         for (index, (name, _)) in self.names.iter().enumerate() {
             let path = name.to_ascii_lowercase();
-            if !terms.iter().all(|term| path.contains(term)) {
+            let loose = !terms.iter().all(|term| path.contains(term));
+            if loose && !(abbreviated && subsequence(&query, &path)) {
                 continue;
             }
             let leaf = path.rsplit('/').next().unwrap_or(&path);
-            let rank = if query.is_empty() || path == query {
+            let rank = if loose {
+                6
+            } else if query.is_empty() || path == query {
                 0
             } else if leaf == query {
                 1
@@ -89,6 +93,13 @@ impl Browser {
             .unwrap_or(0);
         page(name, text, line, input["find"].as_str().unwrap_or(""))
     }
+}
+
+/// Matches a term as an in-order subsequence so an abbreviated query such as
+/// `dskbrs` still finds `src/desktop/investigation/browser.rs`.
+fn subsequence(term: &str, path: &str) -> bool {
+    let mut rest = path.chars();
+    term.chars().all(|c| rest.by_ref().any(|h| h == c))
 }
 
 fn page(name: &str, text: &str, mut line: usize, find: &str) -> Result<Value, String> {
@@ -163,6 +174,29 @@ mod tests {
         assert_eq!(browser.search("NOTES c/d")["count"], "1");
         assert!(Browser::list(&root, "shortcut").is_err());
         assert!(Browser::list(&root, "../").is_err());
+    }
+
+    #[test]
+    fn abbreviated_paths_rank_after_exact_matches_and_keep_multiword_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("src/desktop/investigation")).unwrap();
+        fs::write(root.join("src/desktop/investigation/browser.rs"), "x").unwrap();
+        fs::write(root.join("dsk.rs"), "x").unwrap();
+        fs::create_dir_all(root.join("z/dsk")).unwrap();
+        fs::write(root.join("z/dsk/name.rs"), "x").unwrap();
+        let browser = Browser::list(&root, "").unwrap();
+        let loose = browser.search("DSKBRS");
+        assert_eq!(loose["count"], "1");
+        let rows: Value = serde_json::from_str(loose["matches"].as_str().unwrap()).unwrap();
+        assert_eq!(rows[0][1], "src/desktop/investigation/browser.rs");
+        let tight: Value =
+            serde_json::from_str(browser.search("dsk")["matches"].as_str().unwrap()).unwrap();
+        assert_eq!(tight[0][1], "dsk.rs");
+        assert_eq!(tight[1][1], "z/dsk/name.rs");
+        assert_eq!(tight[2][1], "src/desktop/investigation/browser.rs");
+        assert_eq!(browser.search("dskbrs src")["count"], "0");
+        assert_eq!(browser.search("ds")["count"], "2");
     }
 
     #[test]
