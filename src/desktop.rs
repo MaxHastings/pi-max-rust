@@ -227,8 +227,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     // A replacement preview keeps the original review alive until Send.
     // Back drops the new grant. No other operation can consume either.
     if state.review.is_some()
-        && state.investigation.is_some()
-        && !matches!(op, "back" | "cancel" | "send" | "load")
+        && !matches!(op, "back" | "cancel" | "load")
+        && ((state.investigation.is_some() && op != "send")
+            || (state.catalog.is_some() && op != "snapshot"))
     {
         return Err("Finish reviewing the replacement task first.".into());
     }
@@ -322,7 +323,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("Finish reviewing the clarification first.".into());
     }
     let reconsider = state.reconsider.take();
-    if state.catalog.is_some() && !matches!(op, "cancel" | "load" | "send" | "snapshot") {
+    if state.catalog.is_some() && !matches!(op, "back" | "cancel" | "load" | "send" | "snapshot") {
         return Err("Finish reviewing source names first.".into());
     }
     if op == "snapshot" && state.catalog.is_some() && state.preview.is_some() {
@@ -330,10 +331,21 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     let catalog = state.catalog.take();
     if op == "list_sources" {
-        if state.review.is_some() || state.edit.is_some() || state.preview.is_some() {
+        if state.edit.is_some() || state.preview.is_some() {
             return Err("Finish the current review first.".into());
         }
         let root = PathBuf::from(field("root")?);
+        if let Some(review) = &state.review {
+            if input["local"] != "yes" {
+                return Err("Choose replacement files locally first.".into());
+            }
+            review.check_review_id(field("replaceReview")?, &root)?;
+        } else if input["replaceReview"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+        {
+            return Err("No proposal to replace.".into());
+        }
         let mut names =
             investigation::catalog::Catalog::list(&root, field("folder")?, field("suffix")?)?;
         let mut result = if input["local"] == "yes" {
@@ -383,15 +395,22 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let root = PathBuf::from(field("root")?);
         let replacing = field("replaceReview").unwrap_or_default();
         if let Some(review) = &state.review {
+            review.check_review_id(replacing, &root)?;
+            review.check_originals()?;
             let task = field("refresh")?;
-            if task.is_empty()
-                || input["carry"]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty() && id != task)
-            {
-                return Err("Reconsider the current task files only.".into());
+            // New selections have no previous task or evidence grant.
+            // A refresh is still bound to the original task and list.
+            let carry = input["carry"].as_str().unwrap_or_default();
+            if input["purpose"] != "task" || (!carry.is_empty() && carry != task) {
+                return Err("Review the replacement task files again.".into());
             }
-            review.check_replacement(replacing, task, &root)?;
+            match (catalog.is_some(), task) {
+                (true, "") => (),
+                (false, "") | (true, _) => return Err("Choose one source list.".into()),
+                (false, id) => {
+                    review.task_root(id)?;
+                }
+            }
         } else if !replacing.is_empty() {
             return Err("No proposal to replace.".into());
         }
@@ -406,7 +425,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if catalog.is_none() && input["catalog"].as_str().is_some_and(|id| !id.is_empty()) {
             return Err("File suggestions expired. Review names again.".into());
         }
-        let mut rechecks = Default::default();
+        let mut rechecks = state.review.as_ref().map(edit::Review::unresolved_checks);
         let mut snapshot = if let Some(id) = input["refresh"].as_str().filter(|id| !id.is_empty()) {
             if previous.is_some()
                 || catalog.is_some()
@@ -420,10 +439,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 .as_ref()
                 .filter(|task| task.id == id)
                 .ok_or("Earlier file list expired. Start a new task.")?;
-            rechecks = state
-                .review
-                .as_ref()
-                .map_or_else(|| task.rechecks.clone(), edit::Review::unresolved_checks);
+            rechecks.get_or_insert_with(|| task.rechecks.clone());
             task.refresh(&root)?
         } else if let Some(names) = catalog {
             names.read(&root, field("catalog")?, field("approved")?)?
@@ -454,7 +470,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
         let mut pending =
             investigation::Pending::new(snapshot, rows, &mut details, root, goal, output, selected);
-        pending.rechecks = rechecks;
+        pending.rechecks = rechecks.unwrap_or_default();
         state.investigation = Some(pending);
         return Ok(details);
     }
@@ -1101,6 +1117,100 @@ mod tests {
             &json!({"op":"send","scope":preview["scope"],"prompt":preview["prompt"]})
         )
         .is_err());
+    }
+
+    #[test]
+    fn reconsider_without_an_old_task_requires_fresh_local_selection_and_draft_consent() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        fs::write(root.join("a.rs"), "private original").unwrap();
+        fs::write(root.join("b.rs"), "new evidence").unwrap();
+        let mut review = edit::Edit::open(&root, "a.rs", "goal", "", "")
+            .unwrap()
+            .review(r#"{"first":1,"last":1,"lines":["private draft"]}"#)
+            .unwrap();
+        let fields = review.fields();
+        let id = &fields["review"];
+        review.record_check(
+            id.as_str().unwrap(),
+            check::CheckedInputs {
+                digest: "c".repeat(64),
+                library_only: false,
+                success: false,
+                swift: false,
+            },
+        );
+        let fields = review.fields();
+        *SESSION.lock().unwrap() = Session {
+            review: Some(review),
+            ..Default::default()
+        };
+        let list = json!({"op":"list_sources","root":root,"folder":"","suffix":"","local":"yes","replaceReview":id});
+        let request = json!({"op":"snapshot","purpose":"task","scope":"","root":root,
+            "answer":"goal and feedback","output":"selected error","approved":"[2]",
+            "refresh":"","replaceReview":id});
+        for (key, value) in [
+            ("local", "no"),
+            ("replaceReview", "other"),
+            ("root", "other"),
+        ] {
+            let mut bad = list.clone();
+            bad[key] = json!(value);
+            assert!(dispatch(&bad).is_err());
+        }
+        assert!(dispatch(&request).is_err());
+        let names = dispatch(&list).unwrap();
+        assert!(names.get("prompt").is_none());
+        assert!(dispatch(&json!({"op":"send","scope":names["scope"],"prompt":""})).is_err());
+        dispatch(&json!({"op":"back"})).unwrap();
+        let select = || {
+            let mut input = request.clone();
+            input["catalog"] = dispatch(&list).unwrap()["scope"].clone();
+            input
+        };
+        for key in [
+            "carry",
+            "refresh",
+            "replaceReview",
+            "purpose",
+            "root",
+            "catalog",
+        ] {
+            let mut bad = select();
+            bad[key] = json!("wrong");
+            assert!(dispatch(&bad).is_err(), "{key}");
+            dispatch(&json!({"op":"back"})).unwrap();
+        }
+        let preview = dispatch(&select()).unwrap();
+        assert!(preview["files"].as_str().unwrap().contains("new evidence"));
+        assert!(!preview.to_string().contains("private"));
+        let prompt = preview["prompt"].as_str().unwrap();
+        assert!(prompt.contains("goal and feedback") && prompt.contains("selected error"));
+        assert!(SESSION
+            .lock()
+            .unwrap()
+            .investigation
+            .as_ref()
+            .unwrap()
+            .rechecks
+            .contains("Project tests"));
+        assert!(dispatch(&json!({"op":"apply"})).is_err());
+        dispatch(&json!({"op":"back"})).unwrap();
+        assert_eq!(
+            SESSION.lock().unwrap().review.as_ref().unwrap().fields(),
+            fields
+        );
+        let fresh = dispatch(&select()).unwrap();
+        assert_ne!(preview["draftScope"], fresh["draftScope"]);
+        fs::write(root.join("a.rs"), "intervening edit").unwrap();
+        let send = json!({"op":"send","scope":fresh["draftScope"],"prompt":fresh["prompt"]});
+        assert!(dispatch(&send).unwrap_err().contains("changed"));
+        assert_eq!(
+            fs::read_to_string(root.join("a.rs")).unwrap(),
+            "intervening edit"
+        );
+        dispatch(&json!({"op":"cancel"})).unwrap();
     }
 
     #[test]

@@ -558,7 +558,7 @@ first draft allowed edits on lines returned by reads. Back to change
 drops the lookup request. A retry needs a new review and grant.
 Applying a change still requires review of the exact replacement.
 
-When a multi-file task focused on the wrong place, enter feedback in
+When a proposal focused on the wrong place, enter feedback in
 the review and choose **Reconsider task…**. The draft combines the
 request, the previous proposal label and your new feedback. Edit it
 before sharing. The request may already include previous feedback.
@@ -566,7 +566,11 @@ Only the current check excerpt is attached. The prior diff, separate
 correction notes and model explanations stay out. You can
 choose to include the saved plan or earlier evidence from unchanged files.
 
-**Read same files locally** rereads the original list. Review the fresh
+**Read same files locally** rereads the original task list when available.
+Use **Choose different files** to start with a fresh selection. A resumed
+review or standalone edit starts with this choice. **Review source files**
+lists names locally. Select files to read and inspect before sharing.
+Earlier excerpts are excluded from a fresh selection. Review the fresh
 snapshots, task and request limits. Back to change keeps the proposal.
 **Replace proposal and investigate** retires the whole proposal, including
 both files in a pair, even on Stop or failure. Qwen can choose a new
@@ -694,7 +698,8 @@ again before quitting to keep them. There is no automatic crash recovery.
 The diff and syntax checks are rebuilt. A historical check does not certify
 current inputs. Recheck the proposal explicitly. New corrections need a
 new disclosure review. Earlier investigation grants and task-file lookups
-are unavailable after the move. Approval still requires reviewing the
+are unavailable after the move. To investigate again, enter feedback and
+choose **Reconsider task** with a fresh scope. Approval still requires reviewing the
 current proposal, including the second file for a pair.
 
 Rust owns storage, discovery, the pending prompt, the authorization check and

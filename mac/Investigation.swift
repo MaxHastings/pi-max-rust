@@ -70,6 +70,8 @@ struct InvestigationSheet: View {
     @State private var reading = false
     @State private var carry = false
     @State private var priorNames = ""
+    @State private var choosingNewFiles = false
+    private var previousScope: String? { choosingNewFiles ? nil : reuse }
     @State private var adding = false
     @State private var related = false
     @State private var error = ""
@@ -80,7 +82,7 @@ struct InvestigationSheet: View {
     @State private var suggesting = false
 
     private func listNames(local: Bool) {
-        let input = ["op":"list_sources", "local":local ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
+        let input = ["op":"list_sources", "replaceReview":replacement?.review ?? "", "local":local ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
         error = ""
         reading = true
         Task {
@@ -182,7 +184,7 @@ struct InvestigationSheet: View {
                 HStack {
                     Button("Back", action: forget)
                     Spacer()
-                    Button("Cancel") { forget(); dismiss() }
+                    leaveReview
                     if choices.isEmpty, let prompt = catalog["prompt"] {
                         Button(planRevision == nil ? "Send names and goal" : "Send names, goal and plan") { suggest(prompt, id) }.buttonStyle(.borderedProminent)
                     } else {
@@ -194,7 +196,7 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        let input = ["op":"snapshot", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (reuse ?? "") : "", "refresh": files.isEmpty ? (reuse ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let input = ["op":"snapshot", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
@@ -250,7 +252,7 @@ struct InvestigationSheet: View {
     var body: some View {
         if let id = catalog["scope"] {
             sourceNames(id)
-        } else if let reuse, files.isEmpty {
+        } else if let reuse = previousScope, files.isEmpty {
             if let prompt = review["prompt"] {
                 RequestReview(action: planRevision == nil ? "Clarification" : "Clarification with plan", request: review, prompt: prompt,
                               cancel: forget, send: { start(prompt, reuse) })
@@ -276,6 +278,13 @@ struct InvestigationSheet: View {
                     HStack {
                         Button("Read same files locally", action: read)
                             .disabled(priorNames.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if replacement != nil {
+                            Button("Choose different files…") {
+                                carry = false
+                                choosingNewFiles = true
+                                error = ""
+                            }
+                        }
                         if reading { ProgressView().controlSize(.small) }
                         Spacer()
                         leaveReview
@@ -296,6 +305,18 @@ struct InvestigationSheet: View {
         } else {
             investigation
         }
+    }
+
+    private var folderFields: some View {
+        HStack {
+            TextField("Project folder", text: $folder).accessibilityLabel("Investigation folder")
+            TextField("Extension, e.g. rs", text: $suffix).accessibilityLabel("Investigation extension")
+        }
+    }
+
+    private var reviewFiles: some View {
+        Button("Review source files…") { listNames(local: true) }.buttonStyle(.borderedProminent)
+            .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private var investigation: some View {
@@ -346,6 +367,21 @@ struct InvestigationSheet: View {
                         Button(task ? "Allow and propose" : "Allow and investigate") { start(prompt, scope, retry: retryInterrupted) }.buttonStyle(.borderedProminent)
                     }
                 }
+            } else if replacement != nil {
+                Text("Choose a fresh set of project files. Qwen will start from the current files, the request and any check output below. Earlier lookups and drafts stay out.")
+                taskFields
+                Text("Review names from the project root or a folder within it. Leave the extension blank for common source types.")
+                folderFields
+                if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
+                HStack {
+                    leaveReview
+                    if choosingNewFiles {
+                        Button("Use original list") { choosingNewFiles = false; error = "" }
+                    }
+                    Spacer()
+                    if reading { ProgressView().controlSize(.small) }
+                    reviewFiles
+                }
             } else {
                 if task && !adding {
                     Text("Describe the outcome. After reviewing the source scope, choose a suggestion or a draft you can check before applying.")
@@ -364,16 +400,13 @@ struct InvestigationSheet: View {
                 }
                 Text("For a direct read, enter a folder and extension. Read locally skips subfolders. Use . for the project root.")
                 Text("Direct reads and suggestions allow 12 files and 512 KiB total. All options skip hidden files and links.").foregroundStyle(.secondary)
-                HStack {
-                    TextField("Project folder", text: $folder).accessibilityLabel("Investigation folder")
-                    TextField("Extension, e.g. rs", text: $suffix).accessibilityLabel("Investigation extension")
-                }
+                folderFields
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                 Spacer()
                 HStack {
                     if !adding {
                         Group {
-                            Button("Review source files…") { listNames(local: true) }.buttonStyle(.borderedProminent)
+                            reviewFiles
                             Button(planRevision == nil ? "List source names" : "List names with plan") { listNames(local: false) }
                         }.disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }

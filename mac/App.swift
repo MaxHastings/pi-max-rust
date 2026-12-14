@@ -166,11 +166,11 @@ private struct ReviewEditor: View {
     }
 
     @ViewBuilder private var content: some View {
-        if replacing, let task = fields["taskFiles"], let review = fields["review"] {
+        if replacing, let review = fields["review"] {
             let label = fields["proposalLabel"] ?? "previous proposal"
             let request = (fields["instruction"] ?? "") + "\n\nFeedback on " + label + " (not applied)\n" + note
             InvestigationSheet(replacement: .init(review: review, back: { replacing = false }),
-                               root: root, task: true, reuse: task, priorPlan: priorPlan,
+                               root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
                                question: request, output: checkExcerpt, begin: reconsider)
         } else if reviewingTaskFiles {
             TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
@@ -315,7 +315,7 @@ private struct ReviewEditor: View {
                     TextField("What should change in this proposal?", text: $note, axis: .vertical)
                         .lineLimit(1...3).accessibilityLabel("Correction")
                         .onChange(of: note) { problem = "" }
-                    if fields["taskFiles"] != nil && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button("Reconsider task…") { replacing = true }
                             .help("Investigate the task again with this feedback. Qwen can propose changes in a different file.")
                     }

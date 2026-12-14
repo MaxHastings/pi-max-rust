@@ -825,16 +825,11 @@ impl Review {
         Ok(&self.target.root)
     }
 
-    pub(super) fn check_replacement(
-        &self,
-        review: &str,
-        task: &str,
-        root: &Path,
-    ) -> Result<(), String> {
-        if self.id.to_string() != review || self.task_root(task)? != root {
+    pub(super) fn check_review_id(&self, review: &str, root: &Path) -> Result<(), String> {
+        if self.id.to_string() != review || self.target.root != root {
             return Err("Choose the current proposal in its original project.".into());
         }
-        self.check_originals()
+        Ok(())
     }
 
     pub(super) fn check_originals(&self) -> Result<(), String> {
