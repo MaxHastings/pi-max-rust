@@ -488,6 +488,9 @@ private struct Workspace: View {
     @State private var root = ""
     @State private var text = ""
     @State private var saved = ""
+    @State private var refinement: Fields?
+    @State private var previousDirection: String?
+    private var blankDirection: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     @State private var revision = ""
     @State private var plan: Fields = [:]
     @State private var editingPlan: PlanDraft?
@@ -595,6 +598,7 @@ private struct Workspace: View {
         guidance = ""
         saved = result["text"] ?? ""
         text = saved
+        previousDirection = nil
         revision = result["revision"] ?? ""
         clearEdit()
         target = ""
@@ -651,6 +655,21 @@ private struct Workspace: View {
         load(path)
     }
 
+    private func refine() {
+        let result = call(["op":"refine", "text":text])
+        if let message = result["error"] { error = message; return }
+        error = ""
+        refinement = result
+    }
+
+    private func suggest(_ label: String) {
+        if dirty {
+            save()
+            guard error.isEmpty, !dirty else { return }
+        }
+        prepare(label)
+    }
+
     private func save() {
         let result = call(["op": "save", "root": root, "text": text, "revision": revision])
         if let message = result["error"] { error = message; return }
@@ -658,6 +677,7 @@ private struct Workspace: View {
         canReply = false
         saved = result["text"] ?? ""
         text = saved
+        previousDirection = nil
         error = ""
     }
 
@@ -1334,14 +1354,26 @@ private struct Workspace: View {
                     Text(URL(fileURLWithPath: root).lastPathComponent).font(.headline)
                     Text(root).foregroundStyle(.secondary).font(.caption).textSelection(.enabled)
                     Divider()
-                    Text("Direction").font(.headline)
-                    TextEditor(text: $text).font(.body).padding(7)
+                    HStack {
+                        Text("Direction").font(.headline)
+                        Spacer()
+                        Button("Refine direction…", action: refine).disabled(blankDirection)
+                    }
+                    TextEditor(text: Binding(get: { text }, set: { value in
+                        if value != text { previousDirection = nil }
+                        text = value
+                    })).font(.body).padding(7)
                         .background(.background, in: RoundedRectangle(cornerRadius: 8))
                         .accessibilityLabel("Project direction")
                     HStack {
                         Button("Save direction", action: save).keyboardShortcut("s")
-                            .disabled(!dirty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if dirty { Button("Revert") { text = saved; error = "" } }
+                            .disabled(!dirty || blankDirection)
+                        if let previousDirection {
+                            Button("Undo refinement") {
+                                text = previousDirection
+                                self.previousDirection = nil
+                            }
+                        } else if dirty { Button("Revert") { text = saved; error = "" } }
                         else if !saved.isEmpty { Text("Saved").foregroundStyle(.secondary) }
                     }
                     HStack {
@@ -1387,9 +1419,9 @@ private struct Workspace: View {
                             .disabled(busy)
                     }
                     Group {
-                        Button("Maintain") { prepare("Maintain") }
-                        Button("Build") { prepare("Build") }.buttonStyle(.borderedProminent)
-                    }.disabled(busy || editingFile || dirty || saved.isEmpty || !answer.isEmpty)
+                        Button(dirty ? "Save & Maintain" : "Maintain") { suggest("Maintain") }
+                        Button(dirty ? "Save & Build" : "Build") { suggest("Build") }.buttonStyle(.borderedProminent)
+                    }.disabled(busy || editingFile || blankDirection || !answer.isEmpty)
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if turns.isEmpty && !planText.isEmpty {
@@ -1420,6 +1452,16 @@ private struct Workspace: View {
                 change.wrappedValue != nil || restored.wrappedValue != nil || local.wrappedValue != nil
             }
             if root.isEmpty && !lastProject.isEmpty { load(lastProject) }
+        }
+        .sheet(isPresented: Binding(get: { refinement != nil }, set: { if !$0 { refinement = nil } })) {
+            if let refinement {
+                DirectionRefinement(original: text, request: refinement) { proposal in
+                    if proposal != text {
+                        previousDirection = text
+                        text = proposal
+                    }
+                }
+            }
         }
         .sheet(isPresented: $conversations) {
             ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map(\.retryTask), draft: answer,

@@ -6,7 +6,14 @@ including your draft and any saved plan you explicitly select. It does not
 include Direction, the plan, a folder listing or earlier turns automatically.
 Use Reply to continue a conversation and New question to start separately.
 
-Save a project direction to request suggestions. Build and
+Use **Refine direction** to review a single request with only the current
+direction, including unsaved edits. The reply stays outside the conversation.
+Compare it with the original, edit the proposed wording to answer any open
+question, then choose **Keep original** or **Use draft**. Undo refinement
+restores the prior text until you type or save.
+
+**Save & Build** and **Save & Maintain** save first and then show the request
+for review. Canceling the request leaves your direction saved. Build and
 Maintain prepare read-only requests using only that direction and the immediate
 entry names from Rust project inspection. Review the full prompt, destination
 and model. Cancel discards it. Send makes one request. Responses are untrusted

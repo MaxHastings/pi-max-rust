@@ -1,6 +1,7 @@
 //! Single-window Mac bridge. Only Send consumes the immutable preview.
 //! The endpoint and model are pinned at packaging time. No token in the bundle.
 mod check;
+mod direction;
 mod edit;
 mod evidence;
 mod history;
@@ -26,6 +27,7 @@ struct Session {
     thread: threads::Thread,
     threads: threads::Threads,
     preview: Option<String>,
+    refining: bool,
     investigation: Option<investigation::Pending>,
     catalog: Option<investigation::catalog::Catalog>,
     browser: Option<investigation::Browser>,
@@ -243,6 +245,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if matches!(op, "check_poll" | "check_stop") {
         return Err("No active local check.".into());
+    }
+    if state.refining && !matches!(op, "send" | "cancel") {
+        return Err("Finish reviewing the direction request first.".into());
+    }
+    if op == "refine" {
+        state.require_idle()?;
+        let details = state.preview(direction::prompt(field("text")?)?)?;
+        state.refining = true;
+        return Ok(details);
     }
     // A replacement preview keeps the original review alive until Send.
     // Back drops the new grant. No other operation can consume either.
@@ -634,6 +645,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     let snapshot = state.investigation.take();
     let preview = state.preview.take();
+    let refining = std::mem::take(&mut state.refining);
     let lookup_scope = state.lookup_scope.take();
     let revision_note = state.revision_note.take();
     let repair_scope = state.repair_scope.take();
@@ -750,6 +762,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .map(|names| names.id())
             .or(reconsider.as_deref())
             .or(lookup_scope.as_deref())
+            .or(refining.then_some("direction"))
             .unwrap_or_default();
         if correction_sources
             .as_ref()
@@ -867,7 +880,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let mut activity = String::new();
         let reply = if correction {
             Reply::Draft
-        } else if edit.is_some() || reconsider.is_some() || catalog.is_some() {
+        } else if refining || edit.is_some() || reconsider.is_some() || catalog.is_some() {
             Reply::Json
         } else {
             Reply::Text
@@ -928,6 +941,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Ok(result);
         }
         let reply = response?;
+        if refining {
+            return direction::parse(&reply);
+        }
         if let Some(mut names) = catalog {
             let result = names.suggest(&reply)?;
             state.catalog = Some(names);
@@ -1243,6 +1259,27 @@ mod tests {
         assert!(refusal["error"].is_string());
         assert!(bridge_response(&json!({"op":"check_preview"})).is_err());
         assert!(bridge_response(&json!({"op":"check_poll"})).is_err());
+    }
+
+    #[test]
+    fn direction_drafts_are_isolated_from_conversations_and_other_grants() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        SESSION.lock().unwrap().thread.conversation = Some("private reply".into());
+        let refine = json!({"op":"refine","text":"Keep projects local."});
+        let preview = dispatch(&refine).unwrap();
+        assert!(!preview.to_string().contains("private reply"));
+        assert!(dispatch(&json!({"op":"reply","answer":"more"})).is_err());
+        assert!(dispatch(&json!({"op":"send","prompt":preview["prompt"]})).is_err());
+        dispatch(&refine).unwrap();
+        dispatch(&json!({"op":"cancel"})).unwrap();
+        assert!(
+            dispatch(&json!({"op":"send","scope":"direction","prompt":preview["prompt"]})).is_err()
+        );
+        let reply = dispatch(&json!({"op":"reply","answer":"more"})).unwrap();
+        assert!(reply["prompt"].as_str().unwrap().contains("private reply"));
+        assert!(dispatch(&refine).is_err());
+        dispatch(&json!({"op":"cancel"})).unwrap();
+        SESSION.lock().unwrap().thread.conversation = None;
     }
 
     #[test]

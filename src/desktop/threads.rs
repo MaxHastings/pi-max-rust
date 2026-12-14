@@ -55,7 +55,7 @@ impl Session {
         Ok(&self.threads.current)
     }
 
-    pub(super) fn switch_thread(&mut self, input: &Value) -> Result<Value, String> {
+    pub(super) fn require_idle(&self) -> Result<(), String> {
         if self.running.is_some()
             || self.check.is_some()
             || self.check_preview.is_some()
@@ -66,8 +66,13 @@ impl Session {
             || self.edit.is_some()
             || self.reconsider.is_some()
         {
-            return Err("Finish the current request or review before switching threads.".into());
+            return Err("Finish the current request or review first.".into());
         }
+        Ok(())
+    }
+
+    pub(super) fn switch_thread(&mut self, input: &Value) -> Result<Value, String> {
+        self.require_idle()?;
         let stale = "Thread unavailable. Choose an open thread in this project.";
         let threads = &mut self.threads;
         let root = Path::new(input["root"].as_str().ok_or(stale)?);

@@ -16,6 +16,7 @@ struct RequestReview: View {
             Text(allowRepair == nil ? "One request over HTTP with your saved Strata credential. Check for sensitive information." : "Send once, or allow up to 3 HTTP requests with your saved Strata credential. After an invalid edit or output limit, Native may resend this request, drafts and local diagnostics. No new requests after 90 seconds. No lookups, commands or writes.")
             Group {
                 switch action {
+                case "Refine direction": Text("Includes only the direction in your editor. No folder listing, project files, saved plan or conversation. Review and edit the result before saving.")
                 case "Revise": Text("Review the editable source and correction. This resends the instruction and attached context. Sending retires the current proposal. Review the combined diff against your original file before approving.")
                 case "Edit": Text("Sends the instruction, numbered source and any selected plan, suggestion, output or excerpts shown below. A proposal starts a new conversation. Writing requires separate approval.")
                 case "Ask with plan": Text("Starts a new conversation with your question and saved plan. No prior turns, Direction or automatic folder listing.")
@@ -157,5 +158,85 @@ struct TaskFileCorrection: View {
                 names = result["names"] ?? ""
                 problem = result["error"] ?? ""
             }
+    }
+}
+
+struct DirectionRefinement: View {
+    let original: String
+    let request: Fields
+    let apply: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var running = false
+    @State private var problem = ""
+    @State private var question: String?
+    @State private var draft = ""
+
+    private func send() {
+        guard let prompt = request["prompt"], !running else { return }
+        running = true
+        Task {
+            let result = await Task.detached {
+                call(["op":"send", "scope":"direction", "prompt":prompt])
+            }.value
+            guard running else { return }
+            running = false
+            if let text = result["direction"] {
+                draft = text
+                question = result["question"] ?? ""
+            } else {
+                problem = result["error"] ?? "Could not read the draft."
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if running {
+                VStack(spacing: 16) {
+                    ProgressView("Refining direction…")
+                    Button("Stop refinement") {
+                        if call(["op":"stop"])["error"] == nil {
+                            running = false
+                            problem = "Stopped locally. Qwen may still finish the request."
+                        }
+                    }
+                }.frame(width: 710, height: 510)
+            } else if !problem.isEmpty {
+                VStack(spacing: 16) {
+                    Text(verbatim: problem).textSelection(.enabled)
+                    Button("Keep original") { dismiss() }.keyboardShortcut(.cancelAction)
+                }.padding().frame(width: 520)
+            } else if question == nil {
+                RequestReview(action: "Refine direction", request: request, prompt: request["prompt"] ?? "",
+                    cancel: {
+                        _ = call(["op":"cancel"])
+                        dismiss()
+                    }, send: send)
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Review direction").font(.title2.bold())
+                    Text("Original").font(.headline)
+                    ScrollView {
+                        Text(verbatim: original).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 100)
+                    if let question, !question.isEmpty {
+                        Text("Decision to consider").font(.headline)
+                        ScrollView {
+                            Text(verbatim: question).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 100)
+                    }
+                    Text("Edit the draft to reflect your decisions. You can undo it before saving.")
+                    TextEditor(text: $draft).font(.body).accessibilityLabel("Refined direction")
+                    HStack {
+                        Spacer()
+                        Button("Keep original") { dismiss() }.keyboardShortcut(.cancelAction)
+                        Button("Use draft") { apply(draft); dismiss() }.buttonStyle(.borderedProminent)
+                            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }.padding(24).frame(width: 710, height: 510)
+            }
+        }.interactiveDismissDisabled()
     }
 }
