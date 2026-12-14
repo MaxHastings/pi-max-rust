@@ -66,6 +66,7 @@ private struct ChangeReview: Identifiable {
     let fields: Fields
     let index: Int
     var retry: Int?
+    var retrySecond = false
     var diffOnly = false
 }
 
@@ -77,7 +78,7 @@ private func companion(_ fields: Fields) -> Fields? {
 private struct ReviewEditor: View {
     let fields: Fields
     let decide: (Bool, String?) -> Void
-    let revise: (Fields, String, String, Bool) -> Void
+    let revise: (Fields, String, String, Bool, Bool) -> Void
     let recordCheck: (String, String?) -> Void
     private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
@@ -86,7 +87,7 @@ private struct ReviewEditor: View {
     @State private var checkWarning: String?
 
     @State private var section = "diff"
-    @State private var second = false
+    @State var second: Bool
     @State private var reviewedSecond = false
     private var paired: Bool { fields["companion"] != nil }
     private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
@@ -119,7 +120,7 @@ private struct ReviewEditor: View {
                 _ = call(["op": "back"])
                 self.outbound = nil
             }
-            let send = { revise(outbound, note, checkExcerpt, diffOnly) }
+            let send = { revise(outbound, note, checkExcerpt, diffOnly, second) }
             if let source = outbound["source"] {
                 FileLookupReview(request: outbound, prompt: prompt, source: source, cancel: back, send: send)
             } else {
@@ -127,7 +128,7 @@ private struct ReviewEditor: View {
                     {
                         var scoped = outbound
                         scoped["scope"] = scope
-                        revise(scoped, note, checkExcerpt, diffOnly)
+                        revise(scoped, note, checkExcerpt, diffOnly, second)
                     }
                 }
                 RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: back, allowRepair: repair, send: send)
@@ -140,10 +141,14 @@ private struct ReviewEditor: View {
 
     private func previewCorrection(lookups: Bool) {
         let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no",
-                           "review": fields["review"] ?? "", "note": note,
+                           "review": fields["review"] ?? "", "member": shown["review"] ?? "", "note": note,
                            "includeFeedback": includeFeedback ? "yes" : "no",
                            "checkExcerpt": checkExcerpt, "lookups": lookups ? "yes" : "no"])
-        if let error = result["error"] { problem = error } else { outbound = result }
+        if let error = result["error"] {
+            problem = error
+        } else {
+            outbound = result
+        }
     }
 
     @ViewBuilder private var syntaxCheck: some View {
@@ -152,7 +157,7 @@ private struct ReviewEditor: View {
                 Text(verbatim: "Local syntax · " + status).font(.callout).textSelection(.enabled)
                     .foregroundStyle(shown["diagnostic"] == nil ? Color.primary : Color.orange)
                 Spacer()
-                if !paired, let diagnostic = shown["diagnostic"] {
+                if let diagnostic = shown["diagnostic"] {
                     Button("Use diagnostic") {
                         note += (note.isEmpty ? "" : "\n") + "Please correct the syntax. " + diagnostic
                     }.disabled(note.contains(diagnostic))
@@ -180,7 +185,12 @@ private struct ReviewEditor: View {
                         Text("File 1").tag(false)
                         Text("File 2").tag(true)
                     }.pickerStyle(.segmented).frame(width: 175)
-                        .onChange(of: second) { if second && companion(fields) != nil { reviewedSecond = true } }
+                        .onChange(of: second) {
+                            if second && companion(fields) != nil { reviewedSecond = true }
+                            section = "diff"
+                            includeFeedback = false
+                            problem = ""
+                        }
                 } else {
                     Text("Review file change").font(.title2.bold())
                 }
@@ -222,8 +232,12 @@ private struct ReviewEditor: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 62)
             }
-            if !paired {
-                TextField("What should change in this proposal?", text: $note, axis: .vertical)
+            Group {
+                if paired && (!note.isEmpty || !checkExcerpt.isEmpty) {
+                    Text("Correct File \(second ? 2 : 1) only. The other draft stays unchanged. Review both again. Prior checks no longer apply.")
+                        .font(.callout.bold())
+                }
+                TextField(paired ? "What should change in the selected file?" : "What should change in this proposal?", text: $note, axis: .vertical)
                     .lineLimit(1...3).accessibilityLabel("Correction")
                     .onChange(of: note) { problem = "" }
                 if !checkExcerpt.isEmpty {
@@ -241,7 +255,7 @@ private struct ReviewEditor: View {
                     HStack(spacing: 18) {
                         Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
                             .onChange(of: diffOnly) { problem = "" }
-                        if fields["feedback"] != nil {
+                        if shown["feedback"] != nil {
                             Toggle("Include earlier feedback", isOn: $includeFeedback)
                                 .help("Send the notes shown in Earlier feedback. Prior check attachments stay out.")
                                 .onChange(of: includeFeedback) { problem = "" }
@@ -262,7 +276,7 @@ private struct ReviewEditor: View {
             }
             HStack {
                 Button("Discard change") { decide(false, nil) }.keyboardShortcut(.cancelAction)
-                if note.isEmpty && checkExcerpt.isEmpty, let previousCorrection {
+                if !paired && note.isEmpty && checkExcerpt.isEmpty, let previousCorrection {
                     Button("Reuse last correction") {
                         note = previousCorrection.message
                         checkExcerpt = previousCorrection.taskOutput
@@ -273,15 +287,13 @@ private struct ReviewEditor: View {
                     Button(paired ? "Check both files…" : swiftFile ? "Check Swift proposal…" : "Test proposal…") { testing = true }
                 }
                 Spacer()
-                if paired {
-                    if !reviewedSecond { Text("Review File 2 to continue").foregroundStyle(.secondary) }
+                if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
+                    if paired && !reviewedSecond { Text("Review File 2 to continue").foregroundStyle(.secondary) }
                     Button(applyTitle) { decide(true, checkWarning) }
-                        .disabled(!reviewedSecond).buttonStyle(.borderedProminent)
-                } else if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
-                    Button(applyTitle) { decide(true, checkWarning) }.buttonStyle(.borderedProminent)
+                        .disabled(paired && !reviewedSecond).buttonStyle(.borderedProminent)
                 } else {
                     Group {
-                        if fields["focused"] == "yes" || diffOnly {
+                        if shown["focused"] == "yes" || diffOnly {
                             Button("Review with file lookups") { previewCorrection(lookups: true) }
                                 .help("Review optional read-only access to the rest of this file before sending.")
                         }
@@ -290,7 +302,7 @@ private struct ReviewEditor: View {
                     }.disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.padding(22).frame(width: 760, height: 604).interactiveDismissDisabled()
+        }.padding(22).frame(width: 760, height: paired ? 654 : 604).interactiveDismissDisabled()
             .sheet(isPresented: $testing) {
                 ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { outcome in
                     testing = false
@@ -473,7 +485,14 @@ private struct Workspace: View {
     private func decide(_ review: ChangeReview, apply: Bool, warning: String?) {
         guard change?.id == review.id else { return }
         change = nil
-        turns[review.index].feedback = review.fields["feedback"]
+        if let other = companion(review.fields) {
+            let notes = [review.fields, other].enumerated().compactMap { index, file in
+                file["feedback"].map { "File \(index + 1)\n" + $0 }
+            }
+            turns[review.index].feedback = notes.isEmpty ? nil : notes.joined(separator: "\n\n")
+        } else {
+            turns[review.index].feedback = review.fields["feedback"]
+        }
         if apply {
             var input = review.fields
             input["op"] = "apply"
@@ -623,7 +642,7 @@ private struct Workspace: View {
     private func recoverCorrection(_ index: Int) {
         guard let prior = revising else { return }
         revising = nil
-        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index, diffOnly: prior.diffOnly)
+        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index, retrySecond: prior.retrySecond, diffOnly: prior.diffOnly)
     }
 
     private func stopReply() {
@@ -1049,11 +1068,12 @@ private struct Workspace: View {
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
         .sheet(item: $change) { review in
-            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { request, note, excerpt, limited in
+            ReviewEditor(fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { request, note, excerpt, limited, second in
                 guard change?.id == review.id, let prompt = request["prompt"] else { return }
                 change = nil
                 revising = review
                 revising?.diffOnly = limited
+                revising?.retrySecond = second
                 if review.retry == nil {
                     turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
                     if !turns[review.index].proposalChecks.isEmpty {
@@ -1066,7 +1086,7 @@ private struct Workspace: View {
                 guard change?.id == review.id else { return }
                 if let progress { turns[review.index].proposalChecks.append(progress) }
                 turns[review.index].response += "\n\nProposal check · " + record
-            }, failure: review.retry.map { turns[$0].failure },
+            }, second: review.retrySecond, failure: review.retry.map { turns[$0].failure },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
             checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? "",
             note: review.retry.map { turns[$0].message } ?? "", diffOnly: review.diffOnly)

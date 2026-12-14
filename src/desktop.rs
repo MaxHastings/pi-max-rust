@@ -109,6 +109,13 @@ impl Session {
         result
     }
 
+    fn accept_correction(&mut self, revised: edit::Review) -> Result<Value, String> {
+        let prior = self.review.as_mut().ok_or("No pending file change.")?;
+        prior.accept_correction(revised)?;
+        self.conversation = None;
+        Ok(prior.fields())
+    }
+
     fn preview_lookup(
         &mut self,
         prompt: &str,
@@ -402,6 +409,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     // discards the outbound prompt without granting any write authority.
     if op == "revise" {
         let review = state.review.as_mut().ok_or("No pending file change.")?;
+        review.select_correction(input["member"].as_str())?;
         review.revision_options(
             input["diffOnly"] == "yes",
             input["includeFeedback"] == "yes",
@@ -491,7 +499,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         {
             return Err("Review this snapshot again.".into());
         }
-        if let Some(target) = &edit {
+        if let Some(prior) = &state.review {
+            prior.check_originals()?;
+        } else if let Some(target) = &edit {
             target.check()?;
         }
         let config = fs::read_to_string(home.join(".config/opencode/strata-remote/serve-web.sh"))
@@ -531,13 +541,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 scoped_request,
             );
             // An error leaves only the retired proposal available to retry.
-            let mut output = match &corrected {
-                Ok(review) => review.fields(),
-                Err(error) => json!({"error":error}),
+            let review = match corrected {
+                Ok(review) => Some(review),
+                Err(error) => {
+                    trace["error"] = json!(error);
+                    None
+                }
             };
-            output["activity"] = trace["activity"].take();
-            output["evidence"] = trace["evidence"].take();
-            Some(Ok((output, corrected.ok())))
+            Some(Ok((trace, review)))
         } else {
             None
         };
@@ -549,9 +560,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             let evidence = std::mem::take(&mut state.investigation_request);
             state.stop();
             let mut reply = match result {
+                Ok((mut trace, Some(revised))) if repairing => {
+                    let mut fields = state.accept_correction(revised)?;
+                    fields["activity"] = trace["activity"].take();
+                    fields["evidence"] = trace["evidence"].take();
+                    fields
+                }
                 Ok((reply, review)) => {
                     state.conversation = None;
-                    if review.is_some() || !repairing {
+                    if !repairing {
                         state.review = review;
                     }
                     reply
@@ -616,6 +633,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                     target.review(&reply)
                 }
             }) {
+                Ok(review) if correction => state.accept_correction(review)?,
                 Ok(review) => {
                     let fields = review.fields();
                     state.review = Some(review);
@@ -987,6 +1005,46 @@ mod tests {
             &json!({"op":"send","scope":preview["scope"],"prompt":preview["prompt"]})
         )
         .is_err());
+    }
+
+    #[test]
+    fn paired_lookup_correction_binds_the_preview_and_rechecks_the_other_file() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let make = |path: &str| {
+            fs::write(
+                root.join(path),
+                format!("original\n{}private {path}\n", "line\n".repeat(60)),
+            )
+            .unwrap();
+            edit::Edit::open(&root, path, "goal", "", "1")
+                .unwrap()
+                .review(r#"{"first":1,"last":1,"lines":["candidate"]}"#)
+                .unwrap()
+        };
+        let pair = make("one.txt").with_related(make("two.txt")).unwrap();
+        let fields = pair.fields();
+        let other: Value = serde_json::from_str(fields["companion"].as_str().unwrap()).unwrap();
+        let revise = json!({"op":"revise","review": fields["review"],"member":other["review"],"note":"fix","lookups":"yes"});
+        SESSION.lock().unwrap().review = Some(pair);
+        let preview = dispatch(&revise).unwrap();
+        let source = preview["source"].as_str().unwrap();
+        assert!(source.contains("private two.txt") && !source.contains("one.txt"));
+        assert!(!preview["prompt"].as_str().unwrap().contains("private"));
+        dispatch(&json!({"op":"back"})).unwrap();
+        let next = dispatch(&revise).unwrap();
+        fs::write(root.join("one.txt"), "other work").unwrap();
+        let send = json!({"op":"send","scope":next["scope"],"prompt":next["prompt"]});
+        assert!(dispatch(&send).unwrap_err().contains("changed"));
+        dispatch(&json!({"op":"cancel"})).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("one.txt")).unwrap(),
+            "other work"
+        );
+        assert!(fs::read_to_string(root.join("two.txt"))
+            .unwrap()
+            .starts_with("original"));
     }
 
     #[test]

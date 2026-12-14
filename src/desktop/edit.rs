@@ -119,7 +119,10 @@ struct Candidate {
     editable: Vec<bool>,
 }
 
+static NEXT_REVIEW: AtomicU64 = AtomicU64::new(1);
+
 pub(super) struct Review {
+    correction_target: Option<u64>,
     related: Option<Box<Review>>,
     retired: bool,
     diff_only: bool,
@@ -586,15 +589,15 @@ impl Edit {
             super::syntax::check(&self.file, &self.original, &proposed.text)
                 .unwrap_or_else(|error| json!({"status":error}))
         });
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Review {
+            correction_target: None,
             related: None,
             retired: false,
             diff_only: false,
             include_feedback: false,
             checked: None,
             failed_checks: Default::default(),
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id: NEXT_REVIEW.fetch_add(1, Ordering::Relaxed),
             target: self,
             proposed,
             explanation,
@@ -688,19 +691,71 @@ impl Review {
             .with_proposal(id, &changes)
     }
 
+    // Selection belongs to the preview. Send never takes a new path or index.
+    pub(super) fn select_correction(&mut self, member: Option<&str>) -> Result<(), String> {
+        self.correction_target = std::iter::once(&*self)
+            .chain(self.related.as_deref())
+            .find(|item| member.is_some_and(|id| id == item.id.to_string()))
+            .map(|item| item.id);
+        if self.correction_target.is_none() && (member.is_some() || self.related.is_some()) {
+            return Err("Choose a file from the current proposal.".into());
+        }
+        Ok(())
+    }
+
+    fn selected(&self) -> &Self {
+        self.related
+            .as_deref()
+            .filter(|other| self.correction_target == Some(other.id))
+            .unwrap_or(self)
+    }
+
+    pub(super) fn check_originals(&self) -> Result<(), String> {
+        self.target.check()?;
+        if let Some(other) = &self.related {
+            other.target.check()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn accept_correction(&mut self, mut revised: Self) -> Result<(), String> {
+        if !self.retired
+            || self.selected().target.file != revised.target.file
+            || self.target.root != revised.target.root
+            || revised.related.is_some()
+        {
+            return Err("Correction does not match this proposal.".into());
+        }
+        self.check_originals()?;
+        revised.target.check()?;
+        if self.selected().id != self.id {
+            self.related = Some(Box::new(revised));
+            // The first file still owns the joint approval and check.
+            self.id = NEXT_REVIEW.fetch_add(1, Ordering::Relaxed);
+            self.checked = None;
+            self.failed_checks.clear();
+            self.retired = false;
+            self.correction_target = None;
+        } else {
+            revised.related = self.related.take();
+            *self = revised;
+        }
+        Ok(())
+    }
+
     pub(super) fn revision_options(&mut self, diff_only: bool, include_feedback: bool) {
         self.diff_only = diff_only;
         self.include_feedback = include_feedback;
     }
 
     pub(super) fn revision(&self, id: &str, note: &str, excerpt: &str) -> Result<String, String> {
-        if self.related.is_some() {
-            return Err("Start a new task to revise a coordinated draft.".into());
+        if self.related.is_some() && self.correction_target.is_none() {
+            return Err("Choose a file from the current proposal.".into());
         }
         if id != self.id.to_string() || note.trim().is_empty() {
             return Err("Choose the current change and explain what needs correcting.".into());
         }
-        self.target.check()?;
+        self.check_originals()?;
         let edit = self.next_edit();
         if self.diff_only
             && edit
@@ -720,14 +775,15 @@ impl Review {
     }
 
     fn next_edit(&self) -> Edit {
-        let mut edit = self.target.clone();
-        if self.proposed.editable.iter().any(|v| *v) {
-            let mut candidate = self.proposed.clone();
+        let selected = self.selected();
+        let mut edit = selected.target.clone();
+        if selected.proposed.editable.iter().any(|v| *v) {
+            let mut candidate = selected.proposed.clone();
             if self.diff_only {
                 // Context in a displayed diff may include private neighbors.
                 // Intersect with the original permission, never union.
                 let mut allowed = vec![false; candidate.editable.len()];
-                for range in &self.stats.proposed_rows {
+                for range in &selected.stats.proposed_rows {
                     allowed[range.clone()].copy_from_slice(&candidate.editable[range.clone()]);
                 }
                 candidate.editable = allowed;
@@ -987,6 +1043,96 @@ mod tests {
             fs::write(&second, "intervening change").unwrap();
             assert!(applied.verify(&root).is_err());
             assert!(!open().matches(&root, revision, label).unwrap());
+        }
+    }
+
+    #[test]
+    fn paired_corrections_preserve_the_other_draft_and_require_new_joint_approval() {
+        for (second, stale, old_approval) in [
+            (true, false, false),
+            (false, false, false),
+            (true, true, false),
+            (false, true, false),
+            (true, false, true),
+            (false, false, true),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().canonicalize().unwrap();
+            let make = |file: &str, text: &str| {
+                fs::write(root.join(file), "old\n").unwrap();
+                Edit::open(&root, file, "goal", "", "")
+                    .unwrap()
+                    .review(&json!({"first":1,"last":1,"lines":[text]}).to_string())
+                    .unwrap()
+            };
+            let mut pair = make("a.txt", "first private")
+                .with_related(make("b.txt", "second private"))
+                .unwrap();
+            let id = pair.id.to_string();
+            pair.record_check(
+                &id,
+                super::super::check::CheckedInputs {
+                    digest: "a".repeat(64),
+                    swift: false,
+                    library_only: false,
+                    success: false,
+                },
+            );
+            let mut previous = pair.fields();
+            previous["approveBoth"] = json!("yes");
+            assert!(pair.select_correction(None).is_err());
+            assert!(pair.select_correction(Some("stale")).is_err());
+            let member = if second {
+                pair.related.as_ref().unwrap().id
+            } else {
+                pair.id
+            };
+            pair.select_correction(Some(&member.to_string())).unwrap();
+            let (file, value, other, untouched) = if second {
+                ("b.txt", "second private", "a.txt", "first private")
+            } else {
+                ("a.txt", "first private", "b.txt", "second private")
+            };
+            let prompt = pair.revision(&id, "fix", "failed check").unwrap();
+            assert!(prompt.contains(value) && prompt.contains("failed check"));
+            assert!(!prompt.contains(untouched));
+            assert!(pair.correction_file().is_err());
+            assert!(pair
+                .retire("bad".into())
+                .review_correction("not a patch")
+                .is_err());
+            assert!(pair.retired);
+            assert_eq!(pair.revision(&id, "fix", "failed check").unwrap(), prompt);
+            let patch = format!("<<<<<<< SEARCH\n{value}\n=======\nfixed\n>>>>>>> REPLACE");
+            let corrected = pair.retire("fix".into()).review_correction(&patch).unwrap();
+            if stale {
+                fs::write(root.join(other), "outside work").unwrap();
+                assert!(pair.accept_correction(corrected).is_err());
+                assert!(pair.retired);
+                assert!(pair.revision(&id, "fix", "").is_err());
+                assert_eq!(
+                    fs::read_to_string(root.join(other)).unwrap(),
+                    "outside work"
+                );
+            } else {
+                pair.accept_correction(corrected).unwrap();
+                assert_ne!(pair.id.to_string(), id);
+                assert!(pair.checked.is_none() && pair.check_warning().is_none());
+                let mut next = pair.fields();
+                next["approveBoth"] = json!("yes");
+                if old_approval {
+                    assert!(pair.apply(&previous).is_err());
+                } else {
+                    pair.apply(&next).unwrap();
+                    assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "fixed\n");
+                    assert_eq!(
+                        fs::read_to_string(root.join(other)).unwrap(),
+                        format!("{untouched}\n")
+                    );
+                    continue;
+                }
+            }
+            assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "old\n");
         }
     }
 

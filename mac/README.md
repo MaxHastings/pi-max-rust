@@ -119,7 +119,14 @@ neither is offered. A single-file result uses the ordinary review.
 Switch between **File 1** and **File 2** to inspect both diffs and
 the proposed files. **Check both files** prepares one input set for a
 separately approved check. Both targets must be supported Cargo inputs
-or Swift files in one folder. A new task is required for a correction.
+or Swift files in one folder.
+
+Select **File 1** or **File 2** to correct that draft. After a failed
+check, **Prepare correction** lets you review an excerpt before choosing
+the target. The excerpt may include details from both files. Only the
+selected draft is editable in this request. Sending retires approval for
+the pair. If it succeeds, the other draft stays unchanged. Review both
+files again and repeat the joint check for evidence on the new pair.
 
 Review both files before choosing **Apply both**. Native verifies the
 reviewed originals and stages both replacements before saving. Each file
