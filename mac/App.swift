@@ -104,11 +104,10 @@ private struct ReviewEditor: View {
     @State private var keepRemaining = false
     let revise: (Fields, String, String, Bool, Bool) -> Void
     let recordCheck: (String, String?) -> Void
-    let pause: (PauseAction, @escaping () -> Void) -> PauseReview
+    let pause: (PauseAction, Fields, @escaping () -> Void) -> PauseReview
     @EnvironmentObject private var quit: ReviewQuit
     @State private var pausing: PauseAction?
     @State private var leaving = false
-    private var canPause: Bool { failure == nil && note.isEmpty && checkExcerpt.isEmpty }
     private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
     @State private var completedCheck = ""
@@ -117,7 +116,7 @@ private struct ReviewEditor: View {
 
     @State private var section = "diff"
     @State var second: Bool
-    @State private var reviewedSecond = false
+    @State private var reviewedBoth = false
     private var paired: Bool { fields["companion"] != nil }
     private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
     @State private var includeFeedback = false
@@ -132,6 +131,14 @@ private struct ReviewEditor: View {
     @State private var problem = ""
     @State private var outbound: Fields?
     @State private var reviewingTaskFiles = false
+
+    private var pendingCorrection: Fields {
+        guard failure != nil || !note.isEmpty || !checkExcerpt.isEmpty else { return [:] }
+        var draft = ["correctionMember": shown["review"] ?? "", "correctionFile": shown["path"] ?? "",
+                     "correctionNote": note, "diffOnly": diffOnly ? "yes" : "no", "checkExcerpt": checkExcerpt]
+        draft["correctionFailure"] = failure
+        return draft
+    }
 
     private var applyTitle: String {
         if paired {
@@ -152,10 +159,8 @@ private struct ReviewEditor: View {
             if pausing != nil { return }
             if testing || replacing || reviewingTaskFiles || outbound != nil {
                 quit.requireReview()
-            } else if canPause {
-                pausing = .quit
             } else {
-                quit.warnBeforeLeaving()
+                pausing = .quit
             }
         }
     }
@@ -247,7 +252,7 @@ private struct ReviewEditor: View {
                         Text("File 2").tag(true)
                     }.pickerStyle(.segmented).frame(width: 175)
                         .onChange(of: second) {
-                            if second && companion(fields) != nil { reviewedSecond = true }
+                            if companion(fields) != nil { reviewedBoth = true }
                             section = "diff"
                             includeFeedback = false
                             includeRemoved = false
@@ -257,9 +262,7 @@ private struct ReviewEditor: View {
                     Text("Review file change").font(.title2.bold())
                 }
                 Spacer()
-                if canPause {
-                    Button("Pause review…") { pausing = .pause }
-                }
+                Button("Pause review…") { pausing = .pause }
                 Text(verbatim: shown["lines"] ?? "").foregroundStyle(.secondary)
             }
             Text(verbatim: shown["path"] ?? "").textSelection(.enabled)
@@ -387,9 +390,9 @@ private struct ReviewEditor: View {
                 }
                 Spacer()
                 if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
-                    if paired && !reviewedSecond { Text("Review File 2 to continue").foregroundStyle(.secondary) }
+                    if paired && !reviewedBoth { Text(second ? "Review File 1 to continue" : "Review File 2 to continue").foregroundStyle(.secondary) }
                     Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
-                        .disabled(paired && !reviewedSecond).buttonStyle(.borderedProminent)
+                        .disabled(paired && !reviewedBoth).buttonStyle(.borderedProminent)
                 } else {
                     Group {
                         if shown["taskFiles"] != nil {
@@ -409,7 +412,7 @@ private struct ReviewEditor: View {
             .sheet(item: $pausing, onDismiss: {
                 if leaving { quit.finish() }
             }) { action in
-                pause(action) {
+                pause(action, pendingCorrection) {
                     leaving = true
                     pausing = nil
                 }
@@ -1248,7 +1251,9 @@ private struct Workspace: View {
                 turn.explanation = fields["explanation"]
                 turns.append(turn)
                 canReply = false
-                restored = ChangeReview(fields: fields, index: turns.count - 1)
+                restored = ChangeReview(fields: fields, index: turns.count - 1,
+                                        retrySecond: fields["correctionSecond"] == "yes",
+                                        diffOnly: fields["diffOnly"] == "yes")
             }
         }
         .onChange(of: quit.finishing) {
@@ -1271,7 +1276,7 @@ private struct Workspace: View {
                 revising = review
                 revising?.diffOnly = limited
                 revising?.retrySecond = second
-                if review.retry == nil {
+                if review.retry == nil && review.fields["correctionFailure"] == nil {
                     turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
                     if !turns[review.index].proposalChecks.isEmpty {
                         turns[review.index].finishProposal("Revision requested · This proposal was not applied. These checks do not cover later proposals.", superseded: true)
@@ -1283,21 +1288,23 @@ private struct Workspace: View {
                 guard change?.id == review.id else { return }
                 if let progress { turns[review.index].proposalChecks.append(progress) }
                 turns[review.index].response += "\n\nProposal check · " + record
-            }, pause: { action, leave in
+            }, pause: { action, correction, leave in
                 let turn = turns[review.index]
                 let checks = ([review.fields["history"] ?? ""] + turn.proposalChecks).filter { !$0.isEmpty }
-                return PauseReview(action: action, leave: leave, root: root, fields: review.fields, turn: turn.localTranscript,
+                return PauseReview(action: action, leave: leave, root: root, fields: review.fields,
+                                   correction: correction, turn: turn.localTranscript,
                                    conversation: turns.map(\.localTranscript).joined(separator: "\n\n"),
                                    history: checks.joined(separator: "\n\n")) {
                     hasPaused = true
                     change = nil
                     turns[review.index].response += "\nPaused on this Mac. No change applied."
                 }
-            }, checkWarning: review.fields["checkWarning"], second: review.retrySecond, failure: review.retry.map { turns[$0].failure },
+            }, checkWarning: review.fields["checkWarning"], second: review.retrySecond,
+            failure: review.retry.map { turns[$0].failure } ?? review.fields["correctionFailure"],
             unusedReply: review.retry.flatMap { turns[$0].unusedReply },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
-            checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? "",
-            note: review.retry.map { turns[$0].message } ?? "", diffOnly: review.diffOnly)
+            checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? review.fields["checkExcerpt"] ?? "",
+            note: review.retry.map { turns[$0].message } ?? review.fields["correctionNote"] ?? "", diffOnly: review.diffOnly)
         }
         .sheet(isPresented: $pickingExcerpts) {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }

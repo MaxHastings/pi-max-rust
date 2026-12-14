@@ -33,15 +33,6 @@ final class ReviewQuit: NSObject, NSApplicationDelegate, ObservableObject {
         alert.informativeText = "Close the check or request first so you can decide what to keep."
         alert.runModal()
     }
-
-    func warnBeforeLeaving() {
-        let alert = NSAlert()
-        alert.messageText = "Quit without saving this review?"
-        alert.informativeText = "You can’t save a retired proposal or unsent correction. Quitting will lose this review and any unsaved feedback."
-        alert.addButton(withTitle: "Keep working")
-        alert.addButton(withTitle: "Quit without saving").hasDestructiveAction = true
-        if alert.runModal() == .alertSecondButtonReturn { finish() }
-    }
 }
 
 enum PauseAction: Identifiable {
@@ -49,11 +40,37 @@ enum PauseAction: Identifiable {
     var id: Self { self }
 }
 
+private struct CorrectionPreview: View {
+    let fields: Fields
+
+    var body: some View {
+        if let file = fields["correctionFile"] {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: "Correction · " + file).bold()
+                if let reason = fields["correctionFailure"] {
+                    Text("Previous proposal retired. A new correction is required.").foregroundStyle(.orange)
+                    Text(verbatim: reason)
+                }
+                if fields["diffOnly"] == "yes" {
+                    Text("Limited to the diff and its context").foregroundStyle(.secondary)
+                }
+                Text(verbatim: fields["correctionNote"] ?? "")
+                if let excerpt = fields["checkExcerpt"], !excerpt.isEmpty {
+                    Text("Selected check output · may be stale").bold()
+                    Text(verbatim: excerpt).font(.caption.monospaced())
+                }
+                Divider()
+            }.font(.callout).textSelection(.enabled)
+        }
+    }
+}
+
 struct PauseReview: View {
     let action: PauseAction
     let leave: () -> Void
     let root: String
     let fields: Fields
+    let correction: Fields
     let turn: String
     let conversation: String
     let history: String
@@ -61,10 +78,18 @@ struct PauseReview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var status: Fields = [:]
     @State private var includeEarlier = false
+    @State private var keepExcerpt = false
     @State private var error = ""
 
     private var transcript: String { includeEarlier ? conversation : turn }
     private var occupied: Bool { status["occupied"] == "yes" }
+
+    private var selectedCorrection: Fields {
+        var selected = correction
+        if !keepExcerpt { selected["checkExcerpt"] = nil }
+        selected["keepExcerpt"] = keepExcerpt ? "yes" : "no"
+        return selected
+    }
 
     private var saveTitle: String {
         if action == .quit { return occupied ? "Replace paused review and quit" : "Save and quit" }
@@ -79,11 +104,15 @@ struct PauseReview: View {
             if conversation != turn {
                 Toggle("Include earlier conversation turns", isOn: $includeEarlier)
             }
+            if let excerpt = correction["checkExcerpt"], !excerpt.isEmpty {
+                Toggle("Also keep selected check output on this Mac", isOn: $keepExcerpt)
+            }
             ScrollView {
+                CorrectionPreview(fields: selectedCorrection)
                 Text(verbatim: transcript).font(.callout).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.padding(8).background(.background)
-            Text("Reopening requires the same original files. Earlier file access, model context and approvals expire. Unsaved correction drafts are excluded.").font(.callout)
+            Text("Reopening requires the same original files. Earlier file access, model context and approvals expire. Sending a correction requires a fresh review.").font(.callout)
             if occupied { Text("This replaces the other paused review for this project.").foregroundStyle(.orange) }
             if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
             HStack {
@@ -93,9 +122,10 @@ struct PauseReview: View {
                 Spacer()
                 Button(action == .quit ? "Keep reviewing" : "Back") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(saveTitle) {
-                    let result = call(["op":"pause_review", "root":root, "review":fields["review"] ?? "",
-                                       "revision":status["revision"] ?? "", "replace":occupied ? "yes" : "no",
-                                       "transcript":transcript, "history":history])
+                    let input = ["op":"pause_review", "root":root, "review":fields["review"] ?? "",
+                                 "revision":status["revision"] ?? "", "replace":occupied ? "yes" : "no",
+                                 "transcript":transcript, "history":history]
+                    let result = call(input.merging(selectedCorrection) { original, _ in original })
                     if let issue = result["error"] { error = issue }
                     else if action == .quit { leave() }
                     else { finish() }
@@ -128,6 +158,7 @@ struct OpenPausedReview: View {
             Text("Paused review").font(.title2.bold())
             Text(verbatim: saved["files"] ?? "").font(.headline.monospaced()).textSelection(.enabled)
             ScrollView {
+                CorrectionPreview(fields: saved)
                 Text(verbatim: saved["transcript"] ?? "").font(.callout).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.padding(8).background(.background)

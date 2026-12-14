@@ -84,6 +84,93 @@ struct Paused {
     transcript: String,
     history: String,
     unresolved: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    correction: Option<Correction>,
+}
+
+// A saved correction is input for the editor only. Neither the attachment
+// nor the note is part of an edit prompt until a fresh preview is requested.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Correction {
+    second: bool,
+    diff_only: bool,
+    note: String,
+    excerpt: String,
+    state: CorrectionState,
+}
+
+// Require an explicit state on disk. A missing failure field must never
+// turn a rejected draft back into a current proposal.
+#[derive(Serialize, Deserialize)]
+enum CorrectionState {
+    Unsent,
+    Retired(String),
+}
+
+impl Correction {
+    fn capture(review: &Review, input: &Value) -> Result<Option<Self>, String> {
+        let Some(member) = input["correctionMember"].as_str() else {
+            return if review.retired {
+                Err("Save the correction with this retired draft.".into())
+            } else {
+                Ok(None)
+            };
+        };
+        let second = member != review.id.to_string();
+        if second
+            && !review
+                .related
+                .as_ref()
+                .is_some_and(|r| r.id.to_string() == member)
+        {
+            return Err("Review the correction target again.".into());
+        }
+        let state = match (review.retired, input.get("correctionFailure")) {
+            (false, None) => CorrectionState::Unsent,
+            (true, Some(Value::String(reason))) => CorrectionState::Retired(reason.clone()),
+            _ => return Err("Review the correction status again.".into()),
+        };
+        let correction = Self {
+            second,
+            diff_only: input["diffOnly"] == "yes",
+            note: input["correctionNote"].as_str().ok_or(INVALID)?.into(),
+            excerpt: if input["keepExcerpt"] == "yes" {
+                input["checkExcerpt"].as_str().ok_or(INVALID)?.into()
+            } else {
+                String::new()
+            },
+            state,
+        };
+        if !correction.valid() {
+            return Err(
+                "Check the correction and output for unsupported characters or excessive length."
+                    .into(),
+            );
+        }
+        Ok(Some(correction))
+    }
+
+    fn valid(&self) -> bool {
+        let valid = |s: &str| s.len() <= 64 * 1024 && displayable(s);
+        valid(&self.note)
+            && valid(&self.excerpt)
+            && match &self.state {
+                CorrectionState::Unsent => true,
+                CorrectionState::Retired(reason) => valid(reason) && !reason.trim().is_empty(),
+            }
+    }
+
+    fn show(&self, fields: &mut Value, file: &str) {
+        fields["correctionFile"] = json!(file);
+        fields["correctionSecond"] = json!(if self.second { "yes" } else { "no" });
+        fields["diffOnly"] = json!(if self.diff_only { "yes" } else { "no" });
+        fields["correctionNote"] = json!(self.note);
+        fields["checkExcerpt"] = json!(self.excerpt);
+        if let CorrectionState::Retired(reason) = &self.state {
+            fields["correctionFailure"] = json!(reason);
+        }
+    }
 }
 
 fn project(root: &Path) -> Result<(u64, u64), String> {
@@ -134,8 +221,7 @@ pub(in crate::desktop) fn handle(
     };
     if op == "pause_review" {
         let review = active.as_ref().ok_or("No review to pause.")?;
-        if review.retired
-            || input["review"].as_str() != Some(review.id.to_string().as_str())
+        if input["review"].as_str() != Some(review.id.to_string().as_str())
             || root != review.target.root
             || (occupied && input["replace"] != "yes")
         {
@@ -150,6 +236,7 @@ pub(in crate::desktop) fn handle(
             );
         }
         let paused = Paused {
+            correction: Correction::capture(review, input)?,
             project: project(root)?,
             files: std::iter::once(review)
                 .chain(review.related.as_deref())
@@ -194,10 +281,20 @@ pub(in crate::desktop) fn handle(
         .map(|d| d.file.as_str())
         .collect::<Vec<_>>()
         .join("\n");
+    let mut context = json!({"transcript":paused.transcript, "history":paused.history});
+    if let Some(correction) = &paused.correction {
+        let file = paused
+            .files
+            .get(usize::from(correction.second))
+            .filter(|_| correction.valid())
+            .ok_or(INVALID)?;
+        correction.show(&mut context, &file.file);
+    }
     if op == "inspect_paused" {
-        return Ok(
-            json!({"revision":record.revision,"files":names,"transcript":paused.transcript,"history":paused.history,"location":path}),
-        );
+        context["revision"] = json!(record.revision);
+        context["files"] = json!(names);
+        context["location"] = json!(path);
+        return Ok(context);
     }
     if op != "resume_paused"
         || input["files"] != names
@@ -215,9 +312,15 @@ pub(in crate::desktop) fn handle(
         .iter()
         .map(|s| label(s))
         .collect::<Result<BTreeSet<_>, _>>()?;
+    // Pair first, then retire the joint review. A fresh review ID alone
+    // must not revive the rejected proposal or clear its check reminder.
+    review.retired = paused
+        .correction
+        .is_some_and(|draft| matches!(draft.state, CorrectionState::Retired(_)));
     let mut fields = review.fields();
-    fields["transcript"] = json!(paused.transcript);
-    fields["history"] = json!(paused.history);
+    if let Value::Object(context) = context {
+        fields.as_object_mut().ok_or(INVALID)?.extend(context);
+    }
     // Moving back to memory consumes the slot once, after both files
     // validate. Another window cannot revive the same review after discard.
     save("")?;
@@ -236,6 +339,134 @@ mod tests {
             .review(r#"{"first":1,"last":1,"lines":["after"]}"#)
             .unwrap()
     }
+    #[test]
+    fn incomplete_correction_state_is_never_an_unsent_draft() {
+        let data = json!({"second":false,"diff_only":true,"note":"fix","excerpt":""});
+        assert!(serde_json::from_value::<Correction>(data).is_err());
+    }
+
+    #[test]
+    fn paused_retry_keeps_both_drafts_retired_until_a_new_correction() {
+        for retry in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let profile = root.join("private");
+            let mut pair = draft(&root, "a").with_related(draft(&root, "b")).unwrap();
+            pair.target.task_files = Some("expired grant".into());
+            pair.failed_checks.insert(CheckedInputs::PROJECT);
+            let second = pair.related.as_ref().unwrap().id.to_string();
+            pair.select_correction(Some(&second)).unwrap();
+            let _ = pair.retire("earlier attempt".into());
+            let mut active = Some(pair);
+            let call = |a: &mut Option<Review>, v: Value| handle(&profile, &root, a, &v);
+            let status = call(&mut active, json!({"op":"paused_status"})).unwrap();
+            let mut save = json!({"op":"pause_review","revision":status["revision"],
+                "review":active.as_ref().unwrap().fields()["review"], "transcript":"task", "history":"one failure"});
+            // Dropping correction state cannot make a retired draft current again.
+            assert!(call(&mut active, save.clone()).is_err());
+            save["correctionMember"] = json!("other");
+            save["correctionNote"] = json!("fix this");
+            save["correctionFailure"] = json!("stream stopped");
+            save["diffOnly"] = json!("yes");
+            save["checkExcerpt"] = json!("selected error");
+            save["keepExcerpt"] = json!("yes");
+            assert!(call(&mut active, save.clone()).is_err());
+            save["correctionMember"] = json!(second);
+            call(&mut active, save).unwrap();
+            let path = status["location"].as_str().unwrap();
+            let record = fs::read_to_string(path).unwrap();
+            for secret in ["expired grant", "earlier attempt", "unsent output"] {
+                assert!(!record.contains(secret));
+            }
+            let mut open = call(&mut active, json!({"op":"inspect_paused"})).unwrap();
+            assert_eq!(open["correctionFile"], "b");
+            assert_eq!(open["checkExcerpt"], "selected error");
+            open["op"] = json!("resume_paused");
+            fs::write(root.join("a"), "local work").unwrap();
+            assert!(call(&mut active, open.clone()).is_err());
+            assert_eq!(fs::read_to_string(path).unwrap(), record);
+            fs::write(root.join("a"), "before\nunchanged\n").unwrap();
+            let mut restored = call(&mut active, open).unwrap();
+            assert_eq!(restored["correctionFailure"], "stream stopped");
+            assert_eq!(restored["correctionNote"], "fix this");
+            assert_eq!(restored["correctionSecond"], "yes");
+            assert_eq!(restored["diffOnly"], "yes");
+            assert!(restored.get("taskFiles").is_none());
+            let mut pair = active.take().unwrap();
+            let id = pair.id.to_string();
+            assert!(pair.test_copy(&id, &root, "project").is_err());
+            restored["approveBoth"] = json!("yes");
+            if !retry {
+                assert!(pair.apply(&restored).is_err());
+                assert_eq!(
+                    fs::read_to_string(root.join("b")).unwrap(),
+                    "before\nunchanged\n"
+                );
+                continue;
+            }
+            let new_second = pair.related.as_ref().unwrap().id.to_string();
+            assert_ne!(second, new_second);
+            assert!(pair.select_correction(Some(&second)).is_err());
+            pair.select_correction(Some(&new_second)).unwrap();
+            let prompt = pair.revision(&id, "new request", "").unwrap();
+            for private in [
+                "selected error",
+                "fix this",
+                "stream stopped",
+                "one failure",
+            ] {
+                assert!(!prompt.contains(private));
+            }
+            let next = pair
+                .retire("new request".into())
+                .review_correction("<<<<<<< SEARCH\nafter\n=======\ncorrected\n>>>>>>> REPLACE")
+                .unwrap();
+            pair.accept_correction(next).unwrap();
+            assert_ne!(pair.id.to_string(), id);
+            assert!(pair.check_warning().is_some());
+            let mut fresh = pair.fields();
+            fresh["approveBoth"] = json!("yes");
+            pair.apply(&fresh).unwrap();
+            assert_eq!(
+                fs::read_to_string(root.join("a")).unwrap(),
+                "after\nunchanged\n"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("b")).unwrap(),
+                "corrected\nunchanged\n"
+            );
+        }
+    }
+
+    #[test]
+    fn unsent_correction_omits_check_output_without_a_separate_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("private");
+        let mut active = Some(draft(&root, "a"));
+        let status = handle(&profile, &root, &mut active, &json!({"op":"paused_status"})).unwrap();
+        let id = active.as_ref().unwrap().id.to_string();
+        let save = json!({"op":"pause_review","revision":status["revision"],"review":id,
+            "transcript":"task", "history":"","correctionMember":id,"correctionNote":"new note",
+            "checkExcerpt":"not selected"});
+        handle(&profile, &root, &mut active, &save).unwrap();
+        let record = fs::read_to_string(status["location"].as_str().unwrap()).unwrap();
+        assert!(!record.contains("not selected"));
+        let mut open = handle(
+            &profile,
+            &root,
+            &mut active,
+            &json!({"op":"inspect_paused"}),
+        )
+        .unwrap();
+        assert_eq!(open["correctionNote"], "new note");
+        assert!(open.get("correctionFailure").is_none());
+        open["op"] = json!("resume_paused");
+        let result = handle(&profile, &root, &mut active, &open).unwrap();
+        assert_eq!(result["correctionNote"], "new note");
+        assert!(!active.unwrap().retired);
+    }
+
     #[test]
     fn move_pair_once_with_history_without_permissions_or_results() {
         let dir = tempfile::tempdir().unwrap();

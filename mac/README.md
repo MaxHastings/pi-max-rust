@@ -664,14 +664,23 @@ original hashes, the request, explanations, earlier feedback, historical
 check summaries, outstanding checks and the displayed transcript. This
 can contain private source even for a focused edit. The default transcript
 covers this turn. Earlier turns are optional. Review the text before saving.
-No raw lookup cache, model context, task permissions or unsent correction
-draft is saved. Saving over another paused review requires explicit replacement.
+Raw lookup caches, model context and task permissions are excluded.
+Saving over another paused review requires explicit replacement.
+
+If you're correcting a proposal, the preview includes your current note,
+the file it targets and any failure or stop message. The diff limit follows
+your note. **Also keep selected check output on this Mac** adds the excerpt
+you selected from the check. This starts off each time, even after reopening.
+Any text you paste into the note itself will be saved with the note.
+Reopening fills the correction editor. Check the excerpt for stale or
+sensitive details before choosing whether to send it. A stopped or failed
+revision leaves the earlier proposal retired. Only a successful new
+correction can return it to review for testing and approval.
 
 Use the app menu’s **Quit** or ⌘Q with a proposal open to see the same
 preview. Choose **Keep reviewing**, **Quit without saving** or **Save and quit**.
-A failed save leaves the review open. If a check, correction or another request is open
-over the proposal, return to the review first. Unsaved feedback and retired
-proposals cannot be paused. This protection applies only to pending reviews.
+A failed save leaves the review open. If a check or request preview is open
+over the proposal, return to the review first. This protection applies only to pending reviews.
 Live requests and conversations alone remain in memory. A forced quit
 bypasses the preview.
 
