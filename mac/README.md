@@ -14,7 +14,16 @@ text. Chat, Build and Maintain have no write or command tools.
 
 ## Saving and continuing conversations
 
-Open **Project conversations** with the history button next to Conversation.
+Use **New thread** (⌘N) to work on a separate question or task in the
+same project. The history button next to the thread number opens
+**Project conversations**. Switch to an open thread there to return to
+its transcript, draft and reply context. Direction and plan belong to
+the project. An old answer can refer to an earlier version of either.
+Check the next request before sending. Finish the current request or
+review before switching. Only one thread can run at a time.
+
+Open threads live in memory until you change projects or quit. To keep
+material for later, choose the current thread in **Project conversations**.
 Name a snapshot and select the turns to keep. An unsent workspace draft
 has its own checkbox. Check the displayed text for sensitive data, including
 diffs, output, filenames and pasted evidence. **Save selected locally**

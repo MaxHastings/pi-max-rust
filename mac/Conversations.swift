@@ -10,6 +10,9 @@ struct ConversationLibrary: View {
     let root: String
     let current: [String]
     let draft: String
+    let active: Int
+    let threads: [(id: String, number: Int, title: String)]
+    let switchThread: (String) -> Void
     let restore: (String) -> Void
     let ask: (String, String) -> Void
     let startTask: (InvestigationSheet.Request) -> Void
@@ -97,8 +100,17 @@ struct ConversationLibrary: View {
     private var picker: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Button("Current session") { choose(nil) }
+                Text("Open threads").font(.headline)
+                Button("New thread") { switchThread("new") }
+                Button("Current thread \(active)") { choose(nil) }
+                ForEach(threads, id: \.id) { thread in
+                    Button { switchThread(thread.id) } label: {
+                        Text(verbatim: thread.title).multilineTextAlignment(.leading).lineLimit(3)
+                    }.buttonStyle(.plain).accessibilityLabel("Switch to thread \(thread.number)")
+                }
+                Text("Open threads stay in memory until you change projects or quit.").font(.caption).foregroundStyle(.secondary)
                 Divider()
+                Text("Saved on this Mac").font(.headline)
                 ForEach(titles.indices.reversed(), id: \.self) { i in
                     Button { choose(i) } label: {
                         Text(verbatim: titles[i]).multilineTextAlignment(.leading)

@@ -8,6 +8,7 @@ mod investigation;
 mod outline;
 mod plan;
 mod syntax;
+mod threads;
 use crate::chat::stream::Reply;
 use crate::{chat, inspect_project, proposal, read_project_goal, save_project_goal, Intent};
 use serde_json::{json, Value};
@@ -22,11 +23,11 @@ use std::{
 struct Session {
     check: Option<check::Run>,
     check_preview: Option<Value>,
-    applied: std::collections::HashMap<String, edit::Applied>,
+    thread: threads::Thread,
+    threads: threads::Threads,
     preview: Option<String>,
     investigation: Option<investigation::Pending>,
     catalog: Option<investigation::catalog::Catalog>,
-    last_task: Option<investigation::TaskRecord>,
     reconsider: Option<String>,
     edit: Option<edit::Edit>,
     lookup_scope: Option<String>,
@@ -35,7 +36,6 @@ struct Session {
     correction_sources: Option<investigation::Snapshot>,
     review: Option<edit::Review>,
     fresh: bool,
-    conversation: Option<String>,
     running: Option<Arc<()>>,
     steering: Option<investigation::Steering>,
     receiving: bool,
@@ -118,7 +118,7 @@ impl Session {
     fn accept_correction(&mut self, revised: edit::Review) -> Result<Value, String> {
         let prior = self.review.as_mut().ok_or("No pending file change.")?;
         prior.accept_correction(revised)?;
-        self.conversation = None;
+        self.thread.conversation = None;
         Ok(prior.fields())
     }
 
@@ -148,7 +148,7 @@ impl Session {
             "\n\n<assistant_reply>\n{}\n</assistant_reply>",
             proposal::escape_prompt_text(reply)
         ));
-        self.conversation = Some(prompt);
+        self.thread.conversation = Some(prompt);
     }
 }
 
@@ -199,6 +199,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let op = field("op")?;
     let session = || SESSION.lock().map_err(|_| "Reopen Pi-Max");
     let mut state = session()?;
+    if op == "switch_thread" {
+        return state.switch_thread(input);
+    }
     if op == "progress" {
         let mut progress = json!({"delta":std::mem::take(&mut state.delta),
                   "evidence":std::mem::take(&mut state.investigation_request),
@@ -328,6 +331,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 }),
                 (id, "") => Some(check::Reference::Applied(
                     state
+                        .thread
                         .applied
                         .get(id)
                         .ok_or("Reopen the applied change first.")?
@@ -400,6 +404,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         let id = field("scope")?;
         let task = state
+            .thread
             .last_task
             .as_ref()
             .filter(|task| task.id == id)
@@ -464,6 +469,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 return Err("Finish reviewing the current request first.".into());
             }
             let task = state
+                .thread
                 .last_task
                 .as_ref()
                 .filter(|task| task.id == id)
@@ -508,6 +514,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         let rows = if let Some(id) = input["carry"].as_str().filter(|id| !id.is_empty()) {
             state
+                .thread
                 .last_task
                 .as_ref()
                 .filter(|task| task.id == id)
@@ -523,6 +530,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 return Err("Review a draft without old excerpts.".into());
             }
             let task = state
+                .thread
                 .last_task
                 .as_ref()
                 .filter(|task| input["refresh"] == task.id && input["scope"] == "")
@@ -563,6 +571,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             let id = field("taskFiles")?;
             let root = review.task_root(id)?.to_owned();
             let files = state
+                .thread
                 .last_task
                 .as_ref()
                 .filter(|task| task.id == id)
@@ -598,7 +607,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let (result, applied) = review
             .ok_or("No pending file change.")?
             .apply_in(input, &profile)?;
-        state.applied.insert(applied.id.clone(), applied);
+        state.thread.applied.insert(applied.id.clone(), applied);
         return Ok(result);
     }
     if op == "cancel" {
@@ -615,6 +624,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if op == "reply" {
         let history = state
+            .thread
             .conversation
             .as_deref()
             .ok_or("Start a new Build or Maintain request.")?;
@@ -743,7 +753,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                     fields
                 }
                 Ok((reply, review)) => {
-                    state.conversation = None;
+                    state.thread.conversation = None;
                     if !repairing {
                         state.review = review;
                     }
@@ -758,7 +768,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 {
                     let record = pending.into_record();
                     reply["taskEvidence"] = json!(record.id);
-                    state.last_task = Some(record);
+                    state.thread.last_task = Some(record);
                 }
             }
             return Ok(reply);
@@ -815,7 +825,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 Ok(review) => {
                     let fields = review.fields();
                     state.review = Some(review);
-                    state.conversation = None;
+                    state.thread.conversation = None;
                     fields
                 }
                 Err(error) => json!({"error":error}),
@@ -834,13 +844,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         if let Some(id) = reconsider {
             let task = state
+                .thread
                 .last_task
                 .as_mut()
                 .filter(|task| task.id == id)
                 .ok_or("Task evidence expired.")?;
             let mut result = task.evidence.reconsider(&prompt, &reply)?;
             result["taskEvidence"] = json!(id);
-            state.conversation = None;
+            state.thread.conversation = None;
             return Ok(result);
         }
         state.finish(prompt, &reply);
@@ -947,7 +958,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 "none" => plan.select(&root, None, false)?,
                 id => plan.select(
                     &root,
-                    Some(state.applied.get(id).ok_or("Applied change unavailable.")?),
+                    Some(
+                        state
+                            .thread
+                            .applied
+                            .get(id)
+                            .ok_or("Applied change unavailable.")?,
+                    ),
                     input["rememberInputs"] == "yes",
                 )?,
             }
@@ -962,11 +979,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     .map_err(|e| e.to_string())?;
     if op == "load" {
-        state.last_task = None;
-        state.applied.clear();
+        let thread = state.open_threads(&root)?;
+        return Ok(json!({"text":goal.text,"revision":goal.revision,"thread":thread}));
     }
-    if matches!(op, "load" | "save") {
-        state.conversation = None;
+    if op == "save" {
+        state.thread.conversation = None;
         return Ok(json!({"text":goal.text,"revision":goal.revision}));
     }
     if URL.is_empty() || MODEL.is_empty() {
@@ -1085,14 +1102,14 @@ mod tests {
         let old = Arc::new(());
         let mut state = Session {
             running: Some(old.clone()),
-            conversation: Some("completed".into()),
             ..Default::default()
         };
+        state.thread.conversation = Some("completed".into());
         assert!(state.update(&old, "partial"));
         state.stop();
         assert!(state.delta.is_empty());
         assert!(!state.receiving);
-        assert_eq!(state.conversation.as_deref(), Some("completed"));
+        assert_eq!(state.thread.conversation.as_deref(), Some("completed"));
         let new = Arc::new(());
         state.running = Some(new.clone());
         assert!(!state.owns(&old));
@@ -1104,10 +1121,10 @@ mod tests {
     #[test]
     fn questions_never_import_a_previous_turn_or_require_a_goal() {
         let mut state = Session {
-            conversation: Some("private plan".into()),
             fresh: true,
             ..Default::default()
         };
+        state.thread.conversation = Some("private plan".into());
         assert!(question("   ").is_err());
         let prompt = question("What does </question> mean?").unwrap();
         assert_eq!(prompt.matches("</question>").count(), 1);
@@ -1115,7 +1132,7 @@ mod tests {
         assert!(!prompt.contains("Task:"));
         state.preview(prompt.clone()).unwrap();
         state.finish(prompt, "A closing tag.");
-        let next = continuation(state.conversation.as_deref().unwrap(), "Show me.").unwrap();
+        let next = continuation(state.thread.conversation.as_deref().unwrap(), "Show me.").unwrap();
         assert!(!next.contains("private plan"));
         assert!(next.contains("A closing tag."));
         assert!(next.contains("Show me."));
@@ -1400,12 +1417,15 @@ mod tests {
             ..Default::default()
         };
         s.finish("original names".into(), "Which format?");
-        let first =
-            continuation(s.conversation.as_ref().unwrap(), "plain </caller_answer>").unwrap();
+        let first = continuation(
+            s.thread.conversation.as_ref().unwrap(),
+            "plain </caller_answer>",
+        )
+        .unwrap();
         assert!(!first.contains("plain </caller_answer>"));
         s.fresh = false;
         s.finish(first, "Use an index.");
-        let second = continuation(s.conversation.as_ref().unwrap(), "Why?").unwrap();
+        let second = continuation(s.thread.conversation.as_ref().unwrap(), "Why?").unwrap();
         for part in [
             "original names",
             "Which format?",

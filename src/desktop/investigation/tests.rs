@@ -1894,7 +1894,7 @@ fn task_correction_uses_only_a_fresh_grant_for_its_original_files() {
     {
         let mut state = SESSION.lock().unwrap();
         state.review = review;
-        state.last_task = Some(task.snapshot.into_record(task.rows));
+        state.thread.last_task = Some(task.snapshot.into_record(task.rows));
     }
     let names = json!({"op":"task_files","scope":fields["taskFiles"]});
     assert_eq!(dispatch(&names).unwrap()["names"], "a.txt\nb.txt");
@@ -1922,7 +1922,7 @@ fn task_correction_uses_only_a_fresh_grant_for_its_original_files() {
     let stale = json!({"op":"send","scope":retry["scope"],"prompt":retry["prompt"]});
     assert!(dispatch(&stale).unwrap_err().contains("changed"));
     dispatch(&json!({"op":"cancel"})).unwrap();
-    SESSION.lock().unwrap().last_task = None;
+    SESSION.lock().unwrap().thread.last_task = None;
     assert_eq!(
         fs::read_to_string(root.join("a.txt")).unwrap(),
         "other work"
@@ -2068,7 +2068,7 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
                 swift: false,
             },
         );
-        state.last_task = Some(task.snapshot.into_record(task.rows));
+        state.thread.last_task = Some(task.snapshot.into_record(task.rows));
     }
     let request = json!({"op":"snapshot","purpose":"task","scope":"","root":root,
         "answer":"original intent and new feedback","output":"selected diagnostic",
@@ -2138,7 +2138,7 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
     let stale = json!({"op":"send","scope":renewed["draftScope"],"prompt":renewed["prompt"]});
     assert!(dispatch(&stale).unwrap_err().contains("changed"));
     dispatch(&json!({"op":"cancel"})).unwrap();
-    SESSION.lock().unwrap().last_task = None;
+    SESSION.lock().unwrap().thread.last_task = None;
     assert_eq!(
         fs::read_to_string(root.join("a.txt")).unwrap(),
         "later edit"

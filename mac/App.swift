@@ -447,6 +447,21 @@ private struct ReviewEditor: View {
     }
 }
 
+// Presentation state travels with the Rust thread. Drafts, provider context,
+// task evidence and write receipts stay behind the bridge.
+private struct ThreadViewState {
+    let number: Int
+    let turns: [Turn]
+    let newQuestion: Bool
+    let includePlan: Bool
+    let recentFiles: [String]
+
+    var title: String {
+        let sample = turns.first?.message.split(separator: "\n").first.map { String($0.prefix(48)) } ?? "No messages"
+        return "Thread \(number) · \(sample)"
+    }
+}
+
 private struct Workspace: View {
     @EnvironmentObject private var quit: ReviewQuit
     @AppStorage("lastProject") private var lastProject = ""
@@ -504,6 +519,9 @@ private struct Workspace: View {
     @State private var unfinishedSave = false
     @State private var recoveringSave = false
     @State private var conversations = false
+    @State private var threadID = ""
+    @State private var threadNumber = 1
+    @State private var otherThreads: [String: ThreadViewState] = [:]
     @State private var hasPaused = false
     @State private var openingPaused = false
     @State private var restored: ChangeReview?
@@ -539,6 +557,9 @@ private struct Workspace: View {
         hasPaused = paused["occupied"] == "yes"
         plan = call(["op": "read_plan", "root": path])
         root = path
+        threadID = result["thread"] ?? ""
+        threadNumber = 1
+        otherThreads = [:]
         lastProject = path
         guidance = ""
         saved = result["text"] ?? ""
@@ -556,15 +577,47 @@ private struct Workspace: View {
         error = recovery["error"] ?? paused["error"] ?? ""
     }
 
+    private func switchThread(_ target: String) {
+        guard !busy, !editingFile, target == "new" || otherThreads[target] != nil else { return }
+        let result = call(["op":"switch_thread", "current":threadID, "target":target, "draft":answer, "root":root])
+        conversations = false
+        guard let next = result["thread"], let draft = result["draft"] else {
+            error = result["error"] ?? "Could not open this thread."
+            return
+        }
+        otherThreads[threadID] = ThreadViewState(number: threadNumber, turns: turns,
+            newQuestion: newQuestion, includePlan: includePlan, recentFiles: recentFiles)
+        let restored = otherThreads.removeValue(forKey: next)
+        threadID = next
+        threadNumber = restored?.number ?? otherThreads.count + 1
+        turns = restored?.turns ?? []
+        recentFiles = restored?.recentFiles ?? []
+        answer = draft
+        canReply = result["canReply"] == "yes"
+        newQuestion = restored?.newQuestion ?? false
+        includePlan = restored?.includePlan ?? false
+        error = ""
+        following = true
+        scroll.scrollTo(edge: .bottom)
+    }
+
     private func choose() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Open project"
-        if panel.runModal() == .OK, let folder = panel.url {
-            load(folder.resolvingSymlinksInPath().path)
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let path = folder.resolvingSymlinksInPath().path
+        if !otherThreads.isEmpty || !turns.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Leave open threads?"
+            alert.informativeText = "Opening a project closes all threads and drafts in this window. Save any turns or drafts you want to keep in Project conversations first."
+            alert.addButton(withTitle: "Stay")
+            alert.addButton(withTitle: "Open project")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        load(path)
     }
 
     private func save() {
@@ -1262,18 +1315,22 @@ private struct Workspace: View {
                     planSection
                 }
                 Spacer(minLength: 0)
-                Text("This Mac remembers your last folder, Direction and plans. Save selected turns in Conversations or pause a review before leaving.")
+                Text("Open threads and drafts last until you leave this project or quit. Save selected turns in Project conversations or pause a review.")
                     .font(.caption).foregroundStyle(.secondary)
             }.disabled(busy || editingFile || !answer.isEmpty).padding(22).frame(width: 310).background(.bar)
             Divider()
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    Text("Conversation").font(.title2.bold())
+                    Text(root.isEmpty ? "Conversation" : "Thread \(threadNumber)").font(.title2.bold())
                     if !root.isEmpty {
                         Button { conversations = true } label: {
                             Image(systemName: "clock.arrow.circlepath")
-                        }.accessibilityLabel("Project conversations").help("Save or open project conversations")
+                        }.accessibilityLabel("Project conversations").help("Switch threads or save a conversation")
                         .disabled(busy || editingFile)
+                        Button { switchThread("new") } label: {
+                            Image(systemName: "square.and.pencil")
+                        }.accessibilityLabel("New thread").help("New thread in this project")
+                        .keyboardShortcut("n").disabled(busy || editingFile)
                     }
                     Spacer()
                     if plan["path"] != nil && turns.contains(where: \.sessionEntry) {
@@ -1318,7 +1375,9 @@ private struct Workspace: View {
         }
         .sheet(isPresented: $conversations) {
             ConversationLibrary(root: root, current: turns.map(\.localTranscript), draft: answer,
-                                restore: { text in
+                                active: threadNumber,
+                                threads: otherThreads.sorted { $0.value.number > $1.value.number }.map { ($0.key, $0.value.number, $0.value.title) },
+                                switchThread: switchThread, restore: { text in
                 conversations = false
                 includePlan = false
                 newQuestion = true
