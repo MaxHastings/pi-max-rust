@@ -24,6 +24,7 @@ pub(in crate::desktop) struct Pending {
     pub rechecks: std::collections::BTreeSet<&'static str>,
     pub(super) draft: Option<Draft>,
     pub(super) iterative: bool,
+    pub steering: Option<super::Steering>,
     pub(super) initial: Option<String>,
     pub(super) staged: std::collections::BTreeMap<usize, super::agent::Change>,
 }
@@ -65,6 +66,7 @@ impl Pending {
             rows,
             rechecks: Default::default(),
             retry_interrupted: false,
+            steering: None,
             initial: None,
             staged: Default::default(),
             iterative: details["iterative"] == "yes",
@@ -80,6 +82,13 @@ impl Pending {
 
     pub fn accepts(&self, scope: &str) -> bool {
         (!self.iterative && self.snapshot.matches(scope)) || self.accepts_draft(scope)
+    }
+
+    pub fn enable_steering(&mut self, scope: &str) -> Option<super::Steering> {
+        if self.iterative && self.accepts_draft(scope) {
+            self.steering = Some(super::Steering::new(scope));
+        }
+        self.steering.clone()
     }
 
     pub fn accepts_draft(&self, scope: &str) -> bool {

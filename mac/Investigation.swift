@@ -362,7 +362,7 @@ struct InvestigationSheet: View {
                 if working {
                     let seconds = review["seconds"] ?? "0"
                     let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
-                    Text("Qwen can search, read and revise \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. No commands or writes. An interruption can leave earlier edits for review. Test or apply only after review.")
+                    Text("Qwen can search, read and revise \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. Pause to redirect or review early. Guidance is shared in subsequent requests. No commands or writes. Interrupted drafts can reach review.")
                     if review["resuming"] == "yes" {
                         Text("Starting with unapproved drafts. Inspect the originals, draft contents and first request below. Only a new review can approve a change.").bold()
                     }

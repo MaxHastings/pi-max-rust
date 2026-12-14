@@ -39,7 +39,7 @@ func call(_ input: Fields) -> Fields {
 private struct Turn: Identifiable {
     let id = UUID()
     let label: String
-    let message: String
+    var message: String
     var response = ""
     var failure = ""
     var unusedReply: String?
@@ -51,6 +51,7 @@ private struct Turn: Identifiable {
     var suggestedFile: String?
     var instruction: String?
     var activity = ""
+    var unsentGuidance = ""
     var shared = ""
     var excerpts: [InvestigationExcerpt] = []
     var suggestion: EvidenceSelection?
@@ -519,6 +520,9 @@ private struct Workspace: View {
     @State private var evidence: EvidenceSelection?
     @State private var includePlan = false
     @State private var phase = ""
+    @State private var taskProgress: Fields = [:]
+    @State private var guidance = ""
+    @State private var steeringError = ""
     @State private var canReply = false
     @State private var newQuestion = false
     private var asking: Bool { !canReply || newQuestion }
@@ -536,6 +540,7 @@ private struct Workspace: View {
         plan = call(["op": "read_plan", "root": path])
         root = path
         lastProject = path
+        guidance = ""
         saved = result["text"] ?? ""
         text = saved
         revision = result["revision"] ?? ""
@@ -794,7 +799,7 @@ private struct Workspace: View {
         }
         turns[index].response = ""
         turns[index].failure = "Stopped locally. This turn was excluded from the conversation. Qwen may still finish the request."
-        activeTurn = nil
+        finishTurn(index)
         recoverCorrection(index)
     }
 
@@ -816,6 +821,8 @@ private struct Workspace: View {
         let index = turns.count - 1
         if correction == nil && (question == nil || question == answer) { answer = "" }
         let id = turns[index].id
+        taskProgress = [:]
+        steeringError = ""
         activeTurn = id
         phase = "Waiting for Qwen"
         Task {
@@ -825,6 +832,9 @@ private struct Workspace: View {
                     guard !Task.isCancelled, activeTurn == id else { return }
                     let progress = call(["op": "progress"])
                     phase = progress["phase"] ?? phase
+                    if progress["taskScope"] == scope {
+                        taskProgress = progress.filter { !["delta", "evidence", "phase"].contains($0.key) }
+                    }
                     if scope.isEmpty { turns[index].response += progress["delta"] ?? "" }
                     else {
                         turns[index].activity += progress["delta"] ?? ""
@@ -891,8 +901,15 @@ private struct Workspace: View {
                 canReply = scope.isEmpty
                 newQuestion = false
             }
-            activeTurn = nil
+            finishTurn(index)
         }
+    }
+
+    private func finishTurn(_ index: Int) {
+        turns[index].unsentGuidance = guidance
+        guidance = ""
+        taskProgress = [:]
+        activeTurn = nil
     }
 
     private var conversation: some View {
@@ -954,7 +971,7 @@ private struct Workspace: View {
                                     }
                                     if active {
                                         ProgressView().controlSize(.small)
-                                        Text(["Investigate", "Task"].contains(turn.label) ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
+                                        Text(taskProgress["checkpoint"] != nil ? "Paused" : ["Investigate", "Task"].contains(turn.label) ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
                                     }
                                 }.font(.callout).padding(.top, 5)
                                 if let suggestion = turn.suggestion {
@@ -984,6 +1001,11 @@ private struct Workspace: View {
                                 }
                                 if !turn.activity.isEmpty {
                                     Text(verbatim: turn.activity).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                                if !turn.unsentGuidance.isEmpty {
+                                    DisclosureGroup("Unsent guidance · local only") {
+                                        Text(verbatim: turn.unsentGuidance).textSelection(.enabled)
+                                    }
                                 }
                                 if !turn.shared.isEmpty {
                                     DisclosureGroup("Latest investigation request") {
@@ -1063,6 +1085,51 @@ private struct Workspace: View {
         }
     }
 
+    private func steer(_ operation: String) {
+        guard busy, let scope = taskProgress["taskScope"] else { return }
+        var input = ["op": operation, "scope": scope]
+        input["checkpoint"] = taskProgress["checkpoint"]
+        if operation == "resume_task" { input["guidance"] = guidance }
+        let result = call(input)
+        if let problem = result["error"] { steeringError = problem; return }
+        steeringError = ""
+        taskProgress = [:]
+        if operation == "resume_task" {
+            if let note = result["acceptedGuidance"], let index = turns.indices.last {
+                turns[index].message += note
+            }
+            guidance = ""
+        }
+    }
+
+    private var checkpoint: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(taskProgress["questionPending"] == "yes" ? "Qwen needs input" : "Task paused", systemImage: "pause.circle")
+                    .font(.headline)
+                Spacer()
+                Text((taskProgress["secondsLeft"] ?? "0") + "s left in this task").monospacedDigit()
+            }
+            ScrollView {
+                Text(verbatim: taskProgress["decision"] ?? "").font(.callout.monospaced())
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 145).background(.background)
+            TextField("Clarify or redirect the task…", text: $guidance, axis: .vertical)
+                .lineLimit(1...4).accessibilityLabel("Task guidance")
+            Text("Sending shares this guidance with Qwen for the rest of this task. Files, permissions and time limits stay the same.").font(.caption)
+            if !steeringError.isEmpty { Text(verbatim: steeringError).foregroundStyle(.red) }
+            HStack {
+                Button("Stop reply", action: stopReply).help("Discard this task and its drafts.")
+                Button("End and review") { steer("review_task") }
+                    .help("End without sending guidance. Review any staged edits as unfinished.")
+                Spacer()
+                Button(guidance.isEmpty ? "Continue" : "Send guidance") { steer("resume_task") }
+                    .disabled(taskProgress["questionPending"] == "yes" && guidance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(.borderedProminent)
+            }
+        }.padding(12).background(.bar, in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
             if editingFile && !busy {
@@ -1131,6 +1198,11 @@ private struct Workspace: View {
                 if busy {
                     Button("Stop reply", action: stopReply)
                         .help("Discard this turn locally. The request has already been sent.")
+                    if taskProgress["pausing"] == "yes" {
+                        Text("Pausing after this step…")
+                    } else if taskProgress["taskScope"] != nil {
+                        Button("Pause after step") { steer("pause_task") }
+                    }
                 } else if editingFile {
                     if !checkOutput.isEmpty {
                         Button("Investigate failure…") {
@@ -1230,7 +1302,11 @@ private struct Workspace: View {
                 } else {
                     conversation
                 }
-                if !root.isEmpty { composer }
+                if busy && taskProgress["checkpoint"] != nil {
+                    checkpoint
+                } else if !root.isEmpty {
+                    composer
+                }
                 Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" : asking ? (includePlan ? "New question  ·  Draft and saved plan" : "New question  ·  Draft only") : "Reply includes the current conversation").foregroundStyle(.secondary).font(.caption)
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }

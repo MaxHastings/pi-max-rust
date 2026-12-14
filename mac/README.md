@@ -165,12 +165,22 @@ draft version. After edits, read results for that file expire. Older
 results can also expire to make room for new evidence. Only original
 source excerpts from completed calls can be reused for a later task.
 
+Use **Pause after step** to see the next completed action and any staged
+diffs before another step. A blocker from Qwen also pauses the task. A
+request in progress can finish, fail or use a previously authorized retry.
+The original clock keeps running. **Continue** proceeds unchanged at a
+manual pause. **Send guidance** shares your note with Qwen on subsequent
+requests in this task. The note becomes part of the edit request. It
+cannot authorize more files, commands, time or writes. A question from
+Qwen needs guidance to continue. **End and review** stops further work
+and opens any staged changes as unfinished. **Stop reply** discards them.
+A live pause is in memory only. Closing the app ends the task.
+
 A completed draft opens ordinary review. If a provider error, incomplete
 or ambiguous action or exhausted budget interrupts the task, Native can open the
 last staged edits with an **Unfinished task** warning. These changes
 may address only part of the request. No partial stream or rejected
-edit is included. Stop cancels the whole run. A model response reporting a
-blocker does not produce a review.
+edit is included. Stop cancels the whole run.
 
 Test a copy, inspect both the diff and full proposal, pause for later,
 discard, or approve the exact changes. An unfinished task stays labeled

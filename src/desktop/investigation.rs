@@ -3,6 +3,7 @@
 mod agent;
 pub(super) mod catalog;
 mod draft;
+mod steering;
 use super::{edit::displayable, evidence, Reply};
 use crate::chat::stream::Failure;
 pub(super) use draft::{correction_scope, draft_edit, DraftScope, Pending};
@@ -14,6 +15,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+pub(super) use steering::Steering;
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
 // Folder reads happen before the engineer sees the matching file list.

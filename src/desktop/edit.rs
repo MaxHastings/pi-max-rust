@@ -794,6 +794,10 @@ impl Review {
         &self.proposed.text
     }
 
+    pub(super) fn record_guidance(&mut self, notes: &str) {
+        self.target.instruction.push_str(notes);
+    }
+
     pub(super) fn explain(&mut self, explanation: &str) {
         self.explanation = Some(explanation.into());
     }

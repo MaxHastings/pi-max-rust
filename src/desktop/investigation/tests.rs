@@ -2907,3 +2907,135 @@ fn iterative_output_limit_allows_one_compact_replacement_without_replaying_parti
     assert_eq!(fields["interrupted"], "yes");
     assert_eq!(fields["proposed"], "fn added() {");
 }
+
+// Exercise the actual worker and the UI's separate progress / command path.
+// Always wake a waiting worker if an assertion in the simulated UI fails.
+struct Controller(Steering);
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+impl Controller {
+    fn wait(&self) -> Value {
+        let start = Instant::now();
+        loop {
+            let mut fields = json!({});
+            self.0.progress(&mut fields);
+            if fields["checkpoint"].is_string() {
+                return fields;
+            }
+            assert!(start.elapsed() < Duration::from_secs(4));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn steering_survives_a_question_and_a_draft_without_changing_scope_or_refreshing_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    assert!(task.enable_steering("another grant").is_none());
+    let control = Controller(task.enable_steering(&scope).unwrap());
+    let pause = json!({"scope": scope, "op": "pause_task"});
+    assert!(control
+        .0
+        .command(&json!({"op":"pause_task", "scope":"stale"}))
+        .is_err());
+    let mut requests = Vec::new();
+    let (fields, review) = std::thread::scope(|threads| {
+        let ui = threads.spawn(move || {
+            let question = control.wait();
+            assert_eq!(question["questionPending"], "yes");
+            let mut input = json!({"op":"resume_task","scope":scope,"checkpoint":question["checkpoint"],"guidance":""});
+            assert!(control.0.command(&input).is_err());
+            input["guidance"] = json!("x".repeat(1201));
+            assert!(control.0.command(&input).is_err());
+            input["guidance"] = json!("Use an alias");
+            let accepted = control.0.command(&input).unwrap();
+            assert_eq!(accepted["acceptedGuidance"], "\nEngineer guidance · Use an alias\n");
+            let pending = control.wait();
+            assert!(pending["decision"].as_str().unwrap().contains("+fn added()"));
+            assert!(control.0.command(&input).is_err());
+            input["checkpoint"] = pending["checkpoint"].clone();
+            input["guidance"] = json!("Keep the name");
+            control.0.command(&input).unwrap();
+            control
+        });
+        let mut replies = [LOOK, r#"{"blocked":"Which name?"}"#, STAGE, STAGE, FINISH].into_iter();
+        let gate = task.steering.clone().unwrap();
+        let result = task.run(&prompt, pause["scope"].as_str().unwrap(), |text, _, _| {
+            requests.push(text.to_owned());
+            if requests.len() == 3 {
+                gate.command(&pause).unwrap();
+            }
+            Ok(replies.next().unwrap().into())
+        });
+        gate.stop();
+        ui.join().unwrap();
+        result.unwrap()
+    });
+    assert!(!requests[1].contains("Use an alias"));
+    assert!(requests[2].contains("Which name?") && requests[2].contains("Use an alias"));
+    assert!(requests[3].contains("Keep the name"));
+    assert!(requests[4].contains("Edit rejected"));
+    assert!(fields["instruction"]
+        .as_str()
+        .unwrap()
+        .contains("Use an alias"));
+    assert!(fields["instruction"]
+        .as_str()
+        .unwrap()
+        .contains("Keep the name"));
+    assert!(review.is_some());
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+}
+
+#[test]
+fn stopping_or_ending_a_paused_draft_does_not_send_or_write_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    for stop in [true, false] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let gate = task.enable_steering(&scope).unwrap();
+        let control = Controller(gate.clone());
+        let result = std::thread::scope(|threads| {
+            let ui = threads.spawn(move || {
+                let pending = control.wait();
+                if !stop {
+                    control.0.command(&json!({"op":"review_task","scope":pending["taskScope"],"checkpoint":pending["checkpoint"]})).unwrap();
+                }
+            });
+            let mut replies = [LOOK, STAGE].into_iter();
+            let result = task.run(&prompt, &scope, |_, _, _| {
+                let next = replies.next().unwrap();
+                if next == STAGE {
+                    gate.command(&json!({"op":"pause_task","scope":scope}))
+                        .unwrap();
+                }
+                Ok(next.into())
+            });
+            ui.join().unwrap();
+            result
+        });
+        if stop {
+            assert!(result.is_err());
+        } else {
+            let (fields, review) = result.unwrap();
+            assert!(review.unwrap().interrupted);
+            assert_eq!(fields["proposed"], "fn added() {\n");
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("a.rs")).unwrap(),
+            "fn old() {}\n"
+        );
+    }
+}

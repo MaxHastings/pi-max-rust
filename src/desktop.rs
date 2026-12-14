@@ -37,6 +37,7 @@ struct Session {
     fresh: bool,
     conversation: Option<String>,
     running: Option<Arc<()>>,
+    steering: Option<investigation::Steering>,
     receiving: bool,
     delta: String,
     investigation_request: String,
@@ -90,6 +91,9 @@ impl Session {
     }
 
     fn stop(&mut self) {
+        if let Some(control) = self.steering.take() {
+            control.stop();
+        }
         self.running = None;
         self.receiving = false;
         self.delta.clear();
@@ -196,9 +200,20 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let session = || SESSION.lock().map_err(|_| "Reopen Pi-Max");
     let mut state = session()?;
     if op == "progress" {
-        return Ok(json!({"delta":std::mem::take(&mut state.delta),
+        let mut progress = json!({"delta":std::mem::take(&mut state.delta),
                   "evidence":std::mem::take(&mut state.investigation_request),
-                  "phase":if state.receiving{"Receiving response"}else{"Waiting for Qwen"}}));
+                  "phase":if state.receiving{"Receiving response"}else{"Waiting for Qwen"}});
+        if let Some(control) = &state.steering {
+            control.progress(&mut progress);
+        }
+        return Ok(progress);
+    }
+    if matches!(op, "pause_task" | "resume_task" | "review_task") {
+        return state
+            .steering
+            .as_ref()
+            .ok_or("No active iterative task.")?
+            .command(input);
     }
     if op == "stop" {
         if state.running.is_none() {
@@ -667,6 +682,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             None
         };
         let run = Arc::new(());
+        let mut pending = snapshot;
+        state.steering = pending
+            .as_mut()
+            .and_then(|task| task.enable_steering(scope));
         state.running = Some(run.clone());
         drop(state);
         let scoped_request = |next: &str, update: &str, reply: Reply| {
@@ -681,7 +700,6 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 session().is_ok_and(|current| current.owns(&run))
             })
         };
-        let mut pending = snapshot;
         let scoped_result = if let Some(task) = &mut pending {
             task.retry_interrupted = input["retryInterrupted"] == "yes";
             Some(task.run(&prompt, scope, scoped_request))

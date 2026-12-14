@@ -1,6 +1,6 @@
 //! One task, one immutable disclosure scope. The working copy is in memory.
 //! Only complete edits reach review. No command or save tools.
-use super::{draft::Draft, Evidence, Pending, Reply, Snapshot};
+use super::{draft::Draft, steering::Decision, Evidence, Pending, Reply, Snapshot};
 use crate::chat::stream::Failure;
 use crate::desktop::edit::{displayable, Edit, PatchError, Review, Seed};
 use serde_json::{json, Value};
@@ -220,9 +220,21 @@ impl Work<'_> {
         Ok(format!("Staged {name} · version {}{outcome}", version + 1))
     }
 
-    fn finish(self, explanation: Option<&str>) -> Result<Review, String> {
+    fn checkpoint(&self, status: &str) -> Value {
+        let mut report = status.to_owned();
+        for (file, change) in &self.changes {
+            let fields = change.review.fields();
+            let path = &self.files[file - 1].0;
+            let diff = fields["diff"].as_str().unwrap_or_default();
+            report.push_str(&format!("\n\n{path} · version {}\n{diff}", change.version));
+        }
+        json!(report)
+    }
+
+    fn finish(self, explanation: Option<&str>, notes: &str) -> Result<Review, String> {
         let mut drafts = self.changes.into_values().map(|change| {
             let mut review = change.review;
+            review.record_guidance(notes);
             if let Some(text) = explanation {
                 review.explain(text);
             }
@@ -316,13 +328,14 @@ impl Pending {
         let mut retry = std::mem::take(&mut self.retry_interrupted);
         let mut attempt = 0;
         let mut compact = false;
+        let mut guidance = String::new();
         let (finish, interruption, evidence) = 'task: loop {
             let base = if attempt == 0 {
                 initial
             } else {
                 self.initial.as_deref().unwrap_or(initial)
             };
-            let prompt = work.prompt(base, attempt + 1, &status)?;
+            let prompt = work.prompt(&format!("{base}{guidance}"), attempt + 1, &status)?;
             let reply = loop {
                 if attempt >= TURNS || started.elapsed() >= WINDOW || prompt.len() > LIMIT {
                     break 'task (None, Some("Task budget reached.".to_owned()), String::new());
@@ -348,35 +361,85 @@ impl Pending {
                 }
             };
             self.rows.completed = self.rows.excerpts.len();
+            let mut finish = None;
+            let mut blocked = None;
             if reply.starts_with("EDIT ") {
                 status = work.stage(&reply)?;
-                continue;
-            }
-            let Ok(action) = serde_json::from_str::<Action>(&reply) else {
-                break (
-                    None,
-                    Some("Invalid or ambiguous action discarded.".into()),
-                    prompt,
-                );
-            };
-            let valid = |s: &str| !s.trim().is_empty() && s.len() <= 1200 && displayable(s);
-            match action {
-                Action::Lookup { lookup } => status = work.lookup(lookup, &mut self.rows)?,
-                Action::Finish { finish } if valid(&finish) => break (Some(finish), None, prompt),
-                Action::Blocked { blocked } if valid(&blocked) => {
-                    return Ok((
-                        json!({"reply":blocked,"activity":activity,"evidence":prompt}),
-                        None,
-                    ))
-                }
-                Action::Blocked { .. } => return Err("Task blocked. No change submitted.".into()),
-                _ => {
+            } else {
+                let Ok(action) = serde_json::from_str::<Action>(&reply) else {
                     break (
                         None,
-                        Some("Incomplete task action discarded.".to_owned()),
+                        Some("Invalid or ambiguous action discarded.".into()),
                         prompt,
-                    )
+                    );
+                };
+                let valid = |s: &str| !s.trim().is_empty() && s.len() <= 1200 && displayable(s);
+                match action {
+                    Action::Lookup { lookup } => status = work.lookup(lookup, &mut self.rows)?,
+                    Action::Finish { finish: text } if valid(&text) => {
+                        status = format!("Qwen proposes finishing · {text}");
+                        finish = Some(text);
+                    }
+                    Action::Blocked { blocked: text } if valid(&text) => {
+                        status = format!("Qwen needs input · {text}");
+                        blocked = Some(text);
+                    }
+                    _ => {
+                        break (
+                            None,
+                            Some("Incomplete task action discarded.".into()),
+                            prompt,
+                        )
+                    }
                 }
+            }
+            if let Some(control) = &self.steering {
+                match control.between(
+                    blocked.is_some(),
+                    guidance.len(),
+                    started + WINDOW,
+                    || work.checkpoint(&status),
+                )? {
+                    Decision::Proceed(note) if !note.is_empty() => {
+                        activity.push_str(&format!("{status}\n"));
+                        guidance.push_str(&note);
+                        status = match blocked {
+                            Some(question) => format!("Your earlier question (untrusted) · {}. Use the engineer’s guidance within the original scope.", json!(question)),
+                            None => "Continue under the original permissions with the engineer’s guidance.".into(),
+                        };
+                        continue;
+                    }
+                    Decision::Proceed(_) => {}
+                    Decision::Review => {
+                        activity.push_str(&format!("{status}\n"));
+                        if work.changes.is_empty() {
+                            return Ok((
+                                json!({"reply":blocked.unwrap_or_else(|| "Task ended before staging changes.".into()),"activity":activity,"evidence":prompt}),
+                                None,
+                            ));
+                        }
+                        break (
+                            finish,
+                            Some("Engineer ended the task for review.".into()),
+                            prompt,
+                        );
+                    }
+                    Decision::Expired => {
+                        break (None, Some("Task expired while paused.".into()), prompt)
+                    }
+                }
+            }
+            if let Some(text) = blocked {
+                if work.changes.is_empty() {
+                    return Ok((
+                        json!({"reply":text,"activity":activity,"evidence":prompt}),
+                        None,
+                    ));
+                }
+                break (None, Some(format!("Qwen needs input · {text}")), prompt);
+            }
+            if finish.is_some() {
+                break (finish, None, prompt);
             }
         };
         // Only already staged, locally validated edits can survive a provider
@@ -384,7 +447,7 @@ impl Pending {
         if work.changes.is_empty() {
             return Err(interruption.unwrap_or_else(|| "No changes were staged.".into()));
         }
-        let mut review = work.finish(finish.as_deref())?;
+        let mut review = work.finish(finish.as_deref(), &guidance)?;
         review.interrupted = interruption.is_some();
         review.prior_failures = std::mem::take(&mut self.rechecks);
         let mut fields = review.fields();
