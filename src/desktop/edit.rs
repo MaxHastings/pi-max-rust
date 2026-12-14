@@ -2,6 +2,7 @@
 //! A model response supplies text, never a destination or authority to write.
 mod blocks;
 pub(super) mod paused;
+pub(super) mod recovery;
 
 use crate::{verify_workspace_pin, WorkspacePin};
 use serde_json::{json, Value};
@@ -71,6 +72,15 @@ pub(super) fn matches_file(
     file: &str,
     digest: &str,
 ) -> Result<bool, String> {
+    let (_, bytes) = file_snapshot(root, project, file)?;
+    Ok(crate::sha256_hex(&bytes) == digest)
+}
+
+fn file_snapshot(
+    root: &Path,
+    project: (u64, u64),
+    file: &str,
+) -> Result<((u64, u64), Vec<u8>), String> {
     super::evidence::check_path(file)?;
     let failed = "Could not verify this file. Check the project and path.";
     let meta = root.metadata().map_err(|_| failed)?;
@@ -93,7 +103,28 @@ pub(super) fn matches_file(
     if bytes.len() >= crate::MAX_SEARCH_FILE_BYTES {
         return Err(failed.into());
     }
-    Ok(crate::sha256_hex(&bytes) == digest)
+    Ok(((meta.dev(), meta.ino()), bytes))
+}
+
+#[derive(Default)]
+struct DirectoryLocks(std::collections::BTreeMap<(u64, u64), std::fs::File>);
+
+impl DirectoryLocks {
+    fn add(&mut self, parent: &Path) -> Result<(), String> {
+        let dir = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+            .open(parent)
+            .map_err(|e| e.to_string())?;
+        let m = dir.metadata().map_err(|e| e.to_string())?;
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.0.entry((m.dev(), m.ino()))
+        {
+            dir.try_lock()
+                .map_err(|_| "Could not lock the folder. Review a new edit.")?;
+            entry.insert(dir);
+        }
+        Ok(())
+    }
 }
 
 impl Applied {
@@ -962,7 +993,16 @@ impl Review {
         fields
     }
 
+    #[cfg(test)]
     pub(super) fn apply(self, input: &Value) -> Result<(Value, Applied), String> {
+        self.apply_in(input, tempfile::tempdir().unwrap().path())
+    }
+
+    pub(super) fn apply_in(
+        self,
+        input: &Value,
+        profile: &Path,
+    ) -> Result<(Value, Applied), String> {
         if self.related.is_some() && input["approveBoth"] != "yes" {
             return Err("Review and approve both files together.".into());
         }
@@ -993,7 +1033,10 @@ impl Review {
         let reviews = std::iter::once(&self).chain(self.related.as_deref());
         // Serialize cooperating writers in every involved directory. Prepare
         // both files before either rename, including the read-only check.
-        let mut directories = std::collections::BTreeMap::new();
+        let mut directories = DirectoryLocks::default();
+        if self.related.is_some() {
+            directories.add(&root)?;
+        }
         for review in reviews.clone() {
             review.target.check()?;
             let parent = review
@@ -1002,15 +1045,7 @@ impl Review {
                 .resolved()
                 .parent()
                 .ok_or("Missing parent folder.")?;
-            let dir = std::fs::File::open(parent).map_err(|e| e.to_string())?;
-            let m = dir.metadata().map_err(|e| e.to_string())?;
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                directories.entry((m.dev(), m.ino()))
-            {
-                dir.try_lock()
-                    .map_err(|_| "Could not lock the folder. Review a new edit.")?;
-                entry.insert(dir);
-            }
+            directories.add(parent)?;
         }
         let mut staged = Vec::new();
         for review in reviews.clone() {
@@ -1032,7 +1067,23 @@ impl Review {
         for review in reviews.clone() {
             review.target.check()?;
         }
+        let recovery = self
+            .related
+            .as_ref()
+            .map(|other| {
+                recovery::Record::begin(
+                    profile,
+                    &self,
+                    other,
+                    staged[0].1.temp_file.as_file(),
+                    input["keepRemaining"] == "yes",
+                )
+            })
+            .transpose()?;
         for (index, (target, change)) in staged.into_iter().enumerate() {
+            if let (1, Some(record)) = (index, &recovery) {
+                record.check_first(&root)?;
+            }
             if let Err(error) = target
                 .check()
                 .and_then(|()| change.commit().map_err(|e| e.to_string()))
@@ -1051,6 +1102,7 @@ impl Review {
                 return Err(format!("Writes completed but {} could not be verified. Inspect the project before continuing.",review.target.file));
             }
         }
+        let clear_failed = recovery.is_some_and(|record| record.finish(profile).is_err());
         // A clock anomaly must not turn a successful, verified write into an error.
         let verified_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1073,6 +1125,9 @@ impl Review {
         } else {
             format!("Applied a change to {}.\nReviewed diff · {}\nThe saved file matched the reviewed proposal at the time. Applying the edit did not run tests.", applied.file, self.stats)
         };
+        if clear_failed {
+            progress.push_str("\nCould not clear the recovery record. Compare both files again.");
+        }
         if let Some(warning) = fields["checkWarning"].as_str() {
             progress.push('\n');
             progress.push_str(warning);

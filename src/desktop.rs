@@ -232,6 +232,20 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     {
         return Err("Finish reviewing the replacement task first.".into());
     }
+    if matches!(
+        op,
+        "save_status" | "inspect_save" | "compare_save" | "finish_save" | "clear_save"
+    ) {
+        if state.review.is_some()
+            || state.edit.is_some()
+            || state.preview.is_some()
+            || state.investigation.is_some()
+            || state.check_preview.is_some()
+        {
+            return Err("Finish the current review first.".into());
+        }
+        return edit::recovery::handle(&profile, std::path::Path::new(field("root")?), input);
+    }
     let check_preview = state.check_preview.take();
     if matches!(
         op,
@@ -503,7 +517,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let edit = state.edit.take();
     let review = state.review.take();
     if op == "apply" && preview.is_none() {
-        let (result, applied) = review.ok_or("No pending file change.")?.apply(input)?;
+        let (result, applied) = review
+            .ok_or("No pending file change.")?
+            .apply_in(input, &profile)?;
         state.applied.insert(applied.id.clone(), applied);
         return Ok(result);
     }

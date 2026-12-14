@@ -131,10 +131,25 @@ files again and repeat the joint check for evidence on the new pair.
 Review both files before choosing **Apply both**. Native verifies the
 reviewed originals and stages both replacements before saving. Each file
 is replaced separately. A failure or interruption after the first save
-can leave a partial change. Inspect both files in that case. Native
-does not roll back over concurrent work. On success both files are
-read back. The optional saved comparison covers both file fingerprints.
-The combined check fingerprint is a separate choice as before.
+can leave a partial change. Native does not roll back over concurrent work.
+
+Before the first rename, Native saves a local recovery record with the
+two relative paths, file identities, original and approved fingerprints
+and any check warning. It clears this record after verifying both writes.
+The optional File 2 recovery setting also keeps the second proposed file
+in that unencrypted record. It starts off. This is separate from choosing
+to remember a comparison or check fingerprint in a plan.
+
+**Inspect unfinished save** appears if a record remains, including after
+reopening. **Compare both locally** checks just the two named files.
+A content match describes what is on disk, without proving who wrote it.
+When the first replacement is intact and the second original is unchanged,
+a retained draft can be reviewed as a diff or full file. **Apply remaining
+change** needs fresh approval, rechecks both files and writes only File 2.
+No model request or command runs. Replaced files, changes after comparison
+or a missing draft can prevent completion. Inspect differences independently
+if necessary. **Clear record** forgets the recovery data without changing
+project files. Resolve an outstanding record before applying another pair.
 
 **Allow and draft edit** adds up to five drafting requests. No draft
 request starts more than 180 seconds after the task began. Each request

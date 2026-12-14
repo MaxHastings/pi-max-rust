@@ -86,7 +86,8 @@ private struct ReviewEditor: View {
     let reconsider: (String, String, String, String, String?) -> Void
     @State private var replacing = false
     let fields: Fields
-    let decide: (Bool, String?) -> Void
+    let decide: (Bool, String?, Bool) -> Void
+    @State private var keepRemaining = false
     let revise: (Fields, String, String, Bool, Bool) -> Void
     let recordCheck: (String, String?) -> Void
     let pause: () -> PauseReview
@@ -334,10 +335,16 @@ private struct ReviewEditor: View {
                     Label(checkWarning, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.bold()).foregroundStyle(.red)
                 }
-                Text(paired ? "Apply replaces both files in order. If the second save fails, the first may already be on disk. No commands run." : "Apply replaces this file in your project. No commands or tests will run.")
+                if paired {
+                    Text("Apply saves in order and can stop partway. Native keeps paths and fingerprints locally until verified. No commands run.").font(.callout)
+                    Toggle("Also keep a local, unencrypted copy of File 2’s draft until verified for recovery", isOn: $keepRemaining)
+                        .font(.callout)
+                } else {
+                    Text("Apply replaces this file in your project. No commands or tests will run.")
+                }
             }
             HStack {
-                Button("Discard change") { decide(false, nil) }.keyboardShortcut(.cancelAction)
+                Button("Discard change") { decide(false, nil, false) }.keyboardShortcut(.cancelAction)
                 if !paired && note.isEmpty && checkExcerpt.isEmpty, let previousCorrection {
                     Button("Reuse last correction") {
                         note = previousCorrection.message
@@ -351,7 +358,7 @@ private struct ReviewEditor: View {
                 Spacer()
                 if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
                     if paired && !reviewedSecond { Text("Review File 2 to continue").foregroundStyle(.secondary) }
-                    Button(applyTitle) { decide(true, checkWarning) }
+                    Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
                         .disabled(paired && !reviewedSecond).buttonStyle(.borderedProminent)
                 } else {
                     Group {
@@ -446,6 +453,8 @@ private struct Workspace: View {
         return turns.reversed().flatMap(\.excerpts).filter { seen.insert($0.id).inserted }
     }
     @State private var recentFiles: [String] = []
+    @State private var unfinishedSave = false
+    @State private var recoveringSave = false
     @State private var hasPaused = false
     @State private var openingPaused = false
     @State private var restored: ChangeReview?
@@ -472,6 +481,8 @@ private struct Workspace: View {
     private func load(_ path: String) {
         let result = call(["op": "load", "root": path])
         if let message = result["error"] { error = message; return }
+        let recovery = call(["op":"save_status", "root":path])
+        unfinishedSave = recovery["unfinished"] == "yes"
         let paused = call(["op":"paused_status", "root":path])
         hasPaused = paused["occupied"] == "yes"
         plan = call(["op": "read_plan", "root": path])
@@ -489,7 +500,7 @@ private struct Workspace: View {
         answer = ""
         canReply = false
         following = true
-        error = paused["error"] ?? ""
+        error = recovery["error"] ?? paused["error"] ?? ""
     }
 
     private func choose() {
@@ -554,7 +565,7 @@ private struct Workspace: View {
         error = ""
     }
 
-    private func decide(_ review: ChangeReview, apply: Bool, warning: String?) {
+    private func decide(_ review: ChangeReview, apply: Bool, warning: String?, keepRemaining: Bool) {
         guard change?.id == review.id else { return }
         change = nil
         if let other = companion(review.fields) {
@@ -568,9 +579,17 @@ private struct Workspace: View {
         if apply {
             var input = review.fields
             input["op"] = "apply"
-            if input["companion"] != nil { input["approveBoth"] = "yes" }
+            if input["companion"] != nil {
+                input["approveBoth"] = "yes"
+                input["keepRemaining"] = keepRemaining ? "yes" : "no"
+            }
             input["checkWarning"] = warning
             let result = call(input)
+            if input["companion"] != nil {
+                let recovery = call(["op":"save_status", "root":root])
+                unfinishedSave = recovery["unfinished"] == "yes"
+                if let issue = recovery["error"] { error = issue }
+            }
             if let failure = result["error"] {
                 turns[review.index].failure = failure
                 turns[review.index].finishProposal("Save not verified · " + failure)
@@ -1103,6 +1122,11 @@ private struct Workspace: View {
                         Button("Create task…") { investigation = InvestigationDraft(text: "", task: true) }
                         Button("Cargo tests…") { reviewTests() }
                     }
+                    if unfinishedSave {
+                        Button("Inspect unfinished save…", systemImage: "exclamationmark.triangle") {
+                            recoveringSave = true
+                        }.tint(.orange)
+                    }
                     if hasPaused {
                         Button("Paused review…") { openingPaused = true }.disabled(dirty)
                     }
@@ -1148,6 +1172,16 @@ private struct Workspace: View {
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
+        .sheet(isPresented: $recoveringSave) {
+            SaveRecovery(root: root) { detail, status in
+                var receipt = Turn(label: "Save recovery", message: "Unfinished two-file save")
+                receipt.response = detail
+                receipt.progress = "Save recovery · " + Date().formatted() + "\n" + status
+                turns.append(receipt)
+                unfinishedSave = false
+                recoveringSave = false
+            }
+        }
         .sheet(isPresented: $openingPaused, onDismiss: {
             if let restored { change = restored; self.restored = nil }
         }) {
@@ -1176,7 +1210,7 @@ private struct Workspace: View {
                 turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
                 action = "Task"
                 send(prompt, scope: scope, taskOutput: output, taskPlan: revision, correction: text)
-            }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1) }, revise: { request, note, excerpt, limited, second in
+            }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, revise: { request, note, excerpt, limited, second in
                 guard change?.id == review.id, let prompt = request["prompt"] else { return }
                 change = nil
                 revising = review
