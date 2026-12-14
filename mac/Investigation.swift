@@ -46,7 +46,22 @@ struct InvestigationSheet: View {
     private var planRevision: String? { includePlan ? priorPlan : nil }
     @State var question: String
     @State var output: String
-    let begin: (String, String, String, String, String?) -> Void
+    struct Request {
+        let prompt: String
+        let scope: String
+        let question: String
+        let output: String
+        let planRevision: String?
+        let retryInterrupted: Bool
+    }
+    let begin: (Request) -> Void
+    @State private var retryInterrupted = false
+
+    private func start(_ prompt: String, _ scope: String, retry: Bool = false) {
+        begin(Request(prompt: prompt, scope: scope, question: question, output: output,
+                      planRevision: planRevision, retryInterrupted: retry))
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var folder = ""
     @State private var suffix = ""
@@ -194,6 +209,7 @@ struct InvestigationSheet: View {
                 error = result["error"] ?? "Could not preview the snapshot."
                 return
             }
+            retryInterrupted = false
             files = items
             review = result
             adding = false
@@ -237,7 +253,7 @@ struct InvestigationSheet: View {
         } else if let reuse, files.isEmpty {
             if let prompt = review["prompt"] {
                 RequestReview(action: planRevision == nil ? "Clarification" : "Clarification with plan", request: review, prompt: prompt,
-                              cancel: forget, send: { begin(prompt, reuse, question, output, planRevision) })
+                              cancel: forget, send: { start(prompt, reuse) })
             } else {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(replacement == nil ? "Clarify task" : "Reconsider task").font(.title2.bold())
@@ -307,6 +323,8 @@ struct InvestigationSheet: View {
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())
                 }
+                Toggle("Retry one interrupted request within these limits", isOn: $retryInterrupted)
+                    .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
                 SnapshotPreview(files: files, prompt: prompt)
                 HStack {
                     if replacement == nil {
@@ -322,10 +340,10 @@ struct InvestigationSheet: View {
                     leaveReview
                     if let draft = review["draftScope"] {
                         let label = review["allowRelated"] == "yes" ? "Allow coordinated draft" : "Allow and draft edit"
-                        Button(replacement == nil ? label : "Replace proposal and investigate") { begin(prompt, draft, question, output, planRevision) }
+                        Button(replacement == nil ? label : "Replace proposal and investigate") { start(prompt, draft, retry: retryInterrupted) }
                     }
                     if replacement == nil {
-                        Button(task ? "Allow and propose" : "Allow and investigate") { begin(prompt, scope, question, output, planRevision) }.buttonStyle(.borderedProminent)
+                        Button(task ? "Allow and propose" : "Allow and investigate") { start(prompt, scope, retry: retryInterrupted) }.buttonStyle(.borderedProminent)
                     }
                 }
             } else {

@@ -20,6 +20,7 @@ const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":[
 pub(in crate::desktop) struct Pending {
     pub snapshot: Snapshot,
     pub rows: Evidence,
+    pub retry_interrupted: bool,
     pub rechecks: std::collections::BTreeSet<&'static str>,
     draft: Option<Draft>,
 }
@@ -60,6 +61,7 @@ impl Pending {
             snapshot,
             rows,
             rechecks: Default::default(),
+            retry_interrupted: false,
             draft,
         }
     }
@@ -88,11 +90,10 @@ impl Pending {
             return Err("Review this snapshot again.".into());
         }
         let start = Instant::now();
+        let mut retry_interrupted = std::mem::take(&mut self.retry_interrupted);
         let mut result =
             self.snapshot
-                .investigate(prompt, &mut self.rows, |prompt, activity, reply| {
-                    send(prompt, activity, reply).map_err(|e| e.to_string())
-                })?;
+                .investigate(&mut retry_interrupted, prompt, &mut self.rows, &mut send)?;
         let related = result
             .as_object_mut()
             .unwrap()
@@ -113,7 +114,7 @@ impl Pending {
             let review = draft_edit(
                 target,
                 prompt,
-                DraftScope::Task(&self.snapshot, &file),
+                DraftScope::Task(&self.snapshot, &file, &mut retry_interrupted),
                 &mut result,
                 start,
                 &mut send,
@@ -131,7 +132,7 @@ impl Pending {
             let second = draft_edit(
                 target,
                 prompt,
-                DraftScope::Task(&self.snapshot, other),
+                DraftScope::Task(&self.snapshot, other, &mut retry_interrupted),
                 &mut result,
                 start,
                 send,
@@ -241,7 +242,7 @@ pub(in crate::desktop) fn correction_scope(prompt: &str) -> Option<String> {
 // Looking up original source during a correction never extends the
 // editable lines of the current proposal, even on a matching path.
 pub(in crate::desktop) enum DraftScope<'a> {
-    Task(&'a Snapshot, &'a str),
+    Task(&'a Snapshot, &'a str, &'a mut bool),
     Correction(Option<&'a Snapshot>),
 }
 
@@ -282,16 +283,25 @@ pub(in crate::desktop) fn draft_edit(
     mut send: impl FnMut(&str, &str, Reply) -> Result<String, Failure>,
 ) -> Result<Review, String> {
     let task = matches!(scope, DraftScope::Task(..));
-    let (limit, window, budget, label, file, snapshot) = match scope {
-        DraftScope::Task(files, file) => (
+    let (limit, window, budget, label, file, snapshot, mut retry) = match scope {
+        DraftScope::Task(files, file, retry) => (
             DRAFT_REQUESTS,
             2 * WINDOW,
             MAX_PROMPT,
             "Draft",
             file,
             target.read_ranges.is_some().then_some(files),
+            Some(retry),
         ),
-        DraftScope::Correction(None) => (3, WINDOW, MAX_PROMPT, "Correction", "the proposal", None),
+        DraftScope::Correction(None) => (
+            3,
+            WINDOW,
+            MAX_PROMPT,
+            "Correction",
+            "the proposal",
+            None,
+            None,
+        ),
         DraftScope::Correction(Some(files)) => (
             DRAFT_REQUESTS,
             WINDOW,
@@ -299,6 +309,7 @@ pub(in crate::desktop) fn draft_edit(
             "Correction",
             "the proposal",
             Some(files),
+            None,
         ),
     };
     let mut sources = snapshot.map(|s| s.files.as_slice());
@@ -326,6 +337,14 @@ pub(in crate::desktop) fn draft_edit(
         result["evidence"] = json!(request);
         let reply = match send(&request, &update, Reply::Draft) {
             Ok(reply) => reply,
+            Err(Failure::Interrupted(_))
+                if round < limit
+                    && (!more || round + 1 < limit)
+                    && retry.take().is_some_and(std::mem::take) =>
+            {
+                step = format!("Retry interrupted draft {round} · {file}");
+                continue;
+            }
             Err(Failure::OutputLimit) => {
                 let reason = Failure::OutputLimit.to_string();
                 let hint = "\nThe previous reply reached the output limit and was discarded. Return a compact edit with only the necessary blocks.";

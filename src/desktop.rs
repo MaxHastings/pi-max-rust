@@ -620,6 +620,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         };
         let mut pending = snapshot;
         let scoped_result = if let Some(task) = &mut pending {
+            task.retry_interrupted = input["retryInterrupted"] == "yes";
             Some(task.run(&prompt, scope, scoped_request))
         } else if let Some(target) = repair_target {
             let mut trace = json!({});
@@ -649,6 +650,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 return Err("Stopped.".into());
             }
             let evidence = std::mem::take(&mut state.investigation_request);
+            // Scoped calls publish activity only. Preserve steps that failed
+            // before the next UI poll without retaining partial model text.
+            let tail = std::mem::take(&mut state.delta);
             state.stop();
             let mut reply = match result {
                 Ok((mut trace, Some(revised))) if repairing => {
@@ -664,7 +668,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                     }
                     reply
                 }
-                Err(error) => json!({"error":error, "evidence":evidence}),
+                Err(error) => json!({"error":error, "evidence":evidence, "activityTail":tail}),
             };
             if let Some(mut pending) = pending {
                 pending.rows.retain_completed();
@@ -965,6 +969,7 @@ mod tests {
         .into_iter();
         let result = snap
             .investigate(
+                &mut false,
                 prompt["prompt"].as_str().unwrap(),
                 &mut investigation::Evidence::default(),
                 |_, _, _| Ok(replies.next().unwrap().to_string()),

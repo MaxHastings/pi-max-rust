@@ -92,6 +92,17 @@ request to see the evidence prepared for the most recent call, including
 after a stop or failure. Delivery of an interrupted call is uncertain. Results can
 be incomplete and citations can be wrong. The next question starts fresh.
 
+**Retry one interrupted request within these limits** is off by default.
+When enabled, Native can resend the exact request once if the stream
+breaks or the provider signals an internal server error. The first request
+may have reached the provider. The repeat discards partial text and uses
+the same snapshot and response format. Activity shows each attempt.
+One retry is shared across the investigation and any authorized drafts.
+It consumes a remaining request within the same time and byte limits.
+A slot reserved for the final answer cannot be used to repeat a lookup.
+Stop, refusals, unknown errors, rate limits and invalid replies do not
+trigger this repeat. No permission carries over to another task.
+
 During a task, if a JSON proposal has invalid fields but only proposal
 keys, Native may spend one remaining investigation request to ask for a
 fresh proposal using the completed evidence. This ends investigation
@@ -622,7 +633,7 @@ The whole request must fit the
 When a stream carries a provider error, Native can recognize selected
 context, rate, quota, authentication and overload codes. It shows local
 guidance without copying provider error text. Other stream errors may
-have an unknown cause. No retry is automatic. An error cannot tell you
+have an unknown cause. Unknown errors stop the request. An error cannot tell you
 whether the provider processed a request before the failure.
 
 The conversation shows actual response progress and provisional answer text.

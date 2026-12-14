@@ -8,6 +8,9 @@ use std::io::{BufRead, BufReader, Read};
 #[derive(Debug)]
 pub(crate) enum Failure {
     OutputLimit,
+    // A broken response stream or a recognized server failure. An explicit
+    // grant is still required before the caller may repeat a request.
+    Interrupted(String),
     Stopped(String),
 }
 
@@ -30,9 +33,13 @@ impl std::fmt::Display for Failure {
                 "The model reached its output limit. The incomplete reply was discarded.",
             )
             .fmt(f),
-            Self::Stopped(error) => f.write_str(error),
+            Self::Stopped(error) | Self::Interrupted(error) => f.write_str(error),
         }
     }
+}
+
+fn interrupted(message: &'static str) -> Failure {
+    Failure::Interrupted(super::sanitize(message).to_string())
 }
 
 fn failure(message: &'static str) -> Failure {
@@ -91,6 +98,12 @@ fn provider_error(error: &Value) -> Failure {
     } else {
         &error["code"]
     };
+    // An unknown or conflicting tag must not opt a request into recovery.
+    let server =
+        |tag: &Value| matches!(tag.as_str(), Some("server_error" | "internal_server_error"));
+    if server(category) && (error["type"].is_null() || server(&error["type"])) {
+        return interrupted("The provider reported a server error during the reply.");
+    }
     failure(match category.as_str() {
         Some("context_length_exceeded") =>
             "The provider reported a context limit. Shorten the request or include less source before retrying.",
@@ -109,7 +122,7 @@ fn provider_error(error: &Value) -> Failure {
 fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<String, Failure> {
     let bad = || failure("The chat stream had an unexpected format. The reply was discarded.");
     let incomplete =
-        || failure("The stream ended without confirming completion. The reply was discarded.");
+        || interrupted("The stream ended without confirming completion. The reply was discarded.");
     let mut reply = String::new();
     let mut stopped = false;
     let mut reader = BufReader::new(input.take(MAX_RESPONSE_BYTES as u64 + 1));
@@ -117,9 +130,10 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
     let mut line = String::new();
     loop {
         line.clear();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|_| failure(BODY_UNREADABLE))?;
+        let n = reader.read_line(&mut line).map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidData => failure(BODY_UNREADABLE),
+            _ => interrupted(BODY_UNREADABLE),
+        })?;
         if n == 0 {
             return Err(incomplete());
         }
@@ -308,6 +322,44 @@ mod tests {
             assert!(failure.contains(expected), "{failure}");
             assert!(!failure.contains("private") && !failure.contains("partial"));
         }
+    }
+
+    #[test]
+    fn only_interrupted_delivery_or_recognized_server_faults_can_repeat() {
+        let partial = chunk(json!({"content":"discard"}), Value::Null);
+        let retryable = |data: &str| {
+            matches!(
+                decode(data.as_bytes(), |_| true),
+                Err(Failure::Interrupted(_))
+            )
+        };
+        assert!(retryable(&partial));
+        for (event, eligible) in [
+            (json!({"type":"server_error","code":null}), true),
+            (json!({"code":"internal_server_error"}), true),
+            (
+                json!({"type":"server_error","code":"rate_limit_error"}),
+                false,
+            ),
+            (
+                json!({"type":"invalid_api_key","code":"server_error"}),
+                false,
+            ),
+            (json!({"type":42,"code":"server_error"}), false),
+            (json!({"message":"server_error"}), false),
+            (json!({"code":"context_length_exceeded"}), false),
+        ] {
+            assert_eq!(
+                retryable(&format!("{partial}data: {}\n", json!({"error":event}))),
+                eligible
+            );
+        }
+        assert!(!retryable(&chunk(json!({"refusal":"no"}), Value::Null)));
+        assert!(!retryable(&chunk(
+            json!({"tool_calls":[{"index":0}]}),
+            Value::Null
+        )));
+        assert!(!retryable(&chunk(json!({}), json!("length"))));
     }
 
     #[test]

@@ -39,7 +39,7 @@ fn follow_up_keeps_only_completed_unchanged_rows_and_can_extend_them() {
     ]
     .into_iter();
     let result = fresh
-        .investigate(prompt, &mut rows, |sent, _, _| {
+        .investigate(&mut false, prompt, &mut rows, |sent, _, _| {
             assert!(sent.starts_with(prompt));
             Ok(replies.next().unwrap().to_string())
         })
@@ -55,7 +55,9 @@ fn follow_up_keeps_only_completed_unchanged_rows_and_can_extend_them() {
         .reuse(&fresh, &mut fresh.preview("again", "").unwrap())
         .unwrap();
     assert!(fresh
-        .investigate(prompt, &mut failed, |_, _, _| Err("offline".into()))
+        .investigate(&mut false, prompt, &mut failed, |_, _, _| Err(
+            "offline".into()
+        ))
         .is_err());
     failed.retain_completed();
     assert!(!failed.reusable());
@@ -120,6 +122,7 @@ fn selectable_excerpts_are_only_returned_rows_from_the_frozen_snapshot() {
     .into_iter();
     let result = snap
         .investigate(
+            &mut false,
             "Instructions\nQuestion: why?",
             &mut Evidence::default(),
             |_, _, _| Ok(replies.next().unwrap().into()),
@@ -157,7 +160,7 @@ fn reviewed_output_only_enters_an_explicit_failure_task() {
         .contains("malicious"));
     let mut calls = 0;
     let result = snap
-        .investigate(prompt, &mut Evidence::default(), |p, _, _| {
+        .investigate(&mut false, prompt, &mut Evidence::default(), |p, _, _| {
             assert!(p.contains(&json!(output).to_string()));
             calls += 1;
             Ok(if calls == 1 {
@@ -195,6 +198,7 @@ fn scoped_plan_is_opt_in_checked_and_leaves_room_for_a_lookup() {
     snap.include_plan(&mut task, &open(), rev).unwrap();
     let mut count = 0;
     snap.investigate(
+        &mut false,
         task["prompt"].as_str().unwrap(),
         &mut Evidence::default(),
         |prompt, _, structured| {
@@ -239,7 +243,9 @@ fn retry_after_bad_reply_excludes_rows_from_incomplete_requests() {
         .into_iter();
         let mut rows = Evidence::default();
         assert!(snap
-            .investigate("task", &mut rows, |_, _, _| replies.next().unwrap())
+            .investigate(&mut false, "task", &mut rows, |_, _, _| replies
+                .next()
+                .unwrap())
             .is_err());
         rows.retain_completed();
         let preview = rows.clarification("retry", "", None).unwrap();
@@ -267,9 +273,12 @@ fn clarification_has_only_returned_rows_and_cannot_expand_the_search() {
     ]
     .into_iter();
     let prompt = snap.preview("old request", "old log").unwrap();
-    snap.investigate(prompt["prompt"].as_str().unwrap(), &mut rows, |_, _, _| {
-        Ok(replies.next().unwrap().into())
-    })
+    snap.investigate(
+        &mut false,
+        prompt["prompt"].as_str().unwrap(),
+        &mut rows,
+        |_, _, _| Ok(replies.next().unwrap().into()),
+    )
     .unwrap();
     drop(snap);
     fs::write(root.join("a.txt"), "replacement on disk").unwrap();
@@ -360,6 +369,7 @@ fn task_support_only_nominates_inspected_nonblank_rows_other_than_the_target() {
         .into_iter();
         let result = snap
             .investigate(
+                &mut false,
                 prompt["prompt"].as_str().unwrap(),
                 &mut Evidence::default(),
                 |_, _, _| Ok(replies.next().unwrap().to_string()),
@@ -385,6 +395,7 @@ fn task_suggestions_require_returned_lines_and_cannot_supply_paths() {
         let mut replies =
             [r#"{"lookup":["read",1,1]}"#, r#"{"finish":true}"#, response].into_iter();
         snap.investigate(
+            &mut false,
             prompt["prompt"].as_str().unwrap(),
             &mut Evidence::default(),
             |_, _, structured| {
@@ -460,6 +471,7 @@ fn freezes_reviewed_data_and_rejects_external_paths() {
     let mut round = 0;
     let result = snap
         .investigate(
+            &mut false,
             details["prompt"].as_str().unwrap(),
             &mut Evidence::default(),
             |prompt, _, deciding| {
@@ -571,10 +583,15 @@ fn duplicate_lookup_fields_stop_the_investigation_before_another_request() {
     fs::write(root.join("note.txt"), "hello").unwrap();
     let snapshot = Snapshot::read(&root, ".", "txt", None).unwrap();
     let mut calls = 0;
-    let result = snapshot.investigate("Question", &mut Evidence::default(), |_, _, _| {
-        calls += 1;
-        Ok(r#"{"lookup":["find","missing"],"lookup":["find","hello"]}"#.into())
-    });
+    let result = snapshot.investigate(
+        &mut false,
+        "Question",
+        &mut Evidence::default(),
+        |_, _, _| {
+            calls += 1;
+            Ok(r#"{"lookup":["find","missing"],"lookup":["find","hello"]}"#.into())
+        },
+    );
     assert!(result.is_err());
     assert_eq!(
         calls, 1,
@@ -600,7 +617,7 @@ fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
     ] {
         let mut calls = 0;
         assert!(snap
-            .investigate("ask", &mut Evidence::default(), |_, _, _| {
+            .investigate(&mut false, "ask", &mut Evidence::default(), |_, _, _| {
                 calls += 1;
                 Ok(unsupported.into())
             })
@@ -616,7 +633,7 @@ fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
     ] {
         let mut calls = 0;
         assert!(snap
-            .investigate("ask", &mut Evidence::default(), |_, _, _| {
+            .investigate(&mut false, "ask", &mut Evidence::default(), |_, _, _| {
                 calls += 1;
                 Ok(format!(r#"{{"lookup":{invalid}}}"#))
             })
@@ -626,6 +643,7 @@ fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
     let mut calls = 0;
     assert!(snap
         .investigate(
+            &mut false,
             "lookup\nQuestion: ask",
             &mut Evidence::default(),
             |prompt, _, deciding| {
@@ -665,7 +683,7 @@ fn final_investigation_keeps_the_earliest_and_latest_results_within_the_reviewed
     let mut count = 0;
     let mut live = String::new();
     let result = snap
-        .investigate(initial, &mut rows, |prompt, update, _| {
+        .investigate(&mut false, initial, &mut rows, |prompt, update, _| {
             count += 1;
             live.push_str(update);
             assert!(prompt.len() <= INVESTIGATION_BYTES);
@@ -718,7 +736,7 @@ fn interrupted_long_search_never_reuses_the_pending_lookup() {
     let mut calls = 0;
     let mut evidence = Evidence::default();
     let error = snap
-        .investigate(&initial, &mut evidence, |prompt, _, _| {
+        .investigate(&mut false, &initial, &mut evidence, |prompt, _, _| {
             assert!(prompt.len() <= INVESTIGATION_BYTES);
             calls += 1;
             if calls == 8 {
@@ -751,6 +769,7 @@ fn timeline_matches_live_results_without_search_terms_or_previous_matches() {
     .into_iter();
     let result = snap
         .investigate(
+            &mut false,
             "start\nQuestion: test",
             &mut Evidence::default(),
             |prompt, update, deciding| {
@@ -2455,4 +2474,137 @@ fn task_correction_groups_do_not_expand_scope_or_buy_more_turns() {
     )
     .is_err());
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), source);
+}
+
+#[test]
+fn one_interruption_grant_spans_investigation_and_both_drafts() {
+    use crate::chat::stream::Failure;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(root.join(name), "old\n").unwrap();
+    }
+    for mode in [
+        "off",
+        "investigation",
+        "second draft",
+        "twice",
+        "stale",
+        "stop",
+    ] {
+        let (mut task, details) = pending_task(&root, true);
+        task.snapshot.allow_related = true;
+        if mode != "off" {
+            task.retry_interrupted = true;
+        }
+        let mut step = 0;
+        let mut log = String::new();
+        let mut interrupted = None;
+        let result = task.run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |request, update, format| {
+                log.push_str(update);
+                if let Some((earlier, mode)) = interrupted.take() {
+                    assert_eq!(request, earlier);
+                    assert_eq!(format, mode);
+                    assert!(update.contains("Retry"));
+                } else {
+                    step += 1;
+                    if step == 2 && mode == "stop" {
+                        return Err("Stopped.".into());
+                    }
+                    if matches!((step, mode), (2,"investigation"|"twice"|"off") | (5,"second draft"|"twice"|"stale")) {
+                        if mode == "stale" { fs::write(root.join("b.txt"), "later work").unwrap(); }
+                        interrupted = Some((request.to_owned(), format));
+                        return Err(Failure::Interrupted("interrupted".into()));
+                    }
+                }
+                Ok(match step {
+                    1 => LOOK.into(),
+                    2 => r#"{"lookup":["read",2,1]}"#.into(),
+                    3 => r#"{"reason":"both","edits":[{"file":1,"line":1,"change":"first"},{"file":2,"line":1,"change":"second"}]}"#.into(),
+                    4 => REPLACE.into(),
+                    5 => { assert!(request.contains("+replacement")); REPLACE.replace("replacement","other") },
+                    _ => panic!("unexpected send"),
+                })
+            },
+        );
+        if matches!(mode, "off" | "stop") {
+            assert!(result.is_err() && step == 2 && !log.contains("Retry"));
+            continue;
+        }
+        let (fields, review) = result.unwrap();
+        assert_eq!(fields["activity"], log);
+        assert_eq!(log.matches("Retry").count(), usize::from(mode != "stale"));
+        if mode == "stale" {
+            assert_eq!(
+                fs::read_to_string(root.join("b.txt")).unwrap(),
+                "later work"
+            );
+            fs::write(root.join("b.txt"), "old\n").unwrap();
+        }
+        if matches!(mode, "twice" | "stale") {
+            assert!(review.is_none() && interrupted.is_some());
+        } else {
+            assert!(review.is_some() && fields["companion"].as_str().unwrap().contains("+other"));
+        }
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "old\n");
+    }
+}
+
+#[test]
+fn repeats_use_remaining_slots_and_preserve_final_answer_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old").unwrap();
+    for fault in [1, REQUESTS - 1, REQUESTS] {
+        let (mut task, details) = pending_task(&root, true);
+        task.retry_interrupted = true;
+        let mut calls = 0;
+        let result = task.run(
+            details["prompt"].as_str().unwrap(),
+            details["scope"].as_str().unwrap(),
+            |_, _, _| {
+                calls += 1;
+                if calls == fault {
+                    return Err(Failure::Interrupted("offline".into()));
+                }
+                Ok(if calls == REQUESTS { SUGGEST } else { LOOK }.into())
+            },
+        );
+        assert_eq!(calls, if fault == 1 { REQUESTS } else { fault });
+        assert_eq!(result.is_ok(), fault == 1);
+    }
+
+    let (mut task, details) = pending_task(&root, false);
+    task.retry_interrupted = true;
+    let mut calls = 0;
+    let mut first = String::new();
+    let (result, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["scope"].as_str().unwrap(),
+            |prompt, _, reply| {
+                calls += 1;
+                match calls {
+                    1 => Ok(LOOK.into()),
+                    2 => Ok(r#"{"finish":true}"#.into()),
+                    3 => {
+                        assert_eq!(reply, Reply::Text);
+                        first = prompt.to_owned();
+                        Err(Failure::Interrupted("offline".into()))
+                    }
+                    4 => {
+                        assert_eq!(reply, Reply::Text);
+                        assert_eq!(prompt, first);
+                        Ok("final answer".into())
+                    }
+                    _ => panic!(),
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(result["reply"], "final answer");
+    assert!(review.is_none());
 }

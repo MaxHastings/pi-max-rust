@@ -97,7 +97,7 @@ private func companion(_ fields: Fields) -> Fields? {
 private struct ReviewEditor: View {
     let root: String
     let priorPlan: String?
-    let reconsider: (String, String, String, String, String?) -> Void
+    let reconsider: (InvestigationSheet.Request) -> Void
     @State private var replacing = false
     let fields: Fields
     let decide: (Bool, String?, Bool) -> Void
@@ -788,7 +788,14 @@ private struct Workspace: View {
         recoverCorrection(index)
     }
 
-    private func send(_ prompt: String, scope: String = "", taskOutput: String = "", taskPlan: String? = nil, correction: String? = nil) {
+    private func investigate(_ request: InvestigationSheet.Request, replacing: Bool = false) {
+        send(request.prompt, scope: request.scope, taskOutput: request.output,
+             taskPlan: request.planRevision, correction: replacing ? request.question : nil,
+             retryInterrupted: request.retryInterrupted)
+    }
+
+    private func send(_ prompt: String, scope: String = "", taskOutput: String = "", taskPlan: String? = nil,
+                      correction: String? = nil, retryInterrupted: Bool = false) {
         let question = request?["question"]
         request = nil
         let typed = ["Ask", "Ask with plan", "Reply", "Edit", "Task", "Investigate"].contains(action)
@@ -816,12 +823,14 @@ private struct Workspace: View {
                 }
             }
             let result = await Task.detached {
-                call(["op": "send", "prompt": prompt, "scope": scope])
+                call(["op": "send", "prompt": prompt, "scope": scope,
+                      "retryInterrupted": retryInterrupted ? "yes" : "no"])
             }.value
             polling.cancel()
             guard activeTurn == id else { return }
             if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
             if let activity = result["activity"] { turns[index].activity = activity }
+            if let tail = result["activityTail"] { turns[index].activity += tail }
             if let key = result["taskEvidence"] { turns[index].taskEvidence = key }
             if let raw = result["excerpts"],
                let rows = try? JSONDecoder().decode([LookupResult].self, from: Data(raw.utf8)) {
@@ -1249,13 +1258,13 @@ private struct Workspace: View {
             let plan = review.fields["taskFiles"].flatMap { key in
                 turns.last(where: { $0.taskEvidence == key })?.taskPlan
             }
-            ReviewEditor(root: root, priorPlan: plan, reconsider: { prompt, scope, text, output, revision in
+            ReviewEditor(root: root, priorPlan: plan, reconsider: { request in
                 guard change?.id == review.id else { return }
                 change = nil
                 turns[review.index].response += "\nReconsidering task. This proposal cannot be applied."
                 turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
                 action = "Task"
-                send(prompt, scope: scope, taskOutput: output, taskPlan: revision, correction: text)
+                investigate(request, replacing: true)
             }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, revise: { request, note, excerpt, limited, second in
                 guard change?.id == review.id, let prompt = request["prompt"] else { return }
                 change = nil
@@ -1294,12 +1303,12 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output) { prompt, scope, text, output, revision in
+            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output) { request in
                 investigation = nil
                 action = draft.task ? "Task" : "Investigate"
-                answer = text
+                answer = request.question
                 clearEdit()
-                send(prompt, scope: scope, taskOutput: output, taskPlan: revision)
+                investigate(request)
             }
         }
         .sheet(isPresented: Binding(get: { comparingFile || check != nil }, set: { shown in

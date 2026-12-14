@@ -3,6 +3,7 @@
 pub(super) mod catalog;
 mod draft;
 use super::{edit::displayable, evidence, Reply};
+use crate::chat::stream::Failure;
 pub(super) use draft::{correction_scope, draft_edit, DraftScope, Pending};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -806,9 +807,10 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
 
     pub(super) fn investigate(
         &self,
+        retry_interrupted: &mut bool,
         initial: &str,
         evidence: &mut Evidence,
-        mut request: impl FnMut(&str, &str, Reply) -> Result<String, String>,
+        mut request: impl FnMut(&str, &str, Reply) -> Result<String, Failure>,
     ) -> Result<Value, String> {
         let started = Instant::now();
         let mut prompt = initial.to_owned();
@@ -821,8 +823,9 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
             ));
         }
         let mut finish = false;
+        let mut repeating = false;
         for round in 1..=REQUESTS {
-            if finish || round == REQUESTS {
+            if !repeating && (finish || round == REQUESTS) {
                 finish = true;
                 if self.plan_edit {
                     let (_, context) = prompt.split_once("\nQuestion: ").ok_or("Missing task.")?;
@@ -839,7 +842,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
             }
             let update = format!("Request {round} of {REQUESTS} · {step}\n");
             activity.push_str(&update);
-            let reply = request(
+            let reply = match request(
                 &prompt,
                 &update,
                 if !finish || self.plan_edit {
@@ -847,7 +850,22 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 } else {
                     Reply::Text
                 },
-            )?;
+            ) {
+                Ok(reply) => reply,
+                // The last round is reserved for synthesis. Never change
+                // the prompt or response format to squeeze in a repeat.
+                Err(Failure::Interrupted(_))
+                    if round < REQUESTS
+                        && (finish || round + 1 < REQUESTS)
+                        && std::mem::take(retry_interrupted) =>
+                {
+                    repeating = true;
+                    step = format!("Retry interrupted request {round} · Same evidence");
+                    continue;
+                }
+                Err(error) => return Err(error.to_string()),
+            };
+            repeating = false;
             evidence.completed = evidence.excerpts.len();
             if finish && !self.plan_edit {
                 return Ok(
