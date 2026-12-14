@@ -89,3 +89,72 @@ struct FileLookupReview: View {
         }.padding(22).frame(width: 740, height: 570).interactiveDismissDisabled()
     }
 }
+
+struct TaskFileCorrection: View {
+    let input: Fields
+    let back: () -> Void
+    let send: (Fields) -> Void
+    @State private var names = ""
+    @State private var problem = ""
+    @State private var reading = false
+    @State private var preview: Fields = [:]
+    @State private var files: [[String]] = []
+
+    private func read() {
+        reading = true
+        let request = input
+        Task {
+            let result = await Task.detached { call(request) }.value
+            reading = false
+            guard let raw = result["files"], result["scope"] != nil, result["prompt"] != nil,
+                  let rows = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)),
+                  !rows.isEmpty, rows.allSatisfy({ $0.count == 2 }) else {
+                _ = call(["op": "back"])
+                problem = result["error"] ?? "Could not preview task files."
+                return
+            }
+            files = rows
+            preview = result
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Correct with task files").font(.title2.bold())
+            if let prompt = preview["prompt"] {
+                Text(verbatim: (preview["model"] ?? "") + " · " + (preview["url"] ?? "")).textSelection(.enabled)
+                Text("Qwen can search and read any lines from these original files, including private data. Review the snapshots before sharing.").bold()
+                let requests = preview["requests"] ?? "0"
+                let budget = (Int(preview["investigationBytes"] ?? "") ?? 0).formatted()
+                Text("Up to \(requests) requests in 90 seconds with your Strata credential, \(budget) bytes each. Requests may repeat the correction, results, failed drafts and validation errors.")
+                Text("Only the editable lines in the first request can change. Sending retires this proposal. Review the new diff before approving. No commands or writes.")
+                SnapshotPreview(files: files, prompt: prompt)
+            } else {
+                Text("Read the original task files again to check that they still match. No new files will be included. You can review their contents before sending anything.")
+                ScrollView {
+                    Text(verbatim: names).font(.callout.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.background(.background)
+                if !problem.isEmpty { Text(verbatim: problem).foregroundStyle(.red) }
+            }
+            HStack {
+                Button("Back to change") {
+                    _ = call(["op": "back"])
+                    back()
+                }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if reading { ProgressView().controlSize(.small) }
+                if files.isEmpty {
+                    Button("Read task files locally", action: read).disabled(names.isEmpty)
+                } else {
+                    Button("Allow task lookups and send") { send(preview) }.buttonStyle(.borderedProminent)
+                }
+            }
+        }.padding(22).frame(width: 760, height: 600).disabled(reading).interactiveDismissDisabled()
+            .onAppear {
+                let result = call(["op": "task_files", "scope": input["taskFiles"] ?? ""])
+                names = result["names"] ?? ""
+                problem = result["error"] ?? ""
+            }
+    }
+}

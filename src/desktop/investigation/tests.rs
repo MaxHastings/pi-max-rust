@@ -1555,7 +1555,7 @@ fn authorized_repairs_keep_the_proposal_scope_and_cannot_reuse_prior_approval() 
     let fixed = draft_edit(
         target,
         prompt.clone(),
-        None,
+        DraftScope::Correction(None),
         &mut trace,
         Instant::now(),
         |sent, step, kind| {
@@ -1625,27 +1625,34 @@ fn repairs_stop_on_repetition_refusal_interruption_expiry_and_changes() {
         } else {
             "approved".into()
         };
-        let result = draft_edit(edit, prompt, None, &mut json!({}), start, |_, _, _| {
-            calls += 1;
-            assert!(calls <= expected, "{case}");
-            match case {
-                "stale" => {
-                    fs::write(&file, "unrelated work").unwrap();
-                    Err(Failure::OutputLimit)
+        let result = draft_edit(
+            edit,
+            prompt,
+            DraftScope::Correction(None),
+            &mut json!({}),
+            start,
+            |_, _, _| {
+                calls += 1;
+                assert!(calls <= expected, "{case}");
+                match case {
+                    "stale" => {
+                        fs::write(&file, "unrelated work").unwrap();
+                        Err(Failure::OutputLimit)
+                    }
+                    "cut" | "oversize" => Err(Failure::OutputLimit),
+                    "stop" => Err("Stopped.".into()),
+                    "transport" => Err("The model reached its output limit.".into()),
+                    "lookup" => Ok(LOOK.into()),
+                    "blocked" => Ok(r#"{"blocked":"need evidence"}"#.into()),
+                    "malformed" => Ok("<<<<<<< SEARCH\nold".into()),
+                    "incomplete" => Ok(format!("{REPLACE}\nMORE")),
+                    "limit" => Ok(format!(
+                        "<<<<<<< SEARCH\nmissing{calls}\n=======\nnew\n>>>>>>> REPLACE"
+                    )),
+                    _ => panic!("unexpected request"),
                 }
-                "cut" | "oversize" => Err(Failure::OutputLimit),
-                "stop" => Err("Stopped.".into()),
-                "transport" => Err("The model reached its output limit.".into()),
-                "lookup" => Ok(LOOK.into()),
-                "blocked" => Ok(r#"{"blocked":"need evidence"}"#.into()),
-                "malformed" => Ok("<<<<<<< SEARCH\nold".into()),
-                "incomplete" => Ok(format!("{REPLACE}\nMORE")),
-                "limit" => Ok(format!(
-                    "<<<<<<< SEARCH\nmissing{calls}\n=======\nnew\n>>>>>>> REPLACE"
-                )),
-                _ => panic!("unexpected request"),
-            }
-        });
+            },
+        );
         assert!(result.is_err());
         assert_eq!(calls, expected, "{case}");
         assert_eq!(
@@ -1828,4 +1835,170 @@ fn declarations_favor_close_matches_across_the_snapshot_over_early_partial_hits(
     let prompt = preview["prompt"].as_str().unwrap();
     assert!(prompt.contains("struct Receipt"));
     assert!(!prompt.contains("private implementation") && !prompt.contains("struct Later"));
+}
+
+#[test]
+fn task_correction_uses_only_a_fresh_grant_for_its_original_files() {
+    use crate::desktop::{dispatch, tests::DISPATCH_TEST, SESSION};
+    let _guard = DISPATCH_TEST.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "old\n").unwrap();
+    fs::write(root.join("b.txt"), "caller expects text").unwrap();
+    let (mut task, details) = pending_task(&root, true);
+    let mut answers = [LOOK, SUGGEST, REPLACE].into_iter();
+    let (fields, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |_, _, _| Ok(answers.next().unwrap().into()),
+        )
+        .unwrap();
+    assert_eq!(fields["taskFiles"], details["scope"]);
+    {
+        let mut state = SESSION.lock().unwrap();
+        state.review = review;
+        state.last_task = Some(task.snapshot.into_record(task.rows));
+    }
+    let names = json!({"op":"task_files","scope":fields["taskFiles"]});
+    assert_eq!(dispatch(&names).unwrap()["names"], "a.txt\nb.txt");
+    let mut revise = json!({"op":"revise","review":fields["review"],"note":"check callers","lookups":"task","taskFiles":"other"});
+    assert!(dispatch(&revise).is_err());
+    revise["taskFiles"] = fields["taskFiles"].clone();
+    fs::write(root.join("new.txt"), "never approved").unwrap();
+    fs::write(root.join("b.txt"), "unreviewed secret").unwrap();
+    assert!(dispatch(&revise).is_err());
+    fs::write(root.join("b.txt"), "caller expects text").unwrap();
+    let first = dispatch(&revise).unwrap();
+    let files = first["files"].as_str().unwrap();
+    assert!(files.contains("caller expects text") && !files.contains("new.txt"));
+    assert!(!first["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("caller expects text"));
+    dispatch(&json!({"op":"back"})).unwrap();
+    let next = dispatch(&revise).unwrap();
+    assert_ne!(next["scope"], first["scope"]);
+    let replay = json!({"op":"send","scope":first["scope"],"prompt":next["prompt"]});
+    assert!(dispatch(&replay).unwrap_err().contains("snapshot"));
+    let retry = dispatch(&revise).unwrap();
+    fs::write(root.join("a.txt"), "other work").unwrap();
+    let stale = json!({"op":"send","scope":retry["scope"],"prompt":retry["prompt"]});
+    assert!(dispatch(&stale).unwrap_err().contains("changed"));
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    SESSION.lock().unwrap().last_task = None;
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "other work"
+    );
+}
+
+#[test]
+fn original_task_files_can_inform_but_never_expand_a_correction() {
+    use crate::desktop::edit::Edit;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let original = format!("old\n{}protected\n", "kept\n".repeat(60));
+    fs::write(root.join("a.txt"), &original).unwrap();
+    fs::write(root.join("b.txt"), "text interface").unwrap();
+    let files = Snapshot::read(&root, ".", "txt", None).unwrap();
+    let mut edit = Edit::open(&root, "a.txt", "goal", "", "1").unwrap();
+    edit.read_ranges = Some(vec![]);
+    let (mut review, _) = edit.review_draft(REPLACE).unwrap();
+    let before = review.fields();
+    review.diff_only = true;
+    let plain = review
+        .revision(
+            before["review"].as_str().unwrap(),
+            "respect the interface",
+            "",
+        )
+        .unwrap();
+    let preview = files.correction_preview(&plain).unwrap();
+    let prompt = preview["prompt"].as_str().unwrap();
+    let target = review.retire("respect the interface".into());
+    fs::write(root.join("b.txt"), "changed after preview").unwrap();
+    let mut count = 0;
+    let mut trace = json!({});
+    let revised = draft_edit(
+        target.clone(),
+        prompt.to_owned(),
+        DraftScope::Correction(Some(&files)),
+        &mut trace,
+        Instant::now(),
+        |sent, _, _| {
+            count += 1;
+            assert!(!sent.contains("changed after preview"));
+            assert!(sent.len() <= INVESTIGATION_BYTES);
+            match count {
+                1 => {
+                    assert_eq!(sent, prompt);
+                    Ok(r#"{"lookup":["read",2,1]}"#.into())
+                }
+                2 => {
+                    assert!(sent.contains("text interface") && sent.contains("does not extend"));
+                    Ok(r#"{"lookup":["read",1,62]}"#.into())
+                }
+                3 => {
+                    assert!(sent.contains("protected"));
+                    Ok("<<<<<<< SEARCH\nprotected\n=======\nno\n>>>>>>> REPLACE".into())
+                }
+                4 => {
+                    assert!(sent.contains("Local validation failed"));
+                    Ok("<<<<<<< SEARCH\nreplacement\n=======\nfixed\n>>>>>>> REPLACE".into())
+                }
+                _ => panic!("unexpected extra request"),
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        revised.fields()["proposed"],
+        original.replace("old", "fixed")
+    );
+    assert!(revised.apply(&before).is_err());
+    for (action, max) in [(LOOK, 5), (r#"{"lookup":["read",3,1]}"#, 1)] {
+        let mut calls = 0;
+        assert!(draft_edit(
+            target.clone(),
+            prompt.into(),
+            DraftScope::Correction(Some(&files)),
+            &mut json!({}),
+            Instant::now(),
+            |_, _, _| {
+                calls += 1;
+                Ok(action.into())
+            }
+        )
+        .is_err());
+        assert_eq!(calls, max);
+    }
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), original);
+}
+
+#[test]
+fn unused_model_reply_is_display_only_and_does_not_trigger_a_retry() {
+    use crate::desktop::edit::Edit;
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "old").unwrap();
+    let edit = Edit::open(tmp.path(), "a.txt", "goal", "", "").unwrap();
+    let mut trace = json!({});
+    let mut calls = 0;
+    let reason = "I need to change another file.";
+    let result = draft_edit(
+        edit,
+        "approved".into(),
+        DraftScope::Correction(None),
+        &mut trace,
+        Instant::now(),
+        |_, _, _| {
+            calls += 1;
+            Ok(reason.into())
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(calls, 1);
+    assert_eq!(trace["unusedReply"], reason);
+    assert_eq!(trace["evidence"], "approved");
+    assert_eq!(fs::read_to_string(tmp.path().join("a.txt")).unwrap(), "old");
 }

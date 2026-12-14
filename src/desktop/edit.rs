@@ -24,6 +24,7 @@ pub(super) struct Edit {
     // always the basis for the final diff, check and write.
     candidate: Option<Candidate>,
     window: RangeInclusive<usize>,
+    pub(super) task_files: Option<String>,
     pub(super) read_ranges: Option<Vec<RangeInclusive<usize>>>,
     instruction: String,
     // One note per successful revision. No check excerpts or model replies.
@@ -327,6 +328,7 @@ impl Edit {
             original,
             candidate: None,
             window,
+            task_files: None,
             read_ranges: None,
             instruction: instruction.into(),
             feedback: Vec::new(),
@@ -752,6 +754,13 @@ impl Review {
             .unwrap_or(self)
     }
 
+    pub(super) fn task_root(&self, id: &str) -> Result<&Path, String> {
+        if self.target.task_files.as_deref() != Some(id) {
+            return Err("This proposal does not belong to that task.".into());
+        }
+        Ok(&self.target.root)
+    }
+
     pub(super) fn check_originals(&self) -> Result<(), String> {
         self.target.check()?;
         if let Some(other) = &self.related {
@@ -867,6 +876,9 @@ impl Review {
             "diff": self.diff,
             "proposed": self.proposed.text,
         });
+        if let Some(task) = &self.target.task_files {
+            fields["taskFiles"] = json!(task);
+        }
         if !self.target.feedback.is_empty() {
             let notes = self
                 .target

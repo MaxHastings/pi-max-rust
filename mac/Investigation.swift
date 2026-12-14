@@ -9,6 +9,28 @@ struct InvestigationDraft: Identifiable {
     var planRevision: String?
 }
 
+struct SnapshotPreview: View {
+    let files: [[String]]
+    let prompt: String
+    @State private var selection = -1
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            List(selection: $selection) {
+                Text("First request").tag(-1)
+                ForEach(files.indices, id: \.self) { index in
+                    Text(verbatim: files[index][0]).tag(index)
+                }
+            }.frame(width: 215)
+            ScrollView {
+                Text(verbatim: files.indices.contains(selection) ? files[selection][1] : prompt)
+                    .font(.callout.monospaced()).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.background(.background).id(selection)
+        }
+    }
+}
+
 struct InvestigationSheet: View {
     let root: String
     let task: Bool
@@ -24,7 +46,6 @@ struct InvestigationSheet: View {
     @State private var suffix = ""
     @State private var review: Fields = [:]
     @State private var files: [[String]] = []
-    @State private var selection = -1
     @State private var reading = false
     @State private var carry = false
     @State private var priorNames = ""
@@ -167,7 +188,6 @@ struct InvestigationSheet: View {
                 error = result["error"] ?? "Could not preview the snapshot."
                 return
             }
-            selection = -1
             files = items
             review = result
             adding = false
@@ -265,19 +285,7 @@ struct InvestigationSheet: View {
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())
                 }
-                HStack(alignment: .top, spacing: 12) {
-                    List(selection: $selection) {
-                        Text("First request").tag(-1)
-                        ForEach(files.indices, id: \.self) { index in
-                            Text(verbatim: files[index][0]).tag(index)
-                        }
-                    }.frame(width: 215)
-                    ScrollView {
-                        Text(verbatim: files.indices.contains(selection) ? files[selection][1] : prompt)
-                            .font(.callout.monospaced()).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.background(.background).id(selection)
-                }
+                SnapshotPreview(files: files, prompt: prompt)
                 HStack {
                     Button("Add folder…") {
                         folder = ""

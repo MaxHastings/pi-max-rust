@@ -31,6 +31,7 @@ private struct Turn: Identifiable {
     let message: String
     var response = ""
     var failure = ""
+    var unusedReply: String?
     var taskOutput = ""
     var taskEvidence: String?
     var taskPlan: String?
@@ -94,12 +95,15 @@ private struct ReviewEditor: View {
     @State private var includeFeedback = false
     @State private var includeRemoved = false
     let failure: String?
+    let unusedReply: String?
+    @State private var showingReply = false
     let previousCorrection: Turn?
     @State var checkExcerpt: String
     @State var note: String
     @State var diffOnly: Bool
     @State private var problem = ""
     @State private var outbound: Fields?
+    @State private var reviewingTaskFiles = false
 
     private var applyTitle: String {
         if paired {
@@ -116,7 +120,11 @@ private struct ReviewEditor: View {
     }
 
     var body: some View {
-        if let outbound, let prompt = outbound["prompt"] {
+        if reviewingTaskFiles {
+            TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
+                revise($0, note, checkExcerpt, diffOnly, second)
+            }
+        } else if let outbound, let prompt = outbound["prompt"] {
             let back = {
                 _ = call(["op": "back"])
                 self.outbound = nil
@@ -140,12 +148,16 @@ private struct ReviewEditor: View {
         }
     }
 
+    private func correctionInput(_ lookups: String) -> Fields {
+        ["op": "revise", "review": fields["review"] ?? "", "member": shown["review"] ?? "",
+         "note": note, "diffOnly": diffOnly ? "yes" : "no",
+         "includeFeedback": includeFeedback ? "yes" : "no",
+         "includeRemoved": includeRemoved ? "yes" : "no",
+         "checkExcerpt": checkExcerpt, "lookups": lookups, "taskFiles": shown["taskFiles"] ?? ""]
+    }
+
     private func previewCorrection(lookups: Bool) {
-        let result = call(["op": "revise", "diffOnly": diffOnly ? "yes" : "no",
-                           "review": fields["review"] ?? "", "member": shown["review"] ?? "", "note": note,
-                           "includeFeedback": includeFeedback ? "yes" : "no",
-                           "includeRemoved": includeRemoved ? "yes" : "no",
-                           "checkExcerpt": checkExcerpt, "lookups": lookups ? "yes" : "no"])
+        let result = call(correctionInput(lookups ? "yes" : "no"))
         if let error = result["error"] {
             problem = error
         } else {
@@ -273,8 +285,19 @@ private struct ReviewEditor: View {
                 if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
             }
             if let failure {
-                Text("Previous change retired. Review your correction to retry or discard. " + failure)
-                    .foregroundStyle(.orange).textSelection(.enabled)
+                HStack {
+                    Text("Previous change retired. Review your correction to retry or discard. " + failure)
+                        .foregroundStyle(.orange).textSelection(.enabled)
+                    if let unusedReply {
+                        Button("View unused reply") { showingReply = true }
+                            .popover(isPresented: $showingReply) {
+                                ScrollView {
+                                    Text(verbatim: unusedReply).font(.callout.monospaced()).textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }.padding().frame(width: 520, height: 270)
+                            }
+                    }
+                }
             } else {
                 if let checkWarning {
                     Label(checkWarning, systemImage: "exclamationmark.triangle.fill")
@@ -301,6 +324,10 @@ private struct ReviewEditor: View {
                         .disabled(paired && !reviewedSecond).buttonStyle(.borderedProminent)
                 } else {
                     Group {
+                        if shown["taskFiles"] != nil {
+                            Button("Inspect task files…") { reviewingTaskFiles = true }
+                                .help("Review the original task files for read-only lookups during this correction.")
+                        }
                         if shown["focused"] == "yes" || diffOnly {
                             Button("Review with file lookups") { previewCorrection(lookups: true) }
                                 .help("Review optional read-only access to the rest of this file before sending.")
@@ -710,6 +737,7 @@ private struct Workspace: View {
                     InvestigationExcerpt(id: "\(source):\(offset)", result: row, question: message)
                 }
             }
+            turns[index].unusedReply = result["unusedReply"]
             if let failure = result["error"] {
                 if action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
@@ -864,6 +892,11 @@ private struct Workspace: View {
                                         Text(verbatim: "Suggested background · " + support.map {
                                             $0.result.path + " from line " + String($0.result.first)
                                         }.joined(separator: ", ")).font(.caption)
+                                    }
+                                }
+                                if let unused = turn.unusedReply {
+                                    DisclosureGroup("Unused model reply · no change prepared") {
+                                        Text(verbatim: unused).font(.callout.monospaced()).textSelection(.enabled)
                                     }
                                 }
                                 if !turn.failure.isEmpty {
@@ -1095,6 +1128,7 @@ private struct Workspace: View {
                 if let progress { turns[review.index].proposalChecks.append(progress) }
                 turns[review.index].response += "\n\nProposal check · " + record
             }, second: review.retrySecond, failure: review.retry.map { turns[$0].failure },
+            unusedReply: review.retry.flatMap { turns[$0].unusedReply },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
             checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? "",
             note: review.retry.map { turns[$0].message } ?? "", diffOnly: review.diffOnly)

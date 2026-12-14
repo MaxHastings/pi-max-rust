@@ -31,6 +31,7 @@ struct Session {
     lookup_scope: Option<String>,
     revision_note: Option<String>,
     repair_scope: Option<String>,
+    correction_sources: Option<investigation::Snapshot>,
     review: Option<edit::Review>,
     fresh: bool,
     conversation: Option<String>,
@@ -310,8 +311,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Ok(result);
     }
     if matches!(op, "clarify_task" | "task_files") {
-        if state.review.is_some() || state.edit.is_some() || state.preview.is_some() {
+        if state.edit.is_some() || state.preview.is_some() {
             return Err("Finish the current review first.".into());
+        }
+        if let Some(review) = &state.review {
+            if op != "task_files" {
+                return Err("Finish the current review first.".into());
+            }
+            review.task_root(field("scope")?)?;
         }
         let id = field("scope")?;
         let task = state
@@ -405,6 +412,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let lookup_scope = state.lookup_scope.take();
     let revision_note = state.revision_note.take();
     let repair_scope = state.repair_scope.take();
+    let correction_sources = state.correction_sources.take();
     // A correction preview keeps the current review until Send. Going back
     // discards the outbound prompt without granting any write authority.
     if op == "revise" {
@@ -422,7 +430,20 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if prompt.encode_utf16().count() > crate::MAX_EXCERPT_LENGTH {
             return Err("Correction exceeds 16,000 UTF-16 units. Limit the correction to the diff, omit removed lines or earlier feedback, shorten the note or remove attachments in a new edit. The current proposal is still available.".into());
         }
-        let details = if input["lookups"] == "yes" {
+        let details = if input["lookups"] == "task" {
+            let id = field("taskFiles")?;
+            let root = review.task_root(id)?.to_owned();
+            let files = state
+                .last_task
+                .as_ref()
+                .filter(|task| task.id == id)
+                .ok_or("Task files expired. Start a fresh task.")?
+                .correction_sources(&root)?;
+            let details = files.correction_preview(&prompt)?;
+            state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
+            state.correction_sources = Some(files);
+            details
+        } else if input["lookups"] == "yes" {
             let file = review.correction_file()?;
             let mut details = state.preview_lookup(&prompt, file, false)?;
             details["revision"] = json!("yes");
@@ -490,7 +511,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .or(reconsider.as_deref())
             .or(lookup_scope.as_deref())
             .unwrap_or_default();
-        let repairing = correction && repair_scope.as_deref() == Some(scope);
+        if correction_sources
+            .as_ref()
+            .is_some_and(|s| !correction || !s.matches(scope))
+        {
+            return Err("Review this snapshot again.".into());
+        }
+        let repairing =
+            correction && (correction_sources.is_some() || repair_scope.as_deref() == Some(scope));
         if !repairing
             && !snapshot
                 .as_ref()
@@ -534,7 +562,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             let corrected = investigation::draft_edit(
                 target,
                 prompt.clone(),
-                None,
+                investigation::DraftScope::Correction(correction_sources.as_ref()),
                 &mut trace,
                 std::time::Instant::now(),
                 scoped_request,
@@ -850,7 +878,7 @@ unsafe extern "C" fn pm_free(ptr: *mut c_char) {
 mod tests {
     use super::*;
 
-    static DISPATCH_TEST: Mutex<()> = Mutex::new(());
+    pub(super) static DISPATCH_TEST: Mutex<()> = Mutex::new(());
 
     #[test]
     fn same_file_support_supplies_evidence_without_widening_the_edit() {

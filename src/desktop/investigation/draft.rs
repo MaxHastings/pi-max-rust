@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-const DRAFT_REQUESTS: usize = 5;
+pub(super) const DRAFT_REQUESTS: usize = 5;
 const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":["find","literal"]} or {"lookup":["read",file_number,first_line]}. Search across these frozen files. Only read results in the target file extend editable lines. Return {"blocked":"reason"} if you cannot support the change. Files [number,path,line_count]:"#;
 
 pub(in crate::desktop) struct Pending {
@@ -99,7 +99,7 @@ impl Pending {
             let review = draft_edit(
                 target,
                 prompt,
-                Some((&self.snapshot, &file)),
+                DraftScope::Task(&self.snapshot, &file),
                 &mut result,
                 start,
                 &mut send,
@@ -117,7 +117,7 @@ impl Pending {
             let second = draft_edit(
                 target,
                 prompt,
-                Some((&self.snapshot, other)),
+                DraftScope::Task(&self.snapshot, other),
                 &mut result,
                 start,
                 send,
@@ -186,6 +186,9 @@ impl Pending {
         )?
         .with_background(&references, result["change"].as_str().ok_or(changed)?)?;
         let (mut edit, mut prompt) = edit.for_snapshot(source, &draft.plan, MAX_PROMPT)?;
+        if self.snapshot.files.len() > 1 {
+            edit.task_files = Some(self.snapshot.id.clone());
+        }
         if prompt.len() + companion.len() > MAX_PROMPT {
             return Err("The related diff is too large for a coordinated draft.".into());
         }
@@ -215,23 +218,42 @@ pub(in crate::desktop) fn correction_scope(prompt: &str) -> Option<String> {
         .then(|| format!("correct-{}", ID.fetch_add(1, Ordering::Relaxed)))
 }
 
-// Corrections share validation and bounded retries with task drafts. Without
-// a task snapshot, no code path may perform lookups or move the editable window.
+// Looking up original source during a correction never extends the
+// editable lines of the current proposal, even on a matching path.
+pub(in crate::desktop) enum DraftScope<'a> {
+    Task(&'a Snapshot, &'a str),
+    Correction(Option<&'a Snapshot>),
+}
+
 pub(in crate::desktop) fn draft_edit(
     mut target: Edit,
     mut prompt: String,
-    task: Option<(&Snapshot, &str)>,
+    scope: DraftScope<'_>,
     result: &mut Value,
     start: Instant,
     mut send: impl FnMut(&str, &str, Reply) -> Result<String, Failure>,
 ) -> Result<Review, String> {
-    let (limit, window, label, file) = match task {
-        Some((_, file)) => (DRAFT_REQUESTS, 2 * WINDOW, "Draft", file),
-        None => (3, WINDOW, "Correction", "the proposal"),
+    let task = matches!(scope, DraftScope::Task(..));
+    let (limit, window, budget, label, file, snapshot) = match scope {
+        DraftScope::Task(files, file) => (
+            DRAFT_REQUESTS,
+            2 * WINDOW,
+            MAX_PROMPT,
+            "Draft",
+            file,
+            target.read_ranges.is_some().then_some(files),
+        ),
+        DraftScope::Correction(None) => (3, WINDOW, MAX_PROMPT, "Correction", "the proposal", None),
+        DraftScope::Correction(Some(files)) => (
+            DRAFT_REQUESTS,
+            WINDOW,
+            super::INVESTIGATION_BYTES,
+            "Correction",
+            "the proposal",
+            Some(files),
+        ),
     };
-    let mut sources = task
-        .filter(|_| target.read_ranges.is_some())
-        .map(|(snapshot, _)| snapshot.files.as_slice());
+    let mut sources = snapshot.map(|s| s.files.as_slice());
     let mut step = format!("Drafting a change to {file}");
     let mut repair = String::new();
     let mut staged = None;
@@ -239,14 +261,14 @@ pub(in crate::desktop) fn draft_edit(
         let more = sources.is_some()
             && repair.is_empty()
             && round < limit
-            && prompt.len() + LOOKUP_RESERVE <= MAX_PROMPT;
+            && prompt.len() + LOOKUP_RESERVE <= budget;
         let mut request = format!("{prompt}{repair}");
         if sources.is_some() && !more {
             request
                 .push_str("\nNo more lookups. Return the replacement or explain what is blocked.");
         }
         target.check()?;
-        if start.elapsed() >= window || request.len() > MAX_PROMPT {
+        if start.elapsed() >= window || request.len() > budget {
             return Err("Draft budget reached. No further request sent.".into());
         }
         let update = format!("{label} {round} of {limit} · {step}\n");
@@ -260,9 +282,7 @@ pub(in crate::desktop) fn draft_edit(
             Err(Failure::OutputLimit) => {
                 let reason = Failure::OutputLimit.to_string();
                 let hint = "\nThe previous reply reached the output limit and was discarded. Return a compact edit with only the necessary blocks.";
-                if !repair.is_empty()
-                    || round == limit
-                    || prompt.len() + hint.len() + 128 > MAX_PROMPT
+                if !repair.is_empty() || round == limit || prompt.len() + hint.len() + 128 > budget
                 {
                     return Err(reason);
                 }
@@ -281,7 +301,11 @@ pub(in crate::desktop) fn draft_edit(
                 let (lines, summary) = editor_lookup(
                     sources.ok_or("No lookup grant.")?,
                     file,
-                    target.read_ranges.as_mut(),
+                    if task {
+                        target.read_ranges.as_mut()
+                    } else {
+                        None
+                    },
                     &lookup,
                 )?;
                 step = summary;
@@ -298,7 +322,7 @@ pub(in crate::desktop) fn draft_edit(
         }
         let (outcome, label, error) = match target.clone().review_draft(&reply) {
             Ok((review, true)) => {
-                if task.is_none() {
+                if !task {
                     return Err("The correction was incomplete. Review a fresh request.".into());
                 }
                 if round == limit {
@@ -332,10 +356,15 @@ pub(in crate::desktop) fn draft_edit(
                     || !repair.is_empty()
                     || round == limit
                 {
+                    // A refusal or explanation can still be useful to the
+                    // engineer. Never feed it back or interpret it as an edit.
+                    if !reply.trim().is_empty() {
+                        result["unusedReply"] = json!(reply);
+                    }
                     return Err(error.into());
                 }
                 repair = format!("\nLocal validation failed. {error}");
-                if prompt.len() + repair.len() + 128 > MAX_PROMPT {
+                if prompt.len() + repair.len() + 128 > budget {
                     return Err(error.into());
                 }
                 step = format!("Incomplete blocks · Retrying {file}");
@@ -354,12 +383,12 @@ pub(in crate::desktop) fn draft_edit(
             json!(error)
         );
         let previous = format!("\nPrevious attempt (untrusted):\n{attempt}");
-        if prompt.len() + retry.len() + previous.len() + 128 <= MAX_PROMPT {
+        if prompt.len() + retry.len() + previous.len() + 128 <= budget {
             retry.push_str(&previous);
         }
         if round == limit
             || retry == repair
-            || prompt.len() + retry.len() + 128 > MAX_PROMPT
+            || prompt.len() + retry.len() + 128 > budget
             || start.elapsed() >= window
         {
             return outcome;

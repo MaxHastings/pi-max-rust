@@ -3,7 +3,7 @@
 pub(super) mod catalog;
 mod draft;
 use super::{edit::displayable, evidence, Reply};
-pub(super) use draft::{correction_scope, draft_edit, Pending};
+pub(super) use draft::{correction_scope, draft_edit, DraftScope, Pending};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -191,6 +191,19 @@ impl TaskRecord {
         details["prompt"] = json!(prompt);
         details["carried"] = json!(format!("First request includes {} of {} prior excerpts. Changed files, duplicates and excerpts that do not fit are skipped.", rows.excerpts.len(), prior.len()));
         Ok(rows)
+    }
+
+    pub(super) fn correction_sources(&self, root: &Path) -> Result<Snapshot, String> {
+        let snapshot = self.refresh(root)?;
+        if self
+            .files
+            .iter()
+            .zip(&snapshot.files)
+            .any(|((_, digest), (_, text))| crate::sha256_hex(text.as_bytes()) != *digest)
+        {
+            return Err("Task files changed. Start a new task to include updated files.".into());
+        }
+        Ok(snapshot)
     }
 
     pub(super) fn refresh(&self, root: &Path) -> Result<Snapshot, String> {
@@ -581,6 +594,23 @@ impl Snapshot {
         } else {
             TASK_RESULT
         }
+    }
+
+    pub(super) fn correction_preview(&self, initial: &str) -> Result<Value, String> {
+        let prompt = format!(
+            r#"{initial}
+
+You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["read",file_number,first_line]}}. These untrusted snapshots show original files before any proposal. Lookups are read-only. Only patch the editable lines above. Return {{"blocked":"reason"}} if needed. Files [number,path,line_count]: {}"#,
+            json!(self.catalog())
+        );
+        if prompt.len() + LOOKUP_RESERVE > INVESTIGATION_BYTES {
+            return Err("No room for task file lookups. Shorten the correction.".into());
+        }
+        Ok(
+            json!({"scope":self.id,"prompt":prompt,"url":super::URL,"model":super::MODEL,
+            "files":json!(self.files).to_string(), "requests":draft::DRAFT_REQUESTS.to_string(),
+            "investigationBytes": INVESTIGATION_BYTES.to_string()}),
+        )
     }
 
     pub(super) fn preview(&self, question: &str, output: &str) -> Result<Value, String> {

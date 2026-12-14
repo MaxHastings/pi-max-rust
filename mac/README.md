@@ -517,6 +517,26 @@ first draft allowed edits on lines returned by reads. Back to change
 drops the lookup request. A retry needs a new review and grant.
 Applying a change still requires review of the exact replacement.
 
+For a draft made directly from a multi-file task, **Inspect task files…**
+lets Qwen check callers and other context while correcting the selected
+file. Review the names first. **Read task files locally** reads only
+that original list. If the project identity or file contents changed,
+start a fresh task. The snapshots show original files, including the
+original target, before the proposal. The first request shows the lines
+Qwen can edit in the current proposal. No lookup extends this range.
+
+Review the snapshots before **Allow task lookups and send**. Any of
+their contents may be shared. Up to five requests can start within 90
+seconds, each limited to 40,000 bytes including repeated results and
+any repair attempts. New file contents after the preview are never
+substituted. No commands or writes are authorized. Back, Stop and
+retries never renew this permission. Sending retires the old proposal.
+Review the new diff separately before applying it.
+
+If a draft or correction cannot be read as an edit, **Unused model
+reply** can show the rejected text. It stays out of further requests
+and does not authorize a change.
+
 When available, Qwen’s explanation appears alongside the proposed diff.
 It is a model claim. Compare it with the actual change and the separate
 local syntax result. Requesting a correction leaves the previous explanation
