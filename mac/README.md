@@ -47,6 +47,30 @@ authority over current files. No live sessions, edit permissions, command
 grants or provider credentials are restored. Use a paused review for
 a pending proposal or a plan with comparisons for verified writes.
 
+## Finding and opening files
+
+Press **⌘P** or choose **Find files** beside the thread number. Enter an
+optional project subfolder and choose **List project paths**. Rust reads
+names and metadata locally. Search by filename or several path fragments
+in any order. A–Z match a–z. Exact names and stems rank above partial
+matches. The first 80 results appear. Press Return in the filter to open
+the first result or choose a path.
+
+Opening a file reads that snapshot into memory. **Find next** looks for
+exact text and wraps. Enter a line number and choose **Go** to mark a
+line. Page through the numbered text or use **Add nearby lines to draft**
+to append the marked line and up to four lines on each side. **Edit at
+line** keeps your draft as an editable instruction and sets the file and
+focus line. Review reads from disk again. Nothing is sent without a
+separate request review.
+
+**Refresh paths** replaces the local list and clears the open snapshot.
+Closing the sheet drops the list and file. The browser skips hidden
+entries, links, empty files, files over 512 KiB and common build folders.
+It accepts UTF-8 LF text and searches up to 32 folders deep, 150,000
+entries and 16 MiB of names. A changed file can require a refresh.
+The browser index is separate from task permissions.
+
 ## Inspecting sources before a proposal
 
 In the review for Build, Maintain or Build from plan, choose **Inspect

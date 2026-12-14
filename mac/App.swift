@@ -492,6 +492,15 @@ private struct Workspace: View {
     @State private var taskSuggestion = ""
     @State private var taskPlanRevision: String?
 
+    private func addEvidence(_ text: String, _ files: [String]) {
+        answer += (answer.isEmpty ? "" : "\n\n") + text
+        for file in files {
+            recentFiles.removeAll { $0 == file }
+            recentFiles.insert(file, at: 0)
+        }
+        recentFiles = Array(recentFiles.prefix(5))
+    }
+
     private func clearEdit() {
         editingFile = false
         fileLookups = false
@@ -519,6 +528,7 @@ private struct Workspace: View {
         var seen = Set<String>()
         return turns.reversed().flatMap(\.excerpts).filter { seen.insert($0.id).inserted }
     }
+    @State private var browsing = false
     @State private var recentFiles: [String] = []
     @State private var unfinishedSave = false
     @State private var recoveringSave = false
@@ -1327,6 +1337,10 @@ private struct Workspace: View {
                 HStack {
                     Text(root.isEmpty ? "Conversation" : "Thread \(threadNumber)").font(.title2.bold())
                     if !root.isEmpty {
+                        Button { browsing = true } label: {
+                            Image(systemName: "doc.text.magnifyingglass")
+                        }.accessibilityLabel("Find files").help("Find project files (⌘P)")
+                            .keyboardShortcut("p").disabled(busy || editingFile)
                         Button { conversations = true } label: {
                             Image(systemName: "clock.arrow.circlepath")
                         }.accessibilityLabel("Project conversations").help("Switch threads or save a conversation")
@@ -1509,18 +1523,21 @@ private struct Workspace: View {
                 }
             }
         }
+        .sheet(isPresented: $browsing) {
+            FileBrowser(root: root, add: addEvidence) { file, number in
+                clearEdit()
+                target = file
+                focus = number
+                editingFile = true
+            }
+        }
         .sheet(item: $evidence) { selection in
             EvidenceEditor(root: root, selection: selection) { text, files in
                 if let file = selection.fixFile {
                     correct(file, output: text, originalRequest: selection.originalRequest)
                     return
                 }
-                answer += (answer.isEmpty ? "" : "\n\n") + text
-                for file in files {
-                    recentFiles.removeAll { $0 == file }
-                    recentFiles.insert(file, at: 0)
-                }
-                recentFiles = Array(recentFiles.prefix(5))
+                addEvidence(text, files)
             }
         }
         .sheet(item: $editingPlan) { draft in

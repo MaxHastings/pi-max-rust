@@ -28,6 +28,7 @@ struct Session {
     preview: Option<String>,
     investigation: Option<investigation::Pending>,
     catalog: Option<investigation::catalog::Catalog>,
+    browser: Option<investigation::Browser>,
     reconsider: Option<String>,
     edit: Option<edit::Edit>,
     lookup_scope: Option<String>,
@@ -278,6 +279,40 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             return Err("Finish the current review first.".into());
         }
         return history::handle(&profile, std::path::Path::new(field("root")?), input);
+    }
+    if matches!(
+        op,
+        "browse_list" | "browse_search" | "browse_open" | "browse_page" | "browse_close"
+    ) {
+        let root = std::path::Path::new(field("root")?);
+        if op == "browse_close" {
+            if state
+                .browser
+                .as_ref()
+                .is_some_and(|b| b.matches(&input["browser"]))
+            {
+                state.browser = None;
+            }
+            return Ok(json!({}));
+        }
+        state.verify_project(root)?;
+        if op == "browse_list" {
+            state.browser = None;
+            let browser = investigation::Browser::list(root, field("folder")?)?;
+            state.verify_project(root)?;
+            let result = browser.search(field("query")?);
+            state.browser = Some(browser);
+            return Ok(result);
+        }
+        let browser = state
+            .browser
+            .as_mut()
+            .filter(|b| b.matches(&input["browser"]))
+            .ok_or("List project paths again.")?;
+        return match op {
+            "browse_search" => Ok(browser.search(field("query")?)),
+            _ => browser.page(root, input),
+        };
     }
     let check_preview = state.check_preview.take();
     if matches!(

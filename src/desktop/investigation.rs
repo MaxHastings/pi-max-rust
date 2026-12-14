@@ -1,6 +1,8 @@
 //! Model lookups operate only on the reviewed snapshot. An optional draft
 //! rechecks one target locally and never discloses new bytes from disk.
 mod agent;
+mod browser;
+pub(super) use browser::Browser;
 pub(super) mod catalog;
 mod draft;
 mod steering;

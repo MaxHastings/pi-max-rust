@@ -37,7 +37,15 @@ fn next_id() -> String {
 }
 
 impl Session {
+    pub(super) fn verify_project(&self, root: &Path) -> Result<(), String> {
+        if self.threads.project.as_ref() != Some(&identity(root)?) {
+            return Err("Project changed. Reopen the folder.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn open_threads(&mut self, root: &Path) -> Result<&str, String> {
+        self.browser = None;
         self.threads = Threads {
             project: Some(identity(root)?),
             current: next_id(),

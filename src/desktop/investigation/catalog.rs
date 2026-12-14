@@ -42,82 +42,115 @@ fn source(ext: &str) -> bool {
         .split_whitespace().any(|s| ext.eq_ignore_ascii_case(s))
 }
 
+pub(super) enum Filter<'a> {
+    Sources(&'a str),
+    Browse,
+}
+
+// Metadata only. The larger local navigation index never enters a prompt.
+pub(super) fn entries(
+    root: &Path,
+    folder: &str,
+    filter: Filter<'_>,
+) -> Result<Vec<(String, Identity)>, String> {
+    if !root.is_absolute()
+        || root.canonicalize().as_deref().ok() != Some(root)
+        || !displayable(folder)
+        || matches!(filter, Filter::Sources(suffix) if !suffix.is_empty() && !evidence::valid_extension(suffix))
+    {
+        return Err("Choose a project folder and an optional extension.".into());
+    }
+    let (max_depth, limit) = match filter {
+        Filter::Sources(_) => (3, 500),
+        Filter::Browse => (32, 150_000),
+    };
+    let mut todo = vec![(
+        evidence::directory(root, if folder == "." { "" } else { folder })?,
+        0,
+    )];
+    let mut names = Vec::new();
+    let mut name_bytes = 0;
+    let mut count = 0;
+    let fail = |e: std::io::Error| e.to_string();
+    while let Some((dir, depth)) = todo.pop() {
+        if dir.canonicalize().as_deref().ok() != Some(dir.as_path()) {
+            return Err("Folder changed. List names again.".into());
+        }
+        for item in fs::read_dir(dir).map_err(fail)? {
+            count += 1;
+            if count > limit {
+                return Err(format!(
+                    "More than {limit} entries. Choose a smaller folder."
+                ));
+            }
+            let item = item.map_err(fail)?;
+            if crate::is_hidden_search_entry(&item.file_name()) {
+                continue;
+            }
+            let path = item.path();
+            let Some(name) = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .filter(|s| displayable(s) && !s.chars().any(char::is_control))
+            else {
+                continue;
+            };
+            let kind = item.file_type().map_err(fail)?;
+            if kind.is_dir()
+                && depth < max_depth
+                && !matches!(
+                    item.file_name().to_str(),
+                    Some("node_modules" | "vendor" | "build" | "dist")
+                )
+            {
+                todo.push((path, depth + 1));
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let matches = match filter {
+                Filter::Sources("") => source(ext),
+                Filter::Sources(suffix) => ext == suffix,
+                Filter::Browse => true,
+            };
+            if !matches {
+                continue;
+            }
+            let m = item.metadata().map_err(fail)?;
+            if m.is_file() && m.nlink() == 1 && m.len() > 0 && m.len() <= MAX_BYTES as u64 {
+                name_bytes += name.len();
+                if name_bytes > 16 * 1024 * 1024 {
+                    return Err("Path list exceeds 16 MiB. Choose a smaller folder.".into());
+                }
+                names.push((name.to_owned(), Identity::of(&m)));
+            }
+        }
+    }
+    if names.is_empty() {
+        return Err(match filter {
+            Filter::Sources(_) => "No source names found. Try another folder or extension.",
+            Filter::Browse => "No eligible files. Choose another folder.",
+        }
+        .into());
+    }
+    names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(names)
+}
+
 impl Catalog {
     pub(in crate::desktop) fn list(
         root: &Path,
         folder: &str,
         suffix: &str,
     ) -> Result<Self, String> {
-        if !root.is_absolute()
-            || root.canonicalize().as_deref().ok() != Some(root)
-            || !displayable(folder)
-            || (!suffix.is_empty() && !evidence::valid_extension(suffix))
-        {
-            return Err("Choose a project folder and an optional extension.".into());
+        if !root.is_absolute() || root.canonicalize().as_deref().ok() != Some(root) {
+            return Err("Choose a project folder.".into());
         }
         let meta = root.metadata().map_err(|e| e.to_string())?;
-        let mut todo = vec![(
-            evidence::directory(root, if folder == "." { "" } else { folder })?,
-            0,
-        )];
-        let mut names = Vec::new();
-        let mut count = 0;
-        let fail = |e: std::io::Error| e.to_string();
-        while let Some((dir, depth)) = todo.pop() {
-            if dir.canonicalize().as_deref().ok() != Some(dir.as_path()) {
-                return Err("Folder changed. List names again.".into());
-            }
-            for item in fs::read_dir(dir).map_err(fail)? {
-                count += 1;
-                if count > 500 {
-                    return Err("More than 500 entries. Choose a smaller folder.".into());
-                }
-                let item = item.map_err(fail)?;
-                if crate::is_hidden_search_entry(&item.file_name()) {
-                    continue;
-                }
-                let path = item.path();
-                let Some(name) = path
-                    .strip_prefix(root)
-                    .ok()
-                    .and_then(Path::to_str)
-                    .filter(|s| displayable(s) && !s.chars().any(char::is_control))
-                else {
-                    continue;
-                };
-                let kind = item.file_type().map_err(fail)?;
-                if kind.is_dir()
-                    && depth < 3
-                    && !matches!(
-                        item.file_name().to_str(),
-                        Some("node_modules" | "vendor" | "build" | "dist")
-                    )
-                {
-                    todo.push((path, depth + 1));
-                    continue;
-                }
-                if !kind.is_file() {
-                    continue;
-                }
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                let matches = if suffix.is_empty() {
-                    source(ext)
-                } else {
-                    ext == suffix
-                };
-                if !matches {
-                    continue;
-                }
-                let m = item.metadata().map_err(fail)?;
-                if m.is_file() && m.nlink() == 1 && m.len() > 0 && m.len() <= MAX_BYTES as u64 {
-                    names.push((name.to_owned(), Identity::of(&m)));
-                }
-            }
-        }
-        if names.is_empty() {
-            return Err("No source names found. Try another folder or extension.".into());
-        }
-        names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let names = entries(root, folder, Filter::Sources(suffix))?;
         Ok(Self {
             id: format!("names-{}", ID.fetch_add(1, Ordering::Relaxed)),
             root: root.to_owned(),
