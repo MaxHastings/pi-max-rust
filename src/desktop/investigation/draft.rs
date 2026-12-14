@@ -22,15 +22,16 @@ pub(in crate::desktop) struct Pending {
     pub rows: Evidence,
     pub retry_interrupted: bool,
     pub rechecks: std::collections::BTreeSet<&'static str>,
-    draft: Option<Draft>,
+    pub(super) draft: Option<Draft>,
+    iterative: bool,
 }
 
-struct Draft {
+pub(super) struct Draft {
     scope: String,
-    root: PathBuf,
-    goal: String,
-    output: String,
-    plan: String,
+    pub(super) root: PathBuf,
+    pub(super) goal: String,
+    pub(super) output: String,
+    pub(super) plan: String,
 }
 
 impl Pending {
@@ -62,6 +63,7 @@ impl Pending {
             rows,
             rechecks: Default::default(),
             retry_interrupted: false,
+            iterative: details["iterative"] == "yes",
             draft,
         }
     }
@@ -73,7 +75,7 @@ impl Pending {
     }
 
     pub fn accepts(&self, scope: &str) -> bool {
-        self.snapshot.matches(scope) || self.accepts_draft(scope)
+        (!self.iterative && self.snapshot.matches(scope)) || self.accepts_draft(scope)
     }
 
     pub fn accepts_draft(&self, scope: &str) -> bool {
@@ -88,6 +90,9 @@ impl Pending {
     ) -> Result<(Value, Option<Review>), String> {
         if !self.accepts(scope) {
             return Err("Review this snapshot again.".into());
+        }
+        if self.iterative {
+            return self.work(prompt, send);
         }
         let start = Instant::now();
         let mut retry_interrupted = std::mem::take(&mut self.retry_interrupted);

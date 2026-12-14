@@ -207,7 +207,7 @@ impl From<String> for PatchError {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Span {
+pub(super) struct Span {
     first: usize,
     last: usize,
     lines: Vec<String>,
@@ -642,6 +642,32 @@ impl Edit {
         }
     }
 
+    // Only direct reads of the current version authorize numbered edits.
+    // A focus used to open the file must not expand those ranges.
+    pub(super) fn stage(
+        mut self,
+        source: &str,
+        ranges: Vec<RangeInclusive<usize>>,
+        spans: &[Span],
+        plan: &str,
+        task: &str,
+    ) -> Result<Option<Review>, String> {
+        if self.base() != source {
+            return Err("The selected file changed. Start a fresh task.".into());
+        }
+        let seen = |line| ranges.iter().any(|r| r.contains(&line));
+        let Ok((candidate, _)) = apply_spans(source, spans, None, seen) else {
+            return Ok(None);
+        };
+        if self.candidate.is_none() {
+            self.window = 0..=0;
+            self.read_ranges = Some(ranges);
+        }
+        self.task_files = Some(task.into());
+        self.plan = plan.into();
+        self.finish_review(candidate, None).map(Some)
+    }
+
     pub(super) fn review(self, reply: &str) -> Result<Review, String> {
         let (proposed, explanation) = replacement(self.base(), reply, |n| self.editable(n))
             .map_err(|error| match error {
@@ -707,6 +733,14 @@ impl Review {
         second.target.check()?;
         self.related = Some(Box::new(second));
         Ok(self)
+    }
+
+    pub(super) fn staged_text(&self) -> &str {
+        &self.proposed.text
+    }
+
+    pub(super) fn explain(&mut self, explanation: &str) {
+        self.explanation = Some(explanation.into());
     }
 
     pub(super) fn continue_draft(&self) -> Result<Edit, String> {

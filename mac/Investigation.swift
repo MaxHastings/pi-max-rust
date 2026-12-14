@@ -74,6 +74,7 @@ struct InvestigationSheet: View {
     private var previousScope: String? { choosingNewFiles ? nil : reuse }
     @State private var adding = false
     @State private var related = false
+    @State private var iterative = false
     @State private var error = ""
 
     @State private var catalog: Fields = [:]
@@ -196,7 +197,7 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        let input = ["op":"snapshot", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let input = ["op":"snapshot", "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
         reading = true
@@ -241,7 +242,11 @@ struct InvestigationSheet: View {
     }
 
     @ViewBuilder private var taskFields: some View {
-        Toggle("Allow a related draft in a second file", isOn: $related)
+        HStack {
+            Toggle("Work iteratively", isOn: $iterative)
+                .help("Let Qwen search, draft, inspect and revise in memory until ready for review.")
+            Toggle("Allow a related draft in a second file", isOn: $related)
+        }
         TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
         if !output.isEmpty {
             Text("Check output · remove private details. Each request can include this excerpt.").bold()
@@ -333,13 +338,21 @@ struct InvestigationSheet: View {
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
                 let requests = review["requests"] ?? "0"
                 let budget = (Int(review["investigationBytes"] ?? "") ?? 0).formatted()
-                Text("Investigation · Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results. No commands or writes.")
-                if review["draftScope"] != nil {
-                    let limit = review["allowRelated"] == "yes"
-                        ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
-                        : "Draft one file in up to 5 extra requests. Review the diff before writing."
-                    let outcome = replacement == nil ? "Allow and propose stops at a suggestion." : "Sending retires the entire old proposal, even if the new task stops or fails."
-                    Text("An invalid proposal format can use one remaining investigation request to try again with existing evidence. " + limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen can group up to four lookups per draft request across these snapshots. Drafts can include complete Rust functions and target lines read during this investigation. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. " + outcome).font(.callout)
+                let working = review["iterative"] == "yes"
+                if working {
+                    let seconds = review["seconds"] ?? "0"
+                    let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
+                    Text("Qwen can alternate searches, reads and edits to \(targets) in memory. Each request can include earlier results, drafts, diffs and local parser feedback. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. No commands or writes. Review the result before testing or applying.")
+                    if replacement != nil { Text("Starting retires the entire old proposal even if this task stops or fails.").bold() }
+                } else {
+                    Text("Investigation · Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results. No commands or writes.")
+                    if review["draftScope"] != nil {
+                        let limit = review["allowRelated"] == "yes"
+                            ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
+                            : "Draft one file in up to 5 extra requests. Review the diff before writing."
+                        let outcome = replacement == nil ? "Allow and propose stops at a suggestion." : "Sending retires the entire old proposal, even if the new task stops or fails."
+                        Text("An invalid proposal format can use one remaining investigation request to try again with existing evidence. " + limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen can group up to four lookups per draft request across these snapshots. Drafts can include complete Rust functions and target lines read during this investigation. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. " + outcome).font(.callout)
+                    }
                 }
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())
@@ -359,11 +372,15 @@ struct InvestigationSheet: View {
                     Button(reuse == nil ? "Start over" : "Back to task", action: forget)
                     Spacer()
                     leaveReview
-                    if let draft = review["draftScope"] {
+                    if working, let draft = review["draftScope"] {
+                        Button(replacement == nil ? "Allow iterative draft" : "Replace and work iteratively") {
+                            start(prompt, draft, retry: retryInterrupted)
+                        }.buttonStyle(.borderedProminent)
+                    } else if let draft = review["draftScope"] {
                         let label = review["allowRelated"] == "yes" ? "Allow coordinated draft" : "Allow and draft edit"
                         Button(replacement == nil ? label : "Replace proposal and investigate") { start(prompt, draft, retry: retryInterrupted) }
                     }
-                    if replacement == nil {
+                    if !working && replacement == nil {
                         Button(task ? "Allow and propose" : "Allow and investigate") { start(prompt, scope, retry: retryInterrupted) }.buttonStyle(.borderedProminent)
                     }
                 }

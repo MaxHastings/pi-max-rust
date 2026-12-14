@@ -450,7 +450,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         snapshot.allow_related = snapshot.plan_edit && input["related"] == "yes";
         let goal = field("answer")?;
         let output = field("output").unwrap_or_default();
-        let mut details = snapshot.preview(goal, output)?;
+        let iterative = input["iterative"] == "yes";
+        let mut details = if iterative {
+            snapshot.preview_mode(goal, output, true)?
+        } else {
+            snapshot.preview(goal, output)?
+        };
         let selected = if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)?
         {
             snapshot.include_plan(&mut details, &plan, revision)?

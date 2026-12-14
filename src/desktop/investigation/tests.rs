@@ -2608,3 +2608,166 @@ fn repeats_use_remaining_slots_and_preserve_final_answer_mode() {
     assert_eq!(result["reply"], "final answer");
     assert!(review.is_none());
 }
+
+fn iterative_task(root: &Path, related: bool) -> (Pending, String, String) {
+    let mut snapshot = Snapshot::read(root, ".", "rs", None).unwrap();
+    assert!(snapshot.preview_mode("goal", "", true).is_err());
+    snapshot.plan_edit = true;
+    snapshot.allow_related = related;
+    let mut details = snapshot.preview_mode("goal", "", true).unwrap();
+    let task = Pending::new(
+        snapshot,
+        Evidence::default(),
+        &mut details,
+        root.into(),
+        "goal",
+        "",
+        String::new(),
+    );
+    assert!(!task.accepts(details["scope"].as_str().unwrap()));
+    (
+        task,
+        details["prompt"].as_str().unwrap().into(),
+        details["draftScope"].as_str().unwrap().into(),
+    )
+}
+
+const STAGE: &str =
+    r#"{"file":1,"version":0,"edits":[{"first":1,"last":1,"lines":["fn added() {"]}]}"#;
+const FINISH: &str = r#"{"finish":"Change both APIs. Check the project."}"#;
+
+#[test]
+fn iterative_task_revisits_a_draft_after_inspecting_a_second_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn use_old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, true);
+    task.rechecks.insert("Project tests");
+    let mut replies = [
+        LOOK, STAGE,
+        r#"{"lookup":["read",2,1]}"#,
+        r#"{"file":2,"version":0,"edits":[{"first":1,"last":1,"lines":["fn use_added() { added() }"]}]}"#,
+        LOOK, STAGE,
+        r#"{"file":1,"version":1,"edits":[{"first":1,"last":1,"lines":["fn added() {}"]}]}"#,
+        FINISH,
+    ].into_iter().enumerate();
+    let (fields, review) = task
+        .run(&prompt, &scope, |sent, _, kind| {
+            let (i, reply) = replies.next().unwrap();
+            assert_eq!(kind, Reply::Json);
+            assert!(sent.starts_with(&prompt) && sent.len() <= INVESTIGATION_BYTES);
+            match i {
+                2 => assert!(sent.contains("failed to parse")),
+                5 => assert!(sent.contains("[1,\"fn added() {\"]")),
+                6 => assert!(sent.contains("Edit rejected")),
+                7 => {
+                    assert!(sent.contains("File 1 version 2") && sent.contains("File 2 version 1"))
+                }
+                _ => (),
+            }
+            Ok(reply.into())
+        })
+        .unwrap();
+    assert!(replies.next().is_none());
+    assert_eq!(fields["proposed"], "fn added() {}\n");
+    assert_eq!(
+        serde_json::from_str::<Value>(fields["companion"].as_str().unwrap()).unwrap()["proposed"],
+        "fn use_added() { added() }\n"
+    );
+    assert!(review
+        .unwrap()
+        .unresolved_checks()
+        .contains("Project tests"));
+    assert!(task
+        .rows
+        .excerpts
+        .iter()
+        .all(|row| !row.text.contains("added")));
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("b.rs")).unwrap(),
+        "fn use_old() {}\n"
+    );
+}
+
+#[test]
+fn iterative_authority_requires_current_reads_and_explicit_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn original() {}").unwrap();
+    fs::write(root.join("b.rs"), "fn private() {}").unwrap();
+    for script in [
+        vec![r#"{"lookup":["find","original"]}"#, STAGE, FINISH],
+        vec![
+            LOOK,
+            STAGE,
+            r#"{"lookup":["read",2,1]}"#,
+            r#"{"file":2,"version":0,"edits":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
+        ],
+        vec![LOOK, STAGE, r#"{"finish":"ok","command":"run"}"#],
+        vec![LOOK, STAGE, r#"{"finish":"ok","finish":"duplicate"}"#],
+        vec![LOOK, STAGE, r#"{"lookup":["read",3,1]}"#],
+        vec![LOOK, STAGE],
+    ] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut actions = script.into_iter();
+        assert!(task
+            .run(&prompt, &scope, |_, _, _| actions
+                .next()
+                .map(String::from)
+                .ok_or_else(|| "Stopped".into()))
+            .is_err());
+        assert!(actions.next().is_none());
+    }
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut calls = 0;
+    assert!(task
+        .run(&prompt, &scope, |sent, _, _| {
+            calls += 1;
+            assert!(!sent.contains("private()"));
+            if calls == 2 {
+                fs::write(root.join("a.rs"), "fn private() {}").unwrap();
+            }
+            Ok(if calls == 1 { LOOK } else { STAGE }.into())
+        })
+        .is_err());
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn iterative_task_drops_expired_reads_and_bounds_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(
+        root.join("a.rs"),
+        format!("fn old() {{}}\n{}", "// long line here\n".repeat(800)),
+    )
+    .unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    task.retry_interrupted = true;
+    let mut calls = 0;
+    assert!(task
+        .run(&prompt, &scope, |sent, _, _| {
+            calls += 1;
+            assert!(sent.len() <= INVESTIGATION_BYTES);
+            match calls {
+                1 => Err(Failure::Interrupted("broken stream".into())),
+                2 => Ok(LOOK.into()),
+                13 => {
+                    assert!(!sent.contains("fn old()"));
+                    Ok(STAGE.into())
+                }
+                14 => {
+                    assert!(sent.contains("Edit rejected"));
+                    Ok(LOOK.into())
+                }
+                _ => Ok(r#"{"lookup":["read",1,2]}"#.into()),
+            }
+        })
+        .is_err());
+    assert_eq!(calls, agent::TURNS);
+}

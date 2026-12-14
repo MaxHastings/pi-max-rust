@@ -118,6 +118,30 @@ changed. The request may contain only a catalog if the search stopped
 early. Send shares the reviewed text again. It makes no new project reads
 or lookups. A completed retry starts a chat with that evidence.
 
+## Iterative tasks
+
+From **Inspect sources**, **Create task** or a fresh task review, select
+**Work iteratively** before reading files. Choose whether a second file
+may change. Review the first request and every file in the snapshot.
+**Allow iterative draft** lets Qwen alternate searches, numbered reads
+and edits to an in-memory copy. The model can revisit either draft after
+working on the other. Each request can include the goal, the approved
+attachments, source lines, current diffs and local Rust or JSON parse
+results. A parser cannot verify behavior.
+
+Up to 24 requests of 40,000 bytes each can start in five minutes. The
+optional retry uses one of those requests. A search hit alone cannot be
+edited. Native requires a direct read in the current context and a matching
+draft version. After edits, read results for that file expire. Older
+results can also expire to make room for new evidence. Only original
+source excerpts from completed calls can be reused for a later task.
+
+Stop, a blocker or an exhausted budget leaves no partial draft to apply.
+A completed draft opens ordinary review. Running a command on a retained
+copy, sending selected output, saving a review and applying a change are
+separate decisions. Reconsidering starts from disk and retires the previous
+proposal at send. No check result transfers to a replacement.
+
 ## Create task
 
 Describe an outcome in Create task, or choose Use as task on a proposal
