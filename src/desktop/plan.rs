@@ -30,6 +30,11 @@ struct Comparison {
     inputs: Option<super::check::CheckedInputs>,
 }
 
+struct Reading<'a> {
+    path: &'a str,
+    matched: Result<bool, String>,
+}
+
 impl Comparison {
     fn label(&self) -> String {
         file_label(&self.file, self.related.as_ref())
@@ -172,20 +177,35 @@ impl<'a> Plan<'a> {
         };
         Ok(())
     }
-    pub(super) fn matches(&self, root: &Path, revision: &str, file: &str) -> Result<bool, String> {
+    fn readings(
+        &self,
+        root: &Path,
+        revision: &str,
+        file: &str,
+    ) -> Result<Vec<Reading<'_>>, String> {
         let c = self
             .comparison
             .as_ref()
             .filter(|c| self.note.revision == revision && c.label() == file)
             .ok_or("Review the latest saved plan first.")?;
-        if !super::edit::matches_file(root, c.project, &c.file, &c.digest)? {
-            return Ok(false);
-        }
-        match &c.related {
-            Some(other) => super::edit::matches_file(root, c.project, &other.file, &other.digest),
-            None => Ok(true),
-        }
+        // A read failure for one file must not hide the other result. Use
+        // these same observations for the status and the overall decision.
+        let files = std::iter::once((&c.file, &c.digest))
+            .chain(c.related.iter().map(|other| (&other.file, &other.digest)));
+        Ok(files
+            .map(|(path, digest)| Reading {
+                path,
+                matched: super::edit::matches_file(root, c.project, path, digest),
+            })
+            .collect())
     }
+
+    pub(super) fn matches(&self, root: &Path, revision: &str, file: &str) -> Result<bool, String> {
+        self.readings(root, revision, file)?
+            .into_iter()
+            .try_fold(true, |all, row| Ok(row.matched? && all))
+    }
+
     pub(super) fn compare_inputs(
         &self,
         root: &Path,
@@ -215,12 +235,27 @@ impl<'a> Plan<'a> {
         Ok(json!({"status":status,"matches":matches.to_string()}))
     }
     pub(super) fn compare(&self, root: &Path, revision: &str, file: &str) -> Result<Value, String> {
-        let matches = self.matches(root, revision, file)?;
-        let result = match (matches, file.contains('\n')) {
-            (true, true) => "Both files match the saved fingerprints.",
-            (false, true) => "One or both files differ from the saved fingerprints.",
-            (true, false) => "File matches the saved fingerprint.",
-            (false, false) => "File differs from the saved fingerprint.",
+        let readings = self.readings(root, revision, file)?;
+        let matches = readings.iter().all(|row| row.matched == Ok(true));
+        let result = if let [single] = readings.as_slice() {
+            match &single.matched {
+                Ok(true) => "File matches the saved fingerprint.".to_owned(),
+                Ok(false) => "File differs from the saved fingerprint.".to_owned(),
+                Err(error) => return Err(error.clone()),
+            }
+        } else {
+            readings
+                .iter()
+                .map(|row| {
+                    let label = match row.matched {
+                        Ok(true) => "Matches",
+                        Ok(false) => "Changed",
+                        Err(_) => "Unavailable",
+                    };
+                    format!("{} · {label}", row.path)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         };
         Ok(json!({"status":result,"matches":matches.to_string()}))
     }
@@ -320,6 +355,52 @@ mod tests {
         plan.save("resume", revision).unwrap();
         assert!(open().comparison.is_none());
         assert!(compare().is_err());
+    }
+
+    #[test]
+    fn paired_comparison_reports_both_files_even_when_one_is_unavailable() {
+        use std::os::unix::fs::MetadataExt;
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let meta = root.metadata().unwrap();
+        let mut plan = Plan::open(profile.path(), &root).unwrap();
+        plan.comparison = Some(Comparison {
+            project: (meta.dev(), meta.ino()),
+            file: "first.rs".into(),
+            digest: crate::sha256_hex(b"one"),
+            related: Some(Companion {
+                file: "second.rs".into(),
+                digest: crate::sha256_hex(b"two"),
+            }),
+            inputs: None,
+        });
+        let label = "first.rs\nsecond.rs";
+        let check = |expected: &str, matched: bool| {
+            let result = plan.compare(&root, &plan.note.revision, label).unwrap();
+            assert_eq!(result["status"], expected);
+            assert_eq!(result["matches"], matched.to_string());
+            assert_eq!(
+                plan.matches(&root, &plan.note.revision, label)
+                    .unwrap_or(false),
+                matched
+            );
+        };
+        assert!(plan.compare(&root, "stale", label).is_err());
+        assert!(plan
+            .compare(&root, &plan.note.revision, "first.rs")
+            .is_err());
+        check("first.rs · Unavailable\nsecond.rs · Unavailable", false);
+        std::fs::write(root.join("second.rs"), "two").unwrap();
+        check("first.rs · Unavailable\nsecond.rs · Matches", false);
+        std::fs::write(root.join("first.rs"), "changed").unwrap();
+        check("first.rs · Changed\nsecond.rs · Matches", false);
+        std::fs::write(root.join("first.rs"), "one").unwrap();
+        check("first.rs · Matches\nsecond.rs · Matches", true);
+        std::fs::write(root.join("second.rs"), "changed").unwrap();
+        check("first.rs · Matches\nsecond.rs · Changed", false);
+        std::fs::hard_link(root.join("second.rs"), root.join("link")).unwrap();
+        check("first.rs · Matches\nsecond.rs · Unavailable", false);
     }
 
     #[test]

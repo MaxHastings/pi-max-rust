@@ -632,9 +632,9 @@ remains to check before saving. The app does not save this draft automatically.
 
 To check an applied file again after quitting, select **Remember this edit
 for comparison** before saving the plan. This starts off. One optional
-comparison per project stores the relative path, project directory device
-and inode, and the SHA-256 fingerprint of the approved file, without its
-contents. A fingerprint can reveal whether a known file matches. The
+comparison per project stores the project directory device and inode,
+plus the relative path and SHA-256 fingerprint of each approved file.
+It stores no file contents. A fingerprint can reveal whether a known file matches. The
 comparison fields stay local. The editable note itself may still name files
 or contain private text, so review it before saving or sharing.
 
@@ -647,15 +647,18 @@ a separate choice each time. A match can include a failed check. It says
 nothing about dependencies, tools, excluded files, or test coverage.
 No test is run. A local plan can be edited outside the app.
 
-After returning, choose **Compare saved file**, check the project and path
-and choose **Compare locally**. Opening the plan does not read the file.
-The comparison checks only that file at the time of reading. It cannot
-prove who saved the fingerprint, that tests passed or that the project is
-unchanged. An unavailable file, link or changed project identity prevents
-comparison.
+After returning, choose **Compare saved file** or **Compare saved files**.
+Check the project and listed paths, then choose **Compare locally**.
+Opening the plan does not read the files. For two files, Native reports
+each result separately. **Unavailable** means Native could not safely
+compare that file, for example because it is missing, linked or unreadable.
+The other result remains visible. All listed files must match to enable
+input comparison and linked checks. A match only describes those files
+at the time of reading. It cannot prove who saved the fingerprints, that
+tests passed or that the rest of the project is unchanged.
 
 After a match for a non-Swift file, **Review Cargo tests** opens a separate command review.
-Native checks the same saved plan revision, file and fingerprint when
+Native checks the same saved plan revision and all file fingerprints when
 preparing the command, immediately before starting the check and after
 Cargo exits. A changed plan or file before launch blocks the linked run.
 A mismatch after exit is reported alongside Cargo's result. The saved
