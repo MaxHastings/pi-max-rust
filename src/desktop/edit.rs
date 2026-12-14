@@ -208,7 +208,7 @@ impl From<String> for PatchError {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Span {
+struct Span {
     first: usize,
     last: usize,
     lines: Vec<String>,
@@ -643,30 +643,30 @@ impl Edit {
         }
     }
 
-    // Only direct reads of the current version authorize numbered edits.
-    // A focus used to open the file must not expand those ranges.
-    pub(super) fn stage(
+    // Ignore the focus used for pinning. A new version requires new reads,
+    // including for replacement lines the model wrote itself.
+    pub(super) fn for_stage(
         mut self,
         source: &str,
         ranges: Vec<RangeInclusive<usize>>,
-        spans: &[Span],
         plan: &str,
         task: &str,
-    ) -> Result<Option<Review>, String> {
+    ) -> Result<Self, String> {
         if self.base() != source {
             return Err("The selected file changed. Start a fresh task.".into());
         }
-        let seen = |line| ranges.iter().any(|r| r.contains(&line));
-        let Ok((candidate, _)) = apply_spans(source, spans, None, seen) else {
-            return Ok(None);
-        };
-        if self.candidate.is_none() {
+        if let Some(candidate) = self.candidate.as_mut() {
+            candidate.editable.fill(false);
+            for range in ranges {
+                candidate.editable[range.start() - 1..*range.end()].fill(true);
+            }
+        } else {
             self.window = 0..=0;
             self.read_ranges = Some(ranges);
         }
         self.task_files = Some(task.into());
         self.plan = plan.into();
-        self.finish_review(candidate, None).map(Some)
+        Ok(self)
     }
 
     pub(super) fn review(self, reply: &str) -> Result<Review, String> {

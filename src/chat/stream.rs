@@ -58,7 +58,7 @@ fn streaming_request(model: &str, prompt: &str, reply: Reply) -> Value {
     request["stream"] = json!(true);
     match reply {
         Reply::Json => request["response_format"] = json!({"type":"json_object"}),
-        // Literal blocks must include the original text as well as the new code.
+        // A draft can include several replacements and regression tests.
         Reply::Draft => request["max_tokens"] = json!(3600),
         Reply::Text => {}
     }
@@ -213,7 +213,7 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
 mod tests {
     use super::*;
     #[test]
-    fn only_literal_drafts_reserve_space_for_both_sides_of_an_edit() {
+    fn draft_requests_reserve_space_for_larger_edits() {
         for reply in [Reply::Text, Reply::Json, Reply::Draft] {
             let request = streaming_request("model", "question", reply);
             assert_eq!(

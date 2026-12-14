@@ -129,19 +129,22 @@ working on the other. Each request can include the goal, the approved
 attachments, source lines, current diffs and local Rust or JSON parse
 results. A parser cannot verify behavior.
 
-Up to 24 requests of 40,000 bytes each can start in five minutes. The
-optional retry uses one of those requests. A search hit alone cannot be
+Up to 24 requests of 40,000 bytes each can start in five minutes. Each
+reply has a 3,600-token limit. Edits use literal SEARCH/REPLACE blocks
+against the file version shown with the read. Other actions use JSON. After
+a truncated reply, Native may ask once for a smaller action. This and
+the optional transport retry count against the same request limit. A search hit alone cannot be
 edited. Native requires a direct read in the current context and a matching
 draft version. After edits, read results for that file expire. Older
 results can also expire to make room for new evidence. Only original
 source excerpts from completed calls can be reused for a later task.
 
 A completed draft opens ordinary review. If a provider error, incomplete
-action or exhausted budget interrupts the task, Native can open the
+or ambiguous action or exhausted budget interrupts the task, Native can open the
 last staged edits with an **Unfinished task** warning. These changes
 may address only part of the request. No partial stream or rejected
-edit is included. Stop cancels the whole run. A blocker or an ambiguous
-action does not produce a review.
+edit is included. Stop cancels the whole run. A model response reporting a
+blocker does not produce a review.
 
 Test a copy, inspect both the diff and full proposal, pause for later,
 discard, or approve the exact changes. An unfinished task stays labeled
