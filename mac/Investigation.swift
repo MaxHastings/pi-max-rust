@@ -37,6 +37,7 @@ struct InvestigationSheet: View {
         let back: () -> Void
     }
 
+    var history: Fields? = nil
     var replacement: Replacement? = nil
     let root: String
     let task: Bool
@@ -198,13 +199,18 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        let input = ["op":"snapshot", "continueDraft":continuing && iterative && previousScope != nil ? "yes" : "no", "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        var input = ["op":"snapshot", "continueDraft":continuing && iterative && previousScope != nil ? "yes" : "no", "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
+        if let history {
+            input.merge(history) { current, _ in current }
+            input["iterative"] = "yes"
+        }
+        let request = input
         reading = true
         error = ""
         Task {
-            let result = await Task.detached { call(input) }.value
+            let result = await Task.detached { call(request) }.value
             reading = false
             clearCatalog()
             guard let raw = result["files"],
@@ -244,8 +250,12 @@ struct InvestigationSheet: View {
 
     @ViewBuilder private var taskFields: some View {
         HStack {
-            Toggle("Work iteratively", isOn: $iterative)
-                .help("Let Qwen search, draft, inspect and revise in memory until ready for review.")
+            if history != nil {
+                Text("Iterative task with selected saved turns").bold()
+            } else {
+                Toggle("Work iteratively", isOn: $iterative)
+                    .help("Let Qwen search, draft, inspect and revise in memory until ready for review.")
+            }
             Toggle("Allow a related draft in a second file", isOn: $related)
         }
         TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
@@ -344,6 +354,7 @@ struct InvestigationSheet: View {
             }
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
+                if history != nil { Text("Selected historical turns are included in each request.").bold() }
                 Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
                 let requests = review["requests"] ?? "0"
                 let budget = (Int(review["investigationBytes"] ?? "") ?? 0).formatted()

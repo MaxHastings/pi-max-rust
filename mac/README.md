@@ -12,6 +12,32 @@ entry names from Rust project inspection. Review the full prompt, destination
 and model. Cancel discards it. Send makes one request. Responses are untrusted
 text. Chat, Build and Maintain have no write or command tools.
 
+## Saving and continuing conversations
+
+Open **Project conversations** with the history button next to Conversation.
+Name a snapshot and select the turns to keep. An unsent workspace draft
+has its own checkbox. Check the displayed text for sensitive data, including
+diffs, output, filenames and pasted evidence. **Save selected locally**
+appends a new snapshot to the unencrypted project file shown in the sheet.
+There is no automatic transcript saving or deletion. Each snapshot accepts
+up to 256 turns and 2 MiB of plain text. The project archive holds up to
+256 snapshots and 16 MiB including encoding. An unreadable archive, a
+replaced folder or a concurrent update can prevent saving.
+
+Open the same project and choose a saved title. Read the conversation
+locally and select the turns you want to share. The saved draft, if any,
+starts in the editable question box. **Use text as draft** transfers just
+that text to the workspace. **Review question** previews a new conversation
+with the selected history. **Create task** uses the selection in a new
+iterative task and asks for a fresh source scope. Source name suggestions
+omit historical turns. Check the complete first request before allowing
+lookups. Shorten the selection if a request would exceed the prompt limit.
+
+These are text snapshots. A saved decision, check report or diff has no
+authority over current files. No live sessions, edit permissions, command
+grants or provider credentials are restored. Use a paused review for
+a pending proposal or a plan with comparisons for verified writes.
+
 ## Inspecting sources before a proposal
 
 In the review for Build, Maintain or Build from plan, choose **Inspect

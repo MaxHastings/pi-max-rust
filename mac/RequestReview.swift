@@ -23,6 +23,7 @@ struct RequestReview: View {
                 case "Clarification": Text("Sends the revised goal, any attached output and earlier lookup excerpts. These may be stale. No new lookups, project reads or changes.")
                 case "Explanation": Text("Resends the investigation question and evidence in this preview for one answer. No new lookups, file reads, or access to the original snapshot.")
                 case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
+                case "Saved conversation": Text("Includes only your question and the historical turns shown below. No current files, plan, Direction or other messages. Replies can include this context again.")
                 case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
                 case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
                 default: Text("Starts a new thread with Direction and top-level names only. No saved plan or earlier messages.")

@@ -3,6 +3,7 @@
 mod check;
 mod edit;
 mod evidence;
+mod history;
 mod investigation;
 mod outline;
 mod plan;
@@ -247,6 +248,19 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         return edit::recovery::handle(&profile, std::path::Path::new(field("root")?), input);
     }
+    if matches!(
+        op,
+        "conversations" | "open_conversation" | "save_conversation"
+    ) {
+        if state.review.is_some()
+            || state.preview.is_some()
+            || state.edit.is_some()
+            || state.check_preview.is_some()
+        {
+            return Err("Finish the current review first.".into());
+        }
+        return history::handle(&profile, std::path::Path::new(field("root")?), input);
+    }
     let check_preview = state.check_preview.take();
     if matches!(
         op,
@@ -462,6 +476,21 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else {
             String::new()
         };
+        if input["historyRevision"].is_string() {
+            if !iterative || state.review.is_some() {
+                return Err("Choose a new iterative task with saved turns.".into());
+            }
+            let context = history::context(&profile, &root, input)?;
+            let prompt = format!(
+                "{}{}",
+                details["prompt"].as_str().ok_or("Missing task.")?,
+                context
+            );
+            if prompt.len() > 16_000 {
+                return Err("Choose fewer saved turns or files.".into());
+            }
+            details["prompt"] = json!(prompt);
+        }
         let rows = if let Some(id) = input["carry"].as_str().filter(|id| !id.is_empty()) {
             state
                 .last_task
@@ -806,6 +835,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let root = PathBuf::from(field("root")?);
     if !root.is_absolute() || !root.is_dir() {
         return Err("Open an available project folder.".into());
+    }
+    if op == "ask_history" {
+        let mut prompt = question(field("answer")?)?;
+        prompt.push_str(&history::context(&profile, &root, input)?);
+        state.fresh = true;
+        return state.preview(prompt);
     }
     if op == "ask_plan" {
         let mut prompt = question(field("answer")?)?;

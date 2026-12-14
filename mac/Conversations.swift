@@ -1,0 +1,196 @@
+import SwiftUI
+
+private struct LocalConversation: Encodable {
+    let title: String
+    let turns: [String]
+    let draft: String
+}
+
+struct ConversationLibrary: View {
+    let root: String
+    let current: [String]
+    let draft: String
+    let restore: (String) -> Void
+    let ask: (String, String) -> Void
+    let startTask: (InvestigationSheet.Request) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var titles: [String] = []
+    @State private var revision = ""
+    @State private var location = ""
+    @State private var entry: Int?
+    @State private var title = ""
+    @State private var turns: [String] = []
+    @State private var selected: Set<Int> = []
+    @State private var includeDraft = false
+    @State private var question = ""
+    @State private var edits: [Int: String] = [:]
+    @State private var preview: Fields?
+    @State private var task = false
+    @State private var error = ""
+    @State private var saved = false
+
+    private var context: Fields {
+        ["historyRevision": revision, "entry": String(entry ?? -1),
+         "indices": "[" + selected.sorted().map(String.init).joined(separator: ",") + "]"]
+    }
+
+    private func list() {
+        let result = call(["op":"conversations", "root":root])
+        guard let raw = result["titles"], let version = result["historyRevision"],
+              let names = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) else {
+            error = result["error"] ?? "Could not open conversations."
+            return
+        }
+        revision = version
+        location = result["location"] ?? ""
+        titles = names
+    }
+
+    private func choose(_ index: Int?) {
+        if let entry { edits[entry] = question }
+        var rows = current
+        var text = ""
+        if let index {
+            let result = call(["op":"open_conversation", "root":root,
+                               "historyRevision":revision, "entry":String(index)])
+            guard let raw = result["turns"], let loaded = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) else {
+                error = result["error"] ?? "Could not open this conversation."
+                return
+            }
+            rows = loaded
+            text = edits[index] ?? result["draft"] ?? ""
+        }
+        turns = rows
+        question = text
+        entry = index
+        selected = []
+        includeDraft = false
+        error = ""
+        saved = false
+    }
+
+    private func save() {
+        let snapshot = LocalConversation(title: title, turns: selected.sorted().map { turns[$0] },
+                                         draft: includeDraft ? draft : "")
+        guard let bytes = try? JSONEncoder().encode(snapshot) else { return }
+        let result = call(["op":"save_conversation", "root":root, "historyRevision":revision,
+                           "selection":String(decoding: bytes, as: UTF8.self)])
+        if let problem = result["error"] { error = problem; return }
+        title = ""
+        selected = []
+        includeDraft = false
+        saved = true
+        error = ""
+        list()
+    }
+
+    private func prepare() {
+        var input = context
+        input["op"] = "ask_history"
+        input["root"] = root
+        input["answer"] = question
+        let result = call(input)
+        if let issue = result["error"] { error = issue; return }
+        preview = result
+    }
+
+    private var picker: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Button("Current session") { choose(nil) }
+                Divider()
+                ForEach(titles.indices.reversed(), id: \.self) { i in
+                    Button { choose(i) } label: {
+                        Text(verbatim: titles[i]).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.plain).foregroundStyle(entry == i ? Color.accentColor : Color.primary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(width: 176)
+    }
+
+    private var rows: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(turns.indices, id: \.self) { i in
+                    Toggle("Turn \(i + 1)", isOn: Binding(get: { selected.contains(i) }, set: { on in
+                        if on { selected.insert(i) } else { selected.remove(i) }
+                        saved = false
+                    })).font(.headline)
+                    Text(verbatim: turns[i]).font(.callout).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Divider()
+                }
+            }.padding(12)
+        }.background(.background).id(entry)
+    }
+
+    @ViewBuilder private var saveControls: some View {
+        if !draft.isEmpty {
+            Toggle("Save this unsent draft too", isOn: $includeDraft)
+            ScrollView { Text(verbatim: draft).textSelection(.enabled) }.frame(maxHeight: 52)
+        }
+        HStack {
+            TextField("Conversation title", text: $title).accessibilityLabel("Conversation title")
+            Button("Save selected locally", action: save)
+                .disabled(revision.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (selected.isEmpty && !includeDraft))
+        }
+        if saved { Label("Saved on this Mac", systemImage: "checkmark.circle") }
+    }
+
+    private var continueControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Next question or task · starts with the saved draft, if any")
+            TextEditor(text: $question).frame(height: 72).accessibilityLabel("Continue conversation")
+            HStack {
+                Button("Use text as draft") { restore(question) }
+                    .disabled(!draft.isEmpty || question.isEmpty)
+                Spacer()
+                Group {
+                    Button("Create task…") { task = true }
+                    Button("Review question", action: prepare).buttonStyle(.borderedProminent)
+                }.disabled(!draft.isEmpty || selected.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if !draft.isEmpty { Text("Keep or clear the current draft in the workspace before switching.").foregroundStyle(.secondary) }
+        }
+    }
+
+    var body: some View {
+        if task {
+            InvestigationSheet(history: context, root: root, task: true, reuse: nil, priorPlan: nil,
+                               question: question, output: "", begin: startTask)
+        } else if let preview, let prompt = preview["prompt"] {
+            RequestReview(action: "Saved conversation", request: preview, prompt: prompt, cancel: {
+                _ = call(["op":"cancel"])
+                self.preview = nil
+            }) { ask(question, prompt) }
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Project conversations").font(.title2.bold())
+                    Spacer()
+                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+                Text(verbatim: root).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 14) {
+                    picker
+                    Divider()
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let entry {
+                            Text(verbatim: titles[entry]).font(.headline)
+                            Text("Historical text only. Select turns for a new request. Review before sending. No permissions or check results are restored.")
+                        } else {
+                            Text("Choose what to keep. Selected text may contain code, paths and output. Saved unencrypted on this Mac. Nothing is sent.")
+                            Text(verbatim: location).font(.caption).textSelection(.enabled)
+                        }
+                        rows
+                        if entry == nil { saveControls } else { continueControls }
+                    }
+                }
+                if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
+            }.padding(22).frame(width: 770, height: 558)
+                .onAppear { if revision.isEmpty { turns = current; list() } }
+                .interactiveDismissDisabled()
+        }
+    }
+}

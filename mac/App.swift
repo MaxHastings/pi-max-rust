@@ -502,6 +502,7 @@ private struct Workspace: View {
     @State private var recentFiles: [String] = []
     @State private var unfinishedSave = false
     @State private var recoveringSave = false
+    @State private var conversations = false
     @State private var hasPaused = false
     @State private var openingPaused = false
     @State private var restored: ChangeReview?
@@ -807,7 +808,7 @@ private struct Workspace: View {
                       correction: String? = nil, retryInterrupted: Bool = false) {
         let question = request?["question"]
         request = nil
-        let typed = ["Ask", "Ask with plan", "Reply", "Edit", "Task", "Investigate"].contains(action)
+        let typed = ["Ask", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
         let message = correction ?? question ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
         let revisiting = turns.last(where: { $0.taskEvidence != nil })?.taskEvidence == scope
         turns.append(Turn(label: action, message: message, taskOutput: taskOutput,
@@ -1189,13 +1190,19 @@ private struct Workspace: View {
                     planSection
                 }
                 Spacer(minLength: 0)
-                Text("This Mac remembers your last folder, saved directions and plans. Only conversation saved with a paused review survives a project switch or quit.")
+                Text("This Mac remembers your last folder, Direction and plans. Save selected turns in Conversations or pause a review before leaving.")
                     .font(.caption).foregroundStyle(.secondary)
             }.disabled(busy || editingFile || !answer.isEmpty).padding(22).frame(width: 310).background(.bar)
             Divider()
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
                     Text("Conversation").font(.title2.bold())
+                    if !root.isEmpty {
+                        Button { conversations = true } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                        }.accessibilityLabel("Project conversations").help("Save or open project conversations")
+                        .disabled(busy || editingFile)
+                    }
                     Spacer()
                     if plan["path"] != nil && turns.contains(where: \.sessionEntry) {
                         Button("Review session…", action: reviewSession)
@@ -1232,6 +1239,26 @@ private struct Workspace: View {
                 change.wrappedValue != nil || restored.wrappedValue != nil
             }
             if root.isEmpty && !lastProject.isEmpty { load(lastProject) }
+        }
+        .sheet(isPresented: $conversations) {
+            ConversationLibrary(root: root, current: turns.map(\.localTranscript), draft: answer,
+                                restore: { text in
+                conversations = false
+                includePlan = false
+                newQuestion = true
+                answer = text
+            }, ask: { question, prompt in
+                conversations = false
+                action = "Saved conversation"
+                answer = question
+                send(prompt)
+            }, startTask: { request in
+                conversations = false
+                action = "Task"
+                answer = request.question
+                clearEdit()
+                investigate(request)
+            })
         }
         .sheet(isPresented: $recoveringSave) {
             SaveRecovery(root: root) { detail, status in
