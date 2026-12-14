@@ -954,6 +954,32 @@ impl Review {
         }
     }
 
+    // A Rust and Swift pair needs two independent input sets and grants.
+    // A same-language pair must still be tested in a single copy.
+    fn separate_checks(&self) -> bool {
+        self.related.as_ref().is_some_and(|other| {
+            let files = [&self.target.file, &other.target.file];
+            files.iter().any(|file| file.ends_with(".swift"))
+                && files.iter().any(|file| file.ends_with(".rs"))
+        })
+    }
+
+    fn replacements(&self, swift: bool) -> Result<Vec<super::check::Replacement<'_>>, String> {
+        let mut changes = Vec::new();
+        for review in std::iter::once(self).chain(self.related.as_deref()) {
+            review.target.check()?;
+            if self.separate_checks() && review.target.file.ends_with(".swift") != swift {
+                continue;
+            }
+            changes.push(super::check::Replacement {
+                path: &review.target.file,
+                original: (!review.target.creating()).then_some(review.target.original.as_str()),
+                proposed: &review.proposed.text,
+            });
+        }
+        Ok(changes)
+    }
+
     pub(super) fn test_copy(
         &self,
         id: &str,
@@ -963,15 +989,7 @@ impl Review {
         if self.retired || self.id.to_string() != id {
             return Err("Review the current proposal first.".into());
         }
-        let mut changes = Vec::new();
-        for review in std::iter::once(self).chain(self.related.as_deref()) {
-            review.target.check()?;
-            changes.push(super::check::Replacement {
-                path: &review.target.file,
-                original: (!review.target.creating()).then_some(review.target.original.as_str()),
-                proposed: &review.proposed.text,
-            });
-        }
+        let changes = self.replacements(suite == "swift")?;
         if suite == "swift" {
             return super::check::Check::swift(self.target.root.clone(), home, id, &changes);
         }
@@ -1211,6 +1229,9 @@ impl Review {
             fields["proposalLabel"] =
                 json!(format!("{} and {}", self.target.file, other.target.file));
             fields["companion"] = json!(other.fields().to_string());
+            if self.separate_checks() {
+                fields["separateChecks"] = json!("yes");
+            }
         }
         fields
     }
@@ -1388,6 +1409,32 @@ mod tests {
         assert!(!prompt.contains("OUTSIDE") && !prompt.contains("padding"));
         assert!(expanded.editable(4) && expanded.editable(99));
         assert!(expanded.review_draft("<<<<<<< SEARCH\n        let end = 42;\n=======\n        let end = 43;\n>>>>>>> REPLACE").is_ok());
+    }
+
+    #[test]
+    fn mixed_checks_select_one_member_and_revalidate_both_originals() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let make = |path: &str| {
+            fs::write(root.join(path), "before\n").unwrap();
+            Edit::open(&root, path, "goal", "", "")
+                .unwrap()
+                .review(r#"{"first":1,"last":1,"lines":["after"]}"#)
+                .unwrap()
+        };
+        let pair = make("a.rs").with_related(make("b.swift")).unwrap();
+        assert_eq!(pair.fields()["separateChecks"], "yes");
+        for (swift, path) in [(true, "b.swift"), (false, "a.rs")] {
+            let changes = pair.replacements(swift).unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].path, path);
+            assert_eq!(changes[0].proposed, "after\n");
+        }
+        fs::write(root.join("a.rs"), "changed").unwrap();
+        assert!(pair.replacements(true).is_err());
+        let pair = make("c.rs").with_related(make("d.rs")).unwrap();
+        assert_eq!(pair.replacements(false).unwrap().len(), 2);
+        assert!(pair.fields()["separateChecks"].is_null());
     }
 
     #[test]

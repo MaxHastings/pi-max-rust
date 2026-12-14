@@ -113,9 +113,18 @@ private struct ReviewEditor: View {
     @EnvironmentObject private var quit: ReviewQuit
     @State private var pausing: PauseAction?
     @State private var leaving = false
-    private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
+    private var separateChecks: Bool { fields["separateChecks"] == "yes" }
+    private var swiftFile: Bool { shown["path"]?.hasSuffix(".swift") == true }
+    private var checkTitle: String {
+        if paired && !separateChecks { return "Check both files…" }
+        return swiftFile ? "Check Swift proposal…" : "Test proposal…"
+    }
     @State private var testing = false
-    @State private var completedCheck = ""
+    @State private var cargoResult = ""
+    @State private var swiftResult = ""
+    private var completedCheck: String {
+        [cargoResult, swiftResult].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
     @State private var checkProblem = ""
     @State var checkWarning: String?
 
@@ -152,7 +161,9 @@ private struct ReviewEditor: View {
         if paired {
             if checkWarning != nil { return "Apply both with check warning" }
             if fields["diagnostic"] != nil || companion(fields)?["diagnostic"] != nil { return "Apply both despite syntax error" }
-            return completedCheck.isEmpty ? "Apply both without a check" : "Apply both reviewed files"
+            if completedCheck.isEmpty { return "Apply both without a check" }
+            if separateChecks && (cargoResult.isEmpty || swiftResult.isEmpty) { return "Apply both with one check" }
+            return "Apply both reviewed files"
         }
         if checkWarning != nil { return "Apply with check warning" }
         if fields["diagnostic"] != nil { return "Apply despite syntax error" }
@@ -316,6 +327,9 @@ private struct ReviewEditor: View {
                 }
             }.id(second).frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
             syntaxCheck
+            if separateChecks {
+                Text("Check each file separately. Cargo tests the Rust copy. The Swift check covers the Swift module. Neither links the app.").font(.caption)
+            }
             if let history = fields["history"], !history.isEmpty && completedCheck.isEmpty {
                 ScrollView {
                     Text(verbatim: "Before pause · inputs not rechecked\n" + history)
@@ -413,7 +427,7 @@ private struct ReviewEditor: View {
                         .help("Restore the previous correction, including any earlier check output, to this draft. Review it for stale details before sending.")
                 }
                 if failure == nil {
-                    Button(paired ? "Check both files…" : swiftFile ? "Check Swift proposal…" : "Test proposal…") { testing = true }
+                    Button(checkTitle) { testing = true }
                 }
                 Spacer()
                 if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
@@ -451,7 +465,8 @@ private struct ReviewEditor: View {
                     // A launch or polling problem cannot stand in for a completed
                     // check or erase an earlier result on the same proposal.
                     if outcome.progress != nil {
-                        completedCheck = outcome.record
+                        if swiftFile { swiftResult = outcome.record }
+                        else { cargoResult = outcome.record }
                         checkProblem = ""
                     } else {
                         checkProblem = outcome.record

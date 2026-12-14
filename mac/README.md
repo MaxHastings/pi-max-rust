@@ -328,8 +328,14 @@ task start. The second can include the first diff. If either draft fails,
 neither is offered. A single-file result uses the ordinary review.
 Switch between **File 1** and **File 2** to inspect both diffs and
 the proposed files. **Check both files** prepares one input set for a
-separately approved check. Both targets must be supported Cargo inputs
-or Swift files in one folder.
+separately approved check for two supported Cargo inputs or two Swift
+files in one folder.
+
+For a Rust and Swift pair, select each file to review and approve its
+own check. Each preview rechecks both originals. Cargo includes the Rust
+proposal only. The Swift type check includes the Swift proposal only.
+Neither verifies linking or behavior across the bridge. The plan can
+remember only the most recent input fingerprint even if both checks ran.
 
 Select **File 1** or **File 2** to correct that draft. After a failed
 check, **Prepare correction** lets you review an excerpt before choosing

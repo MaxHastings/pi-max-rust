@@ -223,7 +223,16 @@ impl<'a> Plan<'a> {
                 "{status}\nInput comparison skipped. Review the saved files first."
             ));
         }
-        let matches = inputs.matches(root, &comparison.file)?;
+        let target = if inputs.swift && !comparison.file.ends_with(".swift") {
+            &comparison
+                .related
+                .as_ref()
+                .ok_or("Missing Swift file.")?
+                .file
+        } else {
+            &comparison.file
+        };
+        let matches = inputs.matches(root, target)?;
         let status = if inputs.swift {
             if matches {
                 "Swift inputs match the saved copy fingerprint."
