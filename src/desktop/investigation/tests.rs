@@ -3210,6 +3210,9 @@ fn rejected_action_is_never_replayed_and_only_fresh_input_can_finish() {
     fs::write(root.join("a.rs"), "fn old() {}").unwrap();
     for bad in [
         json!({"finish":"secret".repeat(210)}).to_string(),
+        json!({"edit":1,"version":1,"spans":[],"summary":"secret".repeat(210)}).to_string(),
+        r#"{"edit":1,"version":1,"spans":[],"summary":"secret","summary":"duplicate"}"#.into(),
+        r#"{"edit":1,"version":1,"spans":[],"finish":"secret"}"#.into(),
         r#"{"finish":"secret","command":"run"}"#.into(),
         r#"{"edit":1,"version":1,"spans":[{"first":1,"first":2,"last":1,"lines":["secret"]}]}"#
             .into(),
@@ -3258,5 +3261,78 @@ fn invalid_lookup_groups_yield_no_reusable_evidence_or_authority() {
             .is_err());
         assert_eq!(calls, 1);
         assert!(task.rows.excerpts.is_empty());
+    }
+}
+
+#[test]
+fn final_edit_can_submit_only_its_own_validated_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut replies = [
+        LOOK,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn added() {"]}],"summary":"premature"}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn wrong() {}"]}],"summary":"stale"}"#,
+        LOOK,
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn added() {}"]}],"summary":"Renamed. Check callers."}"#,
+    ].into_iter().enumerate();
+    let (fields, review) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            let (i, reply) = replies.next().unwrap();
+            if i == 2 {
+                assert!(sent.contains("parser diagnostics"));
+            }
+            if i == 3 {
+                assert!(sent.contains("Edit rejected"));
+            }
+            assert!(!sent.contains("premature") && !sent.contains("stale"));
+            Ok(reply.into())
+        })
+        .unwrap();
+    assert!(replies.next().is_none() && review.is_some());
+    assert_eq!(fields["explanation"], "Renamed. Check callers.");
+    assert_eq!(fields["proposed"], "fn added() {}\n");
+    assert!(fields["interruption"].is_null());
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+}
+
+#[test]
+fn reserved_file_submission_respects_diagnostics_in_the_other_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    for broken in [false, true] {
+        let (mut task, prompt, scope) = iterative_task(&root, true);
+        let mut details = json!({"prompt":prompt});
+        task.reserve_source("tests/new.rs", &mut details).unwrap();
+        let mut actions = vec![LOOK];
+        if broken {
+            actions.push(STAGE);
+        }
+        actions.push(r#"{"create":"fn extra() {}","summary":"New test."}"#);
+        if broken {
+            actions.push(FINISH);
+        }
+        let mut actions = actions.into_iter();
+        let (fields, _) = task
+            .run(details["prompt"].as_str().unwrap(), &scope, |_, _, _| {
+                Ok(actions.next().unwrap().into())
+            })
+            .unwrap();
+        assert!(actions.next().is_none());
+        assert_eq!(
+            fields["explanation"],
+            if broken {
+                "Change both APIs. Check the project."
+            } else {
+                "New test."
+            }
+        );
+        assert!(!root.join("tests/new.rs").exists());
     }
 }

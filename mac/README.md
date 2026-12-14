@@ -254,6 +254,13 @@ After an edit, earlier results for that file expire. Older results can
 also expire to make room for new evidence. Only original source excerpts
 sent in completed requests can be reused for a later task.
 
+Qwen can submit a final edit with its explanation in the same response.
+This skips a separate round trip when staging succeeds and neither draft
+has a parser diagnostic. You can still pause after that edit. A rejected
+edit cannot submit an older proposal. A separate finish remains available
+even when a draft has a parser warning. Review the actual diff and choose
+which checks to run.
+
 Native discards invalid responses in full. It can ask once for a fresh
 action after an invalid response and once for a smaller action after a
 truncated reply. Each counts against the request limit, as does the

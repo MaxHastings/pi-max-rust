@@ -25,7 +25,7 @@ Start with a lookup. Search with {{"lookup":["find","literal"]}} or read inclusi
 Edit a file by replacing ranges from a current read. Example for file 2 version 0, replacing lines 7–8 with two lines and deleting line 12:
 {{"edit":2,"version":0,"spans":[{{"first":7,"last":8,"lines":["    example();","    return;"]}},{{"first":12,"last":12,"lines":[]}}]}}
 Use the file number and version shown with the read. Use absolute line numbers starting at 1, both ends inclusive, in ascending order without overlap. Only lines in current reads are editable. Use one string per replacement line with indentation. To insert, include an adjacent original line and repeat it in the replacement. A successful edit increments that file's version. Read again before editing it further.
-{{"finish":"what changed, why, and how to verify"}} submits staged changes for human review. Finish promptly after checking the diff. Include tests where useful. If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
+When the edit completes the task, add "summary":"what changed, why, and how to verify" inside that same edit object to submit for human review. Omit summary to inspect the diff or continue working. Submit existing drafts with {{"finish":"what changed, why, and how to verify"}}. Include tests where useful. If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep summary, finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
     )
 }
 
@@ -42,9 +42,13 @@ enum Action {
         edit: usize,
         version: usize,
         spans: Vec<Span>,
+        #[serde(default)]
+        summary: String,
     },
     Create {
         create: String,
+        #[serde(default)]
+        summary: String,
     },
     Finish {
         finish: String,
@@ -52,6 +56,11 @@ enum Action {
     Blocked {
         blocked: String,
     },
+}
+
+enum Stage {
+    Accepted(String),
+    Rejected(String),
 }
 
 pub(super) struct Change {
@@ -177,7 +186,7 @@ impl Work<'_> {
         original.completed = original.excerpts.len();
     }
 
-    fn create(&mut self, text: String) -> Result<String, String> {
+    fn create(&mut self, text: String) -> Result<Stage, String> {
         let (path, target) = self
             .draft
             .new_source
@@ -185,9 +194,9 @@ impl Work<'_> {
             .ok_or("No new file approved.")?;
         let file = self.files.len();
         if self.changes.contains_key(&file) {
-            return Ok(format!(
+            return Ok(Stage::Rejected(format!(
                 "Already staged. Read file {file} and use edit to revise."
-            ));
+            )));
         }
         if !self.snapshot.allow_related && !self.changes.is_empty() {
             return Err("No permission for another draft file.".into());
@@ -197,10 +206,12 @@ impl Work<'_> {
             .create(text, &self.draft.plan, &self.snapshot.id)?;
         self.files[file - 1].1 = review.staged_text().to_owned();
         self.changes.insert(file, Change { version: 1, review });
-        Ok(format!("Staged new file {file} · {path} · version 1"))
+        Ok(Stage::Accepted(format!(
+            "Staged new file {file} · {path} · version 1"
+        )))
     }
 
-    fn stage(&mut self, file: usize, version: usize, spans: &[Span]) -> Result<String, String> {
+    fn stage(&mut self, file: usize, version: usize, spans: &[Span]) -> Result<Stage, String> {
         let (name, source) = self
             .files
             .get_mut(file.checked_sub(1).ok_or("Invalid file.")?)
@@ -211,9 +222,9 @@ impl Work<'_> {
             return Err("No permission for another draft file.".into());
         }
         if version != prior.map_or(0, |c| c.version) {
-            return Ok(format!(
+            return Ok(Stage::Rejected(format!(
                 "Edit rejected · Read the latest version of file {file}."
-            ));
+            )));
         }
         let ranges: Vec<_> = self
             .lookups
@@ -223,7 +234,9 @@ impl Work<'_> {
             .map(|row| row.first..=row.last)
             .collect();
         if ranges.is_empty() {
-            return Ok(format!("Edit rejected · Read file {file} first."));
+            return Ok(Stage::Rejected(format!(
+                "Edit rejected · Read file {file} first."
+            )));
         }
         let target = if let Some(change) = prior {
             change.review.stage_target()
@@ -241,8 +254,12 @@ impl Work<'_> {
         let target = target.for_stage(source, ranges, &self.draft.plan, &self.snapshot.id)?;
         let review = match target.review_spans(spans) {
             Ok(review) => review,
-            Err(PatchError::Retry(message)) => return Ok(format!("Edit rejected · {message}")),
-            Err(PatchError::Format(message)) => return Ok(format!("Edit rejected · {message}")),
+            Err(PatchError::Retry(message)) => {
+                return Ok(Stage::Rejected(format!("Edit rejected · {message}")))
+            }
+            Err(PatchError::Format(message)) => {
+                return Ok(Stage::Rejected(format!("Edit rejected · {message}")))
+            }
             Err(PatchError::Stop(message)) => return Err(message),
         };
         *source = review.staged_text().to_owned();
@@ -260,7 +277,31 @@ impl Work<'_> {
                 review,
             },
         );
-        Ok(format!("Staged {name} · version {}{outcome}", version + 1))
+        Ok(Stage::Accepted(format!(
+            "Staged {name} · version {}{outcome}",
+            version + 1
+        )))
+    }
+
+    // A summary belongs only to the edit that carried it. A rejected
+    // action must never submit a previous version in its place.
+    fn submission(&self, stage: Stage, summary: String) -> (String, Option<String>) {
+        match stage {
+            Stage::Rejected(message) => (message, None),
+            Stage::Accepted(message) if summary.is_empty() => (message, None),
+            Stage::Accepted(message)
+                if self
+                    .changes
+                    .values()
+                    .any(|c| c.review.diagnostic().is_some()) =>
+            {
+                (
+                    format!("{message} · Check the parser diagnostics before submitting."),
+                    None,
+                )
+            }
+            Stage::Accepted(message) => (message, Some(summary)),
+        }
     }
 
     fn checkpoint(&self, status: &str) -> Value {
@@ -310,7 +351,7 @@ impl Pending {
         let initial = details["prompt"].as_str().ok_or("Missing request.")?;
         let prompt = format!(
             r#"{initial}
-The engineer reserved one new Rust source, file {number} at {}. It counts toward the draft file limit. To draft it, return one JSON object {{"create":"complete Rust source with JSON-escaped newlines"}} without a path or Markdown. No read is needed to create this file. Once staged, read file {number} and use edit for further changes. Other files still require reads."#,
+The engineer reserved one new Rust source, file {number} at {}. It counts toward the draft file limit. To draft it, return one JSON object {{"create":"complete Rust source with JSON-escaped newlines"}} without a path or Markdown. No read is needed to create this file. As with edit, include summary to submit it immediately for review. Once staged, read file {number} and use edit for further changes. Other files still require reads."#,
             json!(name)
         );
         if prompt.len() > super::MAX_PROMPT {
@@ -452,7 +493,6 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }
             };
             work.remember(&mut self.rows);
-            let mut finish = None;
             let mut blocked = None;
             let valid = |s: &str| !s.trim().is_empty() && s.len() <= 1200 && displayable(s);
             // Strict decoding before any map conversion rejects duplicate keys.
@@ -462,28 +502,35 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 .starts_with('{')
                 .then(|| serde_json::from_str::<Action>(&reply).ok())
                 .flatten();
-            status = match action {
-                Some(Action::Lookup { lookup }) => work.lookups(&[lookup])?,
-                Some(Action::Lookups { lookups }) => work.lookups(&lookups)?,
+            let (message, finish) = match action {
+                Some(Action::Lookup { lookup }) => (work.lookups(&[lookup])?, None),
+                Some(Action::Lookups { lookups }) => (work.lookups(&lookups)?, None),
                 Some(Action::Edit {
                     edit,
                     version,
                     spans,
-                }) => work.stage(edit, version, &spans)?,
-                Some(Action::Create { create }) => work.create(create)?,
+                    summary,
+                }) if summary.is_empty() || valid(&summary) => {
+                    let stage = work.stage(edit, version, &spans)?;
+                    work.submission(stage, summary)
+                }
+                Some(Action::Create { create, summary })
+                    if summary.is_empty() || valid(&summary) =>
+                {
+                    let stage = work.create(create)?;
+                    work.submission(stage, summary)
+                }
                 Some(Action::Finish { finish: text }) if valid(&text) => {
-                    let message = format!("Qwen proposes finishing · {text}");
-                    finish = Some(text);
-                    message
+                    (String::new(), Some(text))
                 }
                 Some(Action::Blocked { blocked: text }) if valid(&text) => {
                     let message = format!("Qwen needs input · {text}");
                     blocked = Some(text);
-                    message
+                    (message, None)
                 }
                 _ if !corrected && attempt < TURNS => {
                     corrected = true;
-                    "Invalid action discarded. Return one complete JSON action as instructed. Use a short string for finish or blocked.".into()
+                    ("Invalid action discarded. Return one complete JSON action as instructed. Use a short string for summary, finish or blocked.".into(), None)
                 }
                 _ => {
                     break (
@@ -493,6 +540,13 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     )
                 }
             };
+            status = message;
+            if let Some(summary) = &finish {
+                if !status.is_empty() {
+                    activity.push_str(&format!("{status}\n"));
+                }
+                status = format!("Qwen proposes finishing · {summary}");
+            }
             if let Some(control) = &self.steering {
                 match control.between(
                     blocked.is_some(),
