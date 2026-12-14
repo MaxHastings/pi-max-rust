@@ -1,6 +1,7 @@
 //! The selected file and its original bytes come only from the local editor.
 //! A model response supplies text, never a destination or authority to write.
 mod blocks;
+pub(super) mod paused;
 
 use crate::{verify_workspace_pin, WorkspacePin};
 use serde_json::{json, Value};
@@ -120,7 +121,11 @@ struct Candidate {
     editable: Vec<bool>,
 }
 
-static NEXT_REVIEW: AtomicU64 = AtomicU64::new(1);
+// An approval copied from an earlier process must not name a restored review.
+static NEXT_REVIEW: std::sync::LazyLock<AtomicU64> = std::sync::LazyLock::new(|| {
+    use std::hash::BuildHasher;
+    AtomicU64::new(std::collections::hash_map::RandomState::new().hash_one("review"))
+});
 
 pub(super) struct Review {
     correction_target: Option<u64>,

@@ -54,6 +54,10 @@ private struct Turn: Identifiable {
     var superseded = false
     var sessionEntry: Bool { progress != nil && !superseded }
 
+    var localTranscript: String {
+        [label + " · " + message, activity, response, failure].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
     var isWrite: Bool { label != "Local check" && changeId != nil && progress != nil }
 
     mutating func finishProposal(_ outcome: String, superseded: Bool = false) {
@@ -85,6 +89,8 @@ private struct ReviewEditor: View {
     let decide: (Bool, String?) -> Void
     let revise: (Fields, String, String, Bool, Bool) -> Void
     let recordCheck: (String, String?) -> Void
+    let pause: () -> PauseReview
+    @State private var pausing = false
     private var swiftFile: Bool { fields["path"]?.hasSuffix(".swift") == true }
     @State private var testing = false
     @State private var completedCheck = ""
@@ -220,6 +226,9 @@ private struct ReviewEditor: View {
                     Text("Review file change").font(.title2.bold())
                 }
                 Spacer()
+                if failure == nil && note.isEmpty && checkExcerpt.isEmpty {
+                    Button("Pause review…") { pausing = true }
+                }
                 Text(verbatim: shown["lines"] ?? "").foregroundStyle(.secondary)
             }
             Text(verbatim: shown["path"] ?? "").textSelection(.enabled)
@@ -250,6 +259,12 @@ private struct ReviewEditor: View {
                 }
             }.id(second).frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
             syntaxCheck
+            if let history = fields["history"], !history.isEmpty && completedCheck.isEmpty {
+                ScrollView {
+                    Text(verbatim: "Before pause · inputs not rechecked\n" + history)
+                        .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 62)
+            }
             if !completedCheck.isEmpty || !checkProblem.isEmpty {
                 let checkStatus = [checkProblem, completedCheck].filter { !$0.isEmpty }.joined(separator: "\n")
                 ScrollView {
@@ -354,6 +369,7 @@ private struct ReviewEditor: View {
                 }
             }
         }.padding(22).frame(width: 760, height: paired ? 654 : 604).interactiveDismissDisabled()
+            .sheet(isPresented: $pausing, content: pause)
             .sheet(isPresented: $testing) {
                 ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { outcome in
                     testing = false
@@ -430,6 +446,9 @@ private struct Workspace: View {
         return turns.reversed().flatMap(\.excerpts).filter { seen.insert($0.id).inserted }
     }
     @State private var recentFiles: [String] = []
+    @State private var hasPaused = false
+    @State private var openingPaused = false
+    @State private var restored: ChangeReview?
     @State private var change: ChangeReview?
     @State private var revising: ChangeReview?
     @State private var request: Fields?
@@ -453,6 +472,8 @@ private struct Workspace: View {
     private func load(_ path: String) {
         let result = call(["op": "load", "root": path])
         if let message = result["error"] { error = message; return }
+        let paused = call(["op":"paused_status", "root":path])
+        hasPaused = paused["occupied"] == "yes"
         plan = call(["op": "read_plan", "root": path])
         root = path
         lastProject = path
@@ -468,7 +489,7 @@ private struct Workspace: View {
         answer = ""
         canReply = false
         following = true
-        error = ""
+        error = paused["error"] ?? ""
     }
 
     private func choose() {
@@ -1082,10 +1103,13 @@ private struct Workspace: View {
                         Button("Create task…") { investigation = InvestigationDraft(text: "", task: true) }
                         Button("Cargo tests…") { reviewTests() }
                     }
+                    if hasPaused {
+                        Button("Paused review…") { openingPaused = true }.disabled(dirty)
+                    }
                     planSection
                 }
                 Spacer(minLength: 0)
-                Text("This Mac remembers your last folder, saved directions and plans. Conversation history clears on project switch or quit.")
+                Text("This Mac remembers your last folder, saved directions and plans. Only conversation saved with a paused review survives a project switch or quit.")
                     .font(.caption).foregroundStyle(.secondary)
             }.disabled(busy || editingFile || !answer.isEmpty).padding(22).frame(width: 310).background(.bar)
             Divider()
@@ -1124,6 +1148,23 @@ private struct Workspace: View {
             }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { if root.isEmpty && !lastProject.isEmpty { load(lastProject) } }
+        .sheet(isPresented: $openingPaused, onDismiss: {
+            if let restored { change = restored; self.restored = nil }
+        }) {
+            OpenPausedReview(root: root) { result in
+                hasPaused = false
+                openingPaused = false
+                guard let fields = result else { return }
+                var turn = Turn(label: "Resumed review", message: fields["instruction"] ?? "")
+                turn.response = fields["transcript"] ?? ""
+                turn.originalRequest = fields["instruction"]
+                turn.proposalLabel = fields["proposalLabel"]
+                turn.explanation = fields["explanation"]
+                turns.append(turn)
+                canReply = false
+                restored = ChangeReview(fields: fields, index: turns.count - 1)
+            }
+        }
         .sheet(item: $change) { review in
             let plan = review.fields["taskFiles"].flatMap { key in
                 turns.last(where: { $0.taskEvidence == key })?.taskPlan
@@ -1153,6 +1194,16 @@ private struct Workspace: View {
                 guard change?.id == review.id else { return }
                 if let progress { turns[review.index].proposalChecks.append(progress) }
                 turns[review.index].response += "\n\nProposal check · " + record
+            }, pause: {
+                let turn = turns[review.index]
+                let checks = ([review.fields["history"] ?? ""] + turn.proposalChecks).filter { !$0.isEmpty }
+                return PauseReview(root: root, fields: review.fields, turn: turn.localTranscript,
+                                   conversation: turns.map(\.localTranscript).joined(separator: "\n\n"),
+                                   history: checks.joined(separator: "\n\n")) {
+                    hasPaused = true
+                    change = nil
+                    turns[review.index].response += "\nPaused on this Mac. No change applied."
+                }
             }, checkWarning: review.fields["checkWarning"], second: review.retrySecond, failure: review.retry.map { turns[$0].failure },
             unusedReply: review.retry.flatMap { turns[$0].unusedReply },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,

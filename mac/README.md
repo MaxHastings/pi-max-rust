@@ -614,8 +614,33 @@ is silently dropped to make a request fit.
 
 The last folder is stored in app preferences. Saved directions live under
 ~/Library/Application Support/Pi-Max Rust Alpha, keyed by canonical project
-path. Replies stay in the current window until you change projects or quit.
-Save changes to Direction before quitting.
+path. Unless you choose to pause a review, replies stay in the current
+window until you change projects or quit. Save Direction before quitting.
+
+### Pausing an unfinished review
+
+**Pause review** opens a local storage preview. **Save and pause** closes
+the proposal without applying it. One unencrypted record per project
+holds the full proposed contents of one or both files, file identities and
+original hashes, the request, explanations, earlier feedback, historical
+check summaries, outstanding checks and the displayed transcript. This
+can contain private source even for a focused edit. The default transcript
+covers this turn. Earlier turns are optional. Review the text before saving.
+No raw lookup cache, model context, task permissions or unsent correction
+draft is saved. Saving over another paused review requires explicit replacement.
+
+After reopening the project, **Paused review** shows the saved transcript
+and names. **Move to review** reads those files locally and verifies their
+identities and original bytes. If either changed, the saved review stays
+in place. **Forget** clears a saved review after confirmation. Successful
+transfer clears the saved copy and returns both changes to memory, so pause
+again before quitting to keep them. There is no automatic crash recovery.
+
+The diff and syntax checks are rebuilt. A historical check does not certify
+current inputs. Recheck the proposal explicitly. New corrections need a
+new disclosure review. Earlier investigation grants and task-file lookups
+are unavailable after the move. Approval still requires reviewing the
+current proposal, including the second file for a pair.
 
 Rust owns storage, discovery, the pending prompt, the authorization check and
 HTTP streaming and the active conversation context. SwiftUI provides the native folder picker, window, consent sheet and

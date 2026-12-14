@@ -9,6 +9,6 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 cargo rustc --locked --offline --release --features desktop --lib --crate-type staticlib
 mkdir -p "$app/Contents/MacOS"
 cp mac/Info.plist "$app/Contents/"
-swiftc -import-objc-header mac/Bridge.h -O -parse-as-library mac/App.swift mac/RequestReview.swift mac/Evidence.swift mac/Checks.swift mac/Investigation.swift mac/Plan.swift target/release/libpi_max.a -framework Security -framework SystemConfiguration -o "$app/Contents/MacOS/PiMaxAlpha"
+swiftc -import-objc-header mac/Bridge.h -O -parse-as-library mac/App.swift mac/RequestReview.swift mac/Evidence.swift mac/Checks.swift mac/Investigation.swift mac/Plan.swift mac/PausedReview.swift target/release/libpi_max.a -framework Security -framework SystemConfiguration -o "$app/Contents/MacOS/PiMaxAlpha"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

@@ -233,6 +233,20 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("Finish reviewing the replacement task first.".into());
     }
     let check_preview = state.check_preview.take();
+    if matches!(
+        op,
+        "paused_status" | "pause_review" | "inspect_paused" | "resume_paused" | "forget_paused"
+    ) {
+        if state.preview.is_some() || state.edit.is_some() || state.investigation.is_some() {
+            return Err("Finish reviewing the current request first.".into());
+        }
+        return edit::paused::handle(
+            &profile,
+            std::path::Path::new(field("root")?),
+            &mut state.review,
+            input,
+        );
+    }
     if op == "check_cancel" {
         return Ok(json!({}));
     }
