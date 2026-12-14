@@ -119,7 +119,14 @@ pub(super) fn declarations(items: &[Item], lines: &mut Vec<String>) {
             }
             Item::Struct(s) => lines.push(declaration("struct", &s.ident)),
             Item::Enum(e) => lines.push(declaration("enum", &e.ident)),
-            Item::Trait(t) => lines.push(declaration("trait", &t.ident)),
+            Item::Trait(t) => {
+                lines.push(declaration("trait", &t.ident));
+                for method in &t.items {
+                    if let syn::TraitItem::Fn(m) = method {
+                        lines.push(method_declaration(&t.ident, &m.sig.ident));
+                    }
+                }
+            }
             Item::Type(t) => lines.push(declaration("type", &t.ident)),
             Item::Const(c) => lines.push(declaration("const", &c.ident)),
             Item::Static(s) => lines.push(declaration("static", &s.ident)),
@@ -207,6 +214,22 @@ mod tests {
         let outline = preview(root, "multi.rs").unwrap();
         assert!(
             outline.ends_with("1: struct A\n3: impl A\n5: fn A::go"),
+            "{outline}"
+        );
+    }
+
+    #[test]
+    fn trait_methods_are_listed_as_trait_method() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("tr.rs"),
+            "trait T {\n    fn required(&self);\n\n    fn provided(&self) { default_help(); }\n}",
+        )
+        .unwrap();
+        let outline = preview(root, "tr.rs").unwrap();
+        assert!(
+            outline.ends_with("1: trait T\n2: fn T::required\n4: fn T::provided"),
             "{outline}"
         );
     }
