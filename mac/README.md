@@ -227,8 +227,12 @@ Check the next request before sending. Finish the current request or
 review before switching. Only one thread can run at a time.
 
 Before quitting or opening another folder, Native offers to keep unsaved
-work. **Stay** returns to the workspace. Select Direction or any threads
-to keep. Check the suggested titles and edit them if needed. When a new
+work. **Stay** returns to the workspace. For one unsaved thread with no
+Direction edits, **Save and quit** or **Save and switch** keeps the whole
+thread and its draft. Check the thread number and title. It can be a
+background thread. To save only part of it, choose **Stay**, open the
+thread and use **Save thread**. With multiple threads or Direction edits,
+select the items to keep. Check the suggested titles. When a new
 request is available, Native suggests a title from it locally. Each thread saves
 the displayed text including unsent guidance and the workspace draft in
 the project archive on this Mac. To retry later, choose one task or suggestion

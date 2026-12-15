@@ -101,7 +101,12 @@ struct SaveBeforeLeaving: View {
     @Environment(\.dismiss) private var dismiss
     @State private var keepDirection = false
     @State private var savedDirection = false
-    @State private var selected: Set<String> = []
+    @State private var checked: Set<String> = []
+
+    private var singleThread: Bool { request.direction == nil && request.threads.count == 1 }
+    private var selected: Set<String> {
+        singleThread ? [request.threads[0].id] : checked
+    }
     @State private var titles: [String: String] = [:]
     @State private var retryChoices: [String: Int] = [:]
     @State private var history: Fields = [:]
@@ -152,7 +157,9 @@ struct SaveBeforeLeaving: View {
                 Text(verbatim: "Opening " + destination).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             }
             if !request.threads.isEmpty {
-                Text("Selected conversations and drafts stay on this Mac, unencrypted. Check for private text. Permissions expire.")
+                Text(singleThread
+                     ? "Saving keeps the whole thread and its draft on this Mac, unencrypted. Check for private text. Permissions expire."
+                     : "Selected conversations and drafts stay on this Mac, unencrypted. Check for private text. Permissions expire.")
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -174,15 +181,19 @@ struct SaveBeforeLeaving: View {
                     ForEach(request.threads) { thread in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Toggle("Thread \(thread.number)", isOn: Binding(get: { selected.contains(thread.id) }, set: { on in
-                                    if on { selected.insert(thread.id) }
-                                    else {
-                                        selected.remove(thread.id)
-                                        retryChoices.removeValue(forKey: thread.id)
+                                if singleThread {
+                                    Text("Thread \(thread.number)").fontWeight(.semibold)
+                                } else {
+                                    Toggle("Thread \(thread.number)", isOn: Binding(get: { checked.contains(thread.id) }, set: { on in
+                                        if on { checked.insert(thread.id) }
+                                        else {
+                                            checked.remove(thread.id)
+                                            retryChoices.removeValue(forKey: thread.id)
+                                        }
+                                    })).fontWeight(.semibold)
+                                    if !checked.contains(thread.id), let name = thread.title {
+                                        Text(verbatim: name).lineLimit(1).truncationMode(.tail)
                                     }
-                                })).fontWeight(.semibold)
-                                if !selected.contains(thread.id), let name = thread.title {
-                                    Text(verbatim: name).lineLimit(1).truncationMode(.tail)
                                 }
                                 if !thread.turns.isEmpty {
                                     Text(thread.turns.count == 1 ? "1 turn" : "\(thread.turns.count) turns").foregroundStyle(.secondary)
@@ -221,14 +232,14 @@ struct SaveBeforeLeaving: View {
             HStack {
                 Button("Stay") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if selected.isEmpty && !keepDirection {
+                if checked.isEmpty && !keepDirection {
                     Button(request.destination == nil ? "Quit without saving" : "Switch without saving", role: .destructive) { leave([]) }
-                } else {
-                    Button(request.destination == nil ? "Save and quit" : "Save and switch", action: save)
-                        .buttonStyle(.borderedProminent)
                 }
+                Button(request.destination == nil ? "Save and quit" : "Save and switch", action: save)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selected.isEmpty && !keepDirection)
             }
-        }.padding(22).frame(width: 580, height: request.threads.isEmpty ? 330 : (request.threads.count == 1 && request.direction == nil ? 400 : 480))
+        }.padding(22).frame(width: 580, height: request.threads.isEmpty ? 330 : (singleThread ? 400 : 480))
             .onAppear {
                 if !request.threads.isEmpty {
                     history = call(["op":"conversations", "root":root])
