@@ -36,6 +36,11 @@ Draft line counts compare the current version with the original file.
 A draft edit is in memory.
 Only Apply writes a proposal to the project.
 
+After Apply, the next typed Build or Maintain in that thread can point
+Qwen to the files just changed. The preview shows this hint only when
+the new file list already includes every changed file and the bytes
+match the verified save. No earlier chat or authority carries over.
+
 Use **Refine direction** to review a single request with only the current
 direction, including unsaved edits. The reply stays outside the conversation.
 Compare it with the original, edit the proposed wording to answer any open

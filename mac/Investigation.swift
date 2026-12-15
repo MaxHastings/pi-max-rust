@@ -18,6 +18,7 @@ struct InvestigationDraft: Identifiable {
     var fromSuggestion = false
     var previewSameFiles = false
     var previewProject = false
+    var recentWrite: String?
     var saved: InvestigationSheet.Saved?
     var fixingTask = false
 }
@@ -169,6 +170,7 @@ struct InvestigationSheet: View {
     var namesOnly: (focus: String, open: () -> Void)?
     var previewSameFiles = false
     var previewProject = false
+    var recentWrite: String?
     var close: (() -> Void)?
     struct Request {
         let prompt: String
@@ -436,6 +438,7 @@ struct InvestigationSheet: View {
             input["iterative"] = discovery == nil ? "yes" : "no"
         }
         if input["iterative"] == "yes" { input["newSource"] = newSource }
+        input["recentWrite"] = recentWrite
         let request = input
         reading = true
         error = ""
@@ -710,6 +713,10 @@ struct InvestigationSheet: View {
                     Text("Qwen can read \(reading). Your request, attachments, names, matching declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
                 }
                 if working {
+                    if let recent = review["recentChange"] {
+                        Text(verbatim: "Last change in this thread · " + recent.replacingOccurrences(of: "\n", with: ", "))
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(2).help(recent)
+                    }
                     let seconds = review["seconds"] ?? "0"
                     let repairs = review["actionRepairs"] ?? "0"
                     if !simplePreview { Text("Draft \(targets) in memory. No commands or writes.").bold() }

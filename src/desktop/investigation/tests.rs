@@ -2669,6 +2669,49 @@ fn repeats_use_remaining_slots_and_preserve_final_answer_mode() {
     assert!(review.is_none());
 }
 
+#[test]
+fn follow_up_hint_requires_every_saved_file_in_the_new_grant_with_identical_bytes() {
+    use crate::desktop::edit::{Applied, Companion};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "// alpha\n").unwrap();
+    fs::write(root.join("b.rs"), "// beta\n").unwrap();
+    let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    snapshot.purpose = Purpose::Task;
+    let write = Applied {
+        root: root.clone(),
+        id: "receipt".into(),
+        project: snapshot.project,
+        file: "b.rs".into(),
+        digest: crate::sha256_hex(b"// beta\n"),
+        related: Some(Companion {
+            file: "a.rs".into(),
+            digest: crate::sha256_hex(b"// alpha\n"),
+        }),
+        checked: vec![],
+    };
+    let hint = |snapshot: &Snapshot, write: &Applied| {
+        let mut details = snapshot.preview_mode("follow up", "", true).unwrap();
+        snapshot.recent_change(&root, write, &mut details);
+        details
+    };
+    let fresh = hint(&snapshot, &write);
+    assert_eq!(fresh["recentChange"], "b.rs\na.rs");
+    assert!(fresh["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("file numbers [2,1]"));
+    let mut unrelated = write.clone();
+    unrelated.project.1 ^= 1;
+    assert!(hint(&snapshot, &unrelated)["recentChange"].is_null());
+    snapshot.files[0].1.push(' ');
+    assert!(hint(&snapshot, &write)["recentChange"].is_null());
+    snapshot.files.remove(0);
+    let narrow = hint(&snapshot, &write);
+    assert!(narrow["recentChange"].is_null());
+    assert!(!narrow["prompt"].as_str().unwrap().contains("a.rs"));
+}
+
 fn iterative_task(root: &Path, related: bool) -> (Pending, String, String) {
     iterative_task_with_output(root, related, "")
 }

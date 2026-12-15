@@ -792,6 +792,46 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
         Ok(details)
     }
 
+    // No new reads or permissions. A previous write is a navigation hint
+    // only when every member still matches the new, independently chosen
+    // snapshot. Never copy an earlier task, draft, check or conversation.
+    pub(super) fn recent_change(
+        &self,
+        root: &Path,
+        write: &super::edit::Applied,
+        details: &mut Value,
+    ) {
+        if self.project != write.project || root != write.root || details["iterative"] != "yes" {
+            return;
+        }
+        let member = |file: &str, digest: &str| {
+            self.files
+                .iter()
+                .position(|(name, source)| {
+                    name == file && crate::sha256_hex(source.as_bytes()) == digest
+                })
+                .map(|i| i + 1)
+        };
+        let Some(first) = member(&write.file, &write.digest) else {
+            return;
+        };
+        let mut files = vec![first];
+        if let Some(other) = &write.related {
+            let Some(second) = member(&other.file, &other.digest) else {
+                return;
+            };
+            files.push(second);
+        }
+        let Some(prompt) = details["prompt"].as_str() else {
+            return;
+        };
+        let next = format!("{prompt}\nPrevious change in this thread: file numbers {} match the last verified save. For a follow-up, inspect those files for context. Use the current task and fresh reads to decide what to edit.",json!(files));
+        if next.len() + LOOKUP_RESERVE <= MAX_PROMPT {
+            details["prompt"] = json!(next);
+            details["recentChange"] = json!(write.label());
+        }
+    }
+
     pub(super) fn include_plan(
         &self,
         details: &mut Value,

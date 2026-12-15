@@ -834,6 +834,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else {
             String::new()
         };
+        if let Some(applied) = input["recentWrite"]
+            .as_str()
+            .and_then(|id| state.thread.applied.get(id))
+        {
+            snapshot.recent_change(&root, applied, &mut details);
+        }
         if !reopening && input["historyRevision"].is_string() {
             if !iterative || state.review.is_some() {
                 return Err("Choose a new iterative task with saved turns.".into());

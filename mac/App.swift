@@ -955,7 +955,7 @@ private struct Workspace: View {
         }
         if kind == .build && noObjective && !answer.isEmpty {
             investigation = InvestigationDraft(text: answer, task: true, planRevision: includePlan ? plan["revision"] : nil,
-                                              iterative: true, previewProject: !chooseSources)
+                                              iterative: true, previewProject: !chooseSources, recentWrite: turns.last?.changeId)
             return
         }
         let result = call(["op":"objective", "action":kind.rawValue, "objective":answer, "root":root, "revision":revision])
@@ -965,7 +965,8 @@ private struct Workspace: View {
         }
         error = ""
         investigation = InvestigationDraft(text: goal, task: true, planRevision: !answer.isEmpty && includePlan ? plan["revision"] : nil,
-                                          iterative: !answer.isEmpty, discovery: answer.isEmpty ? kind : nil, previewProject: !chooseSources)
+                                          iterative: !answer.isEmpty, discovery: answer.isEmpty ? kind : nil,
+                                          previewProject: !chooseSources, recentWrite: answer.isEmpty ? nil : turns.last?.changeId)
     }
 
     private func save() {
@@ -2220,7 +2221,7 @@ private struct Workspace: View {
     private func taskPreview(_ draft: InvestigationDraft) -> some View {
         let namesOnly: (String, () -> Void)? = draft.discovery == .build && draft.planRevision == nil && draft.saved == nil
             ? (draft.text, { investigation = nil; prepare("Build") }) : nil
-        return InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly, previewSameFiles: draft.previewSameFiles, previewProject: draft.previewProject, close: { investigation = nil }) { request in
+        return InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly, previewSameFiles: draft.previewSameFiles, previewProject: draft.previewProject, recentWrite: draft.recentWrite, close: { investigation = nil }) { request in
             investigation = nil
             action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
             answer = request.question
