@@ -302,6 +302,11 @@ path diff. The list is a snapshot. **Refresh changes** replaces it and
 clears the comparison. **Back to thread** drops both. Untracked items and conflicts
 show names only. Renames appear as separate paths. Submodules are skipped.
 
+In a diff with multiple hunks, click inside the diff and press **⌘]**
+for the next change or **⌘[** for the previous one. Navigation wraps
+at the ends. The original selection stays available for copying.
+The diff’s contextual menu also lists the shortcuts.
+
 Requires Xcode Git and a regular checkout with a .git directory at the
 selected root. Linked worktrees are unsupported. The read-only sandbox
 blocks external commands and network access. A required filter, non-UTF-8

@@ -143,6 +143,15 @@ struct ChangeTranscriptTests {
         precondition(at(" more")?.new == 5 && at(" more")?.old == 4)
         precondition(PatchLine.index("@@ -9223372036854775807 +1 @@\n-a\n+b").isEmpty)
         let second = "@@ -8,0 +9,1 @@\n+new file content\n\\ No newline at end of file\n"
+        let navigation = PatchNavigation(PatchLine.index(git + second))
+        let firstHeader = (git as NSString).range(of: "@@").location
+        let secondHeader = git.utf16.count
+        precondition(navigation.headers == [firstHeader, secondHeader])
+        precondition(navigation.destination(from: firstHeader + 3, forward: true) == secondHeader)
+        precondition(navigation.destination(from: secondHeader + 3, forward: false) == firstHeader)
+        precondition(navigation.destination(from: secondHeader, forward: true) == firstHeader)
+        precondition(navigation.destination(from: 0, forward: false) == secondHeader)
+        precondition(PatchNavigation([:]).destination(from: 0, forward: true) == nil)
         let check = "Proposal check · Failed\n  1 failed\n+ Keep this receipt visible"
         let pair = "First file\n" + old + second + "Second file\n" + second + check
         let parts = ChangeTranscript.parts(pair)

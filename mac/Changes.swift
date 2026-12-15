@@ -497,10 +497,86 @@ struct PatchLine {
     }
 }
 
+// The viewport can move independently of the original text selection.
+struct PatchNavigation {
+    let headers: [Int]
+
+    init(_ rows: [Int: PatchLine]) {
+        headers = rows.compactMap { $0.value.kind == "@" ? $0.key : nil }.sorted()
+    }
+
+    func destination(from offset: Int, forward: Bool) -> Int? {
+        guard !headers.isEmpty else { return nil }
+        if forward { return headers.first { $0 > offset } ?? headers.first }
+        guard let current = headers.lastIndex(where: { $0 <= offset }), current > 0 else { return headers.last }
+        return headers[current - 1]
+    }
+}
+
 // Draw gutters outside the text storage so selection and copy retain
 // exactly the original diff, including whitespace and newline markers.
 private final class PatchView: NSTextView {
-    var rows: [Int: PatchLine] = [:]
+    var rows: [Int: PatchLine] = [:] {
+        didSet {
+            navigation = PatchNavigation(rows)
+            jump = nil
+            let help = navigation.headers.count > 1 ? "Next change ⌘] · Previous change ⌘[" : nil
+            toolTip = help
+            setAccessibilityHelp(help)
+        }
+    }
+    private var navigation = PatchNavigation([:])
+    private var jump: (offset: Int, y: CGFloat, selection: NSRange)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, navigation.headers.count > 1,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           let key = event.charactersIgnoringModifiers, key == "]" || key == "[" {
+            moveToChange(forward: key == "]")
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard navigation.headers.count > 1, let result = menu?.copy() as? NSMenu else { return menu }
+        result.addItem(.separator())
+        for (title, key) in [("Previous Change", "["), ("Next Change", "]")] {
+            let item = result.addItem(withTitle: title, action: #selector(jumpToChange(_:)), keyEquivalent: key)
+            item.target = self
+        }
+        return result
+    }
+
+    @objc private func jumpToChange(_ sender: NSMenuItem) {
+        moveToChange(forward: sender.keyEquivalent == "]")
+    }
+
+    private func moveToChange(forward: Bool) {
+        guard let layout = layoutManager, let container = textContainer,
+              let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let selection = selectedRange()
+        let anchor: Int
+        if let jump, jump.y == clip.bounds.minY, jump.selection == selection {
+            anchor = jump.offset
+        } else {
+            let rect = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+            let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
+            let visible = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            anchor = NSLocationInRange(selection.location, visible) ? selection.location : visible.location
+        }
+        guard let target = navigation.destination(from: anchor, forward: forward) else { return }
+        let glyph = layout.glyphIndexForCharacter(at: target)
+        let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        var bounds = clip.bounds
+        bounds.origin.y = line.minY
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+        jump = (target, clip.bounds.minY, selection)
+        needsDisplay = true
+    }
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
@@ -512,8 +588,14 @@ private final class PatchView: NSTextView {
             .foregroundColor: NSColor.secondaryLabelColor
         ]
         layout.enumerateLineFragments(forGlyphRange: range) { [self] line, _, _, glyphs, _ in
-            guard glyphs.length > 0, let row = rows[layout.characterIndexForGlyph(at: glyphs.location)] else { return }
+            guard glyphs.length > 0 else { return }
+            let offset = layout.characterIndexForGlyph(at: glyphs.location)
+            guard let row = rows[offset] else { return }
             let y = origin.y + line.minY
+            if jump?.offset == offset {
+                NSColor.controlAccentColor.setFill()
+                NSRect(x: 4, y: y, width: 3, height: line.height).fill()
+            }
             let fill: NSColor?
             switch row.kind {
             case "+": fill = .systemGreen
