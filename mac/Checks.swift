@@ -36,6 +36,11 @@ struct CheckSheet: View {
     @State private var firstReceipt: CheckReceipt?
     @State private var viewingCargo = false
     private var result: Fields { viewingCargo ? cargo ?? current : current }
+    private var suggestedExcerpt: String {
+        guard modelConfigured, proposal, canContinueTask, !running, result["failed"] == "true" else { return "" }
+        return result["repairExcerpt"] ?? ""
+    }
+    private var customizedExcerpt: Bool { !excerpt.isEmpty && excerpt != suggestedExcerpt }
     @State private var excerpt = ""
     @State private var remainingLines: [Substring] = []
 
@@ -151,6 +156,7 @@ struct CheckSheet: View {
                         current["link"] = (update["link"] ?? "") + "\nSwift skipped. Review the checks again."
                     }
                     viewingCargo = cargo?["failed"] == "true" && update["failed"] != "true"
+                    excerpt = suggestedExcerpt
                 }
             }
         }
@@ -192,7 +198,11 @@ struct CheckSheet: View {
                     Picker("Output", selection: $viewingCargo) {
                         Text("Cargo output").tag(true)
                         Text("Swift output").tag(false)
-                    }.pickerStyle(.segmented).disabled(!excerpt.isEmpty)
+                    }.pickerStyle(.segmented).disabled(customizedExcerpt)
+                        .onChange(of: viewingCargo) {
+                            remainingLines = []
+                            excerpt = suggestedExcerpt
+                        }
                 }
             } else {
                 Text(verbatim: details["root"] ?? "").textSelection(.enabled)
@@ -266,6 +276,9 @@ struct CheckSheet: View {
                 if !excerpt.isEmpty {
                     HStack {
                         Text("Known project and build paths are shortened in this draft. Check for other private data before sharing.")
+                        if !suggestedExcerpt.isEmpty && !customizedExcerpt {
+                            Button("Choose other lines") { excerpt = ""; remainingLines = [] }
+                        }
                         if !remainingLines.isEmpty {
                             Button(forward ? "Add later lines" : "Add earlier lines") { extendExcerpt() }
                                 .help("Include up to 16 more lines from the local output.")
@@ -302,7 +315,7 @@ struct CheckSheet: View {
                                     Button("Review task fix…") { close(attach: true, reviewTaskFix: true) }
                                         .buttonStyle(.borderedProminent)
                                         .disabled(empty || bytes > 2400)
-                                        .help("Review the task with this excerpt and the unapproved drafts. Nothing is sent yet.")
+                                        .help("Preview the same files locally with the task, excerpt and drafts. Nothing is sent yet.")
                                 }
                             }
                         }

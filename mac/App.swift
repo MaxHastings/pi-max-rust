@@ -285,7 +285,7 @@ private struct ReviewEditor: View {
                                }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
                                question: request, output: checkExcerpt, iterative: fixingCheck || continuingTask,
-                               previewSameFiles: continuingTask,
+                               previewSameFiles: continuingTask || fixingCheck,
                                begin: { reconsider($0, note) }, related: fixingCheck && paired,
                                newSource: fields["newSource"] ?? "", continuing: fixingCheck || continuingTask)
         } else if reviewingTaskFiles {

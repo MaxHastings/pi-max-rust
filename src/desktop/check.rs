@@ -455,6 +455,23 @@ fn excerpt_source(text: &str, scratch: &Path, root: &Path) -> String {
     draft
 }
 
+// A local editing convenience only. Neither the contents of a log nor
+// the presence of a "failures:" heading can mark a run successful.
+fn repair_excerpt<'a>(output: &'a str, diagnostic: &'a str, swift: bool) -> &'a str {
+    // Leave space for the command and exit status in the 2,400-byte attachment.
+    const LIMIT: usize = 2_160;
+    let start = if !diagnostic.trim().is_empty() {
+        diagnostic
+    } else if swift || output.starts_with("failures:\n") {
+        output
+    } else if let Some(index) = output.find("\nfailures:\n") {
+        &output[index + 1..]
+    } else {
+        return &output[output.ceil_char_boundary(output.len().saturating_sub(LIMIT))..];
+    };
+    &start[..start.floor_char_boundary(LIMIT)]
+}
+
 struct Candidate {
     file: String,
     review: String,
@@ -628,11 +645,12 @@ impl Run {
         } else {
             (String::new(), String::new())
         };
+        let draft = repair_excerpt(&excerpt, &diagnostic, self.swift);
         Ok((
             exit.is_some(),
             json!({"status":status,"link":link,"checkWarning":warning.unwrap_or_default(),"output":text,"summary":summary,"scratch":self.scratch,
             "partial":partial.to_string(),
-            "failed":failed.to_string(),"excerptSource":excerpt,"firstDiagnostic":diagnostic,
+            "failed":failed.to_string(),"excerptSource":excerpt,"firstDiagnostic":diagnostic,"repairExcerpt":draft,
             "done":exit.is_some().to_string()}),
         ))
     }
@@ -650,6 +668,22 @@ fn replacement<'a>(path: &'a str, original: &'a str, proposed: &'a str) -> Repla
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repair_excerpt_keeps_adjacent_failures_instead_of_passing_noise() {
+        let failures = "failures:\n---- a stdout ----\nprimary\n---- b stdout ----\nsecondary\n";
+        let output = format!("{}{failures}", "unrelated ... ok\n".repeat(400));
+        assert_eq!(repair_excerpt(&output, "", false), failures);
+        assert_eq!(
+            repair_excerpt(&output, "compiler error", false),
+            "compiler error"
+        );
+        let long = format!("first{}last", "🦀".repeat(2_000));
+        let head = repair_excerpt(&long, "", true);
+        let tail = repair_excerpt(&long, "", false);
+        assert!(head.len() <= 2160 && head.starts_with("first"));
+        assert!(tail.len() <= 2160 && tail.ends_with("last"));
+    }
+
     #[test]
     fn correction_draft_substitutes_known_paths_only() {
         let scratch = Path::new("/private/var/runs/test run");

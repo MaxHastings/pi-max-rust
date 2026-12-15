@@ -712,7 +712,12 @@ scratch storage. The working project and network are outside that scope.
 The private source copy and scratch files remain after the run.
 
 Compiler output may include source and paths. Native keeps the first
-32 KiB locally. **Prepare correction** starts with the first 16 lines.
+32 KiB locally. When a model task fails a check, Native prepares an
+editable excerpt of up to 2,160 bytes locally, favoring a compiler error
+or the start of the test failures. **Review task fix** previews the
+same files with this excerpt and the unapproved drafts. Check the exact
+contents before sharing. For a different selection, use **Choose other
+lines**. **Prepare correction** starts with the first 16 lines for Swift.
 **Add later lines** extends that draft. Review the excerpt and the request
 separately before sending. A successful type check cannot establish
 runtime behavior. After applying, verify the built app independently.

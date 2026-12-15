@@ -541,6 +541,9 @@ struct InvestigationSheet: View {
             if previewSameFiles, let saved, let paired = saved.previewPair, saved.source["liveRetry"] != nil {
                 related = paired
                 read()
+            } else if previewSameFiles && continuing && previousScope == nil && replacement != nil {
+                related = replacement?.paired == true
+                read()
             } else if previewSameFiles, let scope = previousScope {
                 let prior = call(["op":"task_files", "scope":scope])
                 if let problem = prior["error"] { error = problem; return }
