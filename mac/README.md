@@ -115,7 +115,29 @@ Edit a fresh suggestion directly in the thread. **Try this** reads the
 same files again locally and opens the current request for approval.
 **Back to task** opens more options. Reusing prior excerpts is optional and requires
 unchanged files. Review permissions before **Start task**. This can produce
-an in-memory draft. Approval to run checks or apply changes is separate.
+an in-memory draft. Ordinary Start grants no permission to run commands.
+
+### Test and fix during a task
+
+For a trusted Cargo project, select **Test and fix** to preview local
+test inputs. Inspect the command, file list and digest before **Start & test**.
+This authorizes up to two runs of `cargo test --offline --locked --all-features`
+on distinct Rust-only drafts submitted in this task. Each run uses the
+proposal sandbox described below. Build scripts, dependencies and tests
+can execute. Private temporary copies and build files remain on this Mac.
+Stopping the task may leave helpers running. Apply still requires approval.
+
+The test input list can include files outside Qwen’s read list. The first
+failure can send up to 2,160 bytes of diagnostic or test output to the
+same provider. That output may contain private data from any test input.
+Use ordinary Start and review check output yourself if it is sensitive.
+When time and requests remain, Qwen can repair and resubmit without a
+separate prompt. The test grant expires with the task.
+
+Review shows the result for the draft that was checked. Changed inputs
+prevent starting a check under the old preview. If the draft changes after
+a failed check, the failure stays unresolved until a matching recheck.
+A successful exit says nothing about omitted files or test coverage.
 
 ## Saving and continuing conversations
 

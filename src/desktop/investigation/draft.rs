@@ -28,6 +28,7 @@ pub(in crate::desktop) struct Pending {
     pub(super) iterative: bool,
     pub(super) retrying_failure: bool,
     pub steering: Option<super::Steering>,
+    pub(super) tests: Option<crate::desktop::check::TaskTests>,
     pub(super) initial: Option<String>,
     pub(super) staged: std::collections::BTreeMap<usize, super::agent::Change>,
 }
@@ -87,6 +88,7 @@ impl Pending {
             retry_interrupted: false,
             retrying_failure: false,
             steering: None,
+            tests: None,
             initial: None,
             staged: Default::default(),
             iterative: details["iterative"] == "yes",
@@ -257,6 +259,43 @@ impl Pending {
         (!self.iterative && self.snapshot.matches(scope)) || self.accepts_draft(scope)
     }
 
+    pub fn preview_tests(&mut self, home: &std::path::Path, scope: &str) -> Result<Value, String> {
+        self.tests = None;
+        let draft = self
+            .draft
+            .as_ref()
+            .filter(|d| self.iterative && d.scope == scope)
+            .ok_or("Review an iterative task first.")?;
+        let id = format!("tests-{}", ID.fetch_add(1, Ordering::Relaxed));
+        let (tests, details) =
+            crate::desktop::check::TaskTests::preview(&draft.root, home, scope, &id)?;
+        self.tests = Some(tests);
+        Ok(details)
+    }
+
+    pub fn choose_tests(
+        &mut self,
+        id: &str,
+        scope: &str,
+        prompt: &mut String,
+    ) -> Result<(), String> {
+        if id.is_empty() {
+            self.tests = None;
+            return Ok(());
+        }
+        if !self.iterative || !self.accepts_draft(scope) {
+            return Err("Review the task again.".into());
+        }
+        self.tests
+            .as_mut()
+            .ok_or("Preview project tests first.")?
+            .approve(id, scope, prompt, self.initial.as_mut())?;
+        if prompt.len() + LOOKUP_RESERVE > super::INVESTIGATION_BYTES {
+            return Err("Shorten the task before testing.".into());
+        }
+        Ok(())
+    }
+
     pub fn enable_steering(&mut self, scope: &str) -> Option<super::Steering> {
         if self.iterative && self.accepts_draft(scope) {
             self.steering = Some(super::Steering::new(scope));
@@ -268,13 +307,12 @@ impl Pending {
         self.draft.as_ref().is_some_and(|d| d.scope == scope)
     }
 
-    pub(super) fn prepare_review(&mut self, review: &mut Review) -> Value {
+    pub(super) fn prepare_review(&mut self, review: &mut Review) {
         review.unchanged = self
             .previous
             .as_ref()
             .is_some_and(|hashes| *hashes == review.proposed_hashes());
         review.prior_failures = std::mem::take(&mut self.rechecks);
-        review.fields()
     }
 
     pub fn run(
@@ -343,7 +381,8 @@ impl Pending {
             Ok(mut review) => {
                 // A suggestion without a usable draft leaves the reminder
                 // with this task for the next explicitly scoped retry.
-                let mut fields = self.prepare_review(&mut review);
+                self.prepare_review(&mut review);
+                let mut fields = review.fields();
                 for key in ["activity", "evidence", "excerpts", "reply"] {
                     fields[key] = result[key].take();
                 }

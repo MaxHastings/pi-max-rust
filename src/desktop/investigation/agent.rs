@@ -172,7 +172,7 @@ impl Work<'_> {
             .unwrap_or(0)
     }
 
-    // Only a hint for the human review. This neither prepares a check nor
+    // A suggested check alone never grants authority. This neither prepares a check nor
     // reads any of its inputs. A project test requirement cannot be narrowed.
     fn check_hint(&self, check: RequestedCheck) -> Option<(&'static str, &'static str)> {
         let mut paths = self.changes.keys().map(|file| &self.files[file - 1].0);
@@ -702,6 +702,8 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut challenge_unchanged = self.retrying_failure;
         let mut reviewed_outcome = false;
         let mut requested = None;
+        let mut tests = self.tests.take();
+        let mut test_feedback = String::new();
         let mut guidance = String::new();
         let (finish, interruption, evidence) = 'task: loop {
             let base = if attempt == 0 {
@@ -715,7 +717,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 &status
             };
             let prompt = work.prompt(
-                &format!("{base}{guidance}"),
+                &format!("{base}{test_feedback}{guidance}"),
                 attempt + 1,
                 feedback,
                 self.retrying_failure && work.matches(&self.previous),
@@ -807,6 +809,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     ..
                 }) if summary.is_empty() || valid(&summary) => {
                     let stage = work.stage(edit, version, &spans)?;
+                    if !matches!(stage, Stage::Rejected(_)) {
+                        test_feedback.clear();
+                    }
                     if matches!(stage, Stage::Accepted(_)) {
                         can_shorten = true;
                         update = note;
@@ -821,6 +826,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }) if summary.is_empty() || valid(&summary) => {
                     let stage = work.create(create)?;
                     if matches!(stage, Stage::Accepted(_)) {
+                        test_feedback.clear();
                         can_shorten = true;
                         update = note;
                     }
@@ -941,6 +947,49 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 break (None, Some(format!("Qwen needs input · {text}")), prompt);
             }
             if finish.is_some() {
+                if let (Some(tests), Some(control)) = (&mut tests, &self.steering) {
+                    let start = Instant::now();
+                    let tested = (|| {
+                        let mut replacements = Vec::new();
+                        for change in work.changes.values() {
+                            replacements.extend(change.review.replacements(false)?);
+                        }
+                        tests.run(&replacements, started + WINDOW, || {
+                            control.testing(Some(start))
+                        })
+                    })();
+                    control.testing(None);
+                    match tested {
+                        Ok(Some(feedback)) if attempt < TURNS && started.elapsed() < WINDOW => {
+                            activity.push_str(&format!("{}\n", tests.status()));
+                            // Pause may have been requested while Cargo was
+                            // running. Resolve it before disclosing any output.
+                            match control.between(
+                                false,
+                                guidance.len(),
+                                started + WINDOW,
+                                || work.checkpoint(tests.status()),
+                            )? {
+                                Decision::Proceed(note) => guidance.push_str(&note),
+                                Decision::Review => {
+                                    break (
+                                        None,
+                                        Some("Engineer ended the task for review.".into()),
+                                        prompt,
+                                    )
+                                }
+                                Decision::Expired => {
+                                    break (None, Some("Task expired while paused.".into()), prompt)
+                                }
+                            }
+                            status = "Investigating the failed draft check".into();
+                            test_feedback = format!("\n{feedback}\n");
+                            continue;
+                        }
+                        Err(error) => tests.unavailable(&error),
+                        _ => {}
+                    }
+                }
                 requested = candidate_check.and_then(|check| work.check_hint(check));
                 break (finish, None, prompt);
             }
@@ -955,12 +1004,24 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         }
         let mut review = work.finish(finish.as_deref(), &guidance)?;
         review.interrupted = interruption.is_some();
-        let mut fields = self.prepare_review(&mut review);
+        self.prepare_review(&mut review);
+        let (test_status, tested) = tests
+            .map(|tests| tests.finish(&mut review))
+            .unwrap_or_default();
+        let mut fields = review.fields();
+        if !test_status.is_empty() {
+            fields["taskCheck"] = json!(test_status);
+            activity.push_str(&format!("{test_status}\n"));
+        }
+        if tested {
+            requested = None;
+            fields["taskTested"] = json!("yes");
+        }
         if let Some((suite, name)) = requested {
             if suite != "library" || review.suggested_cargo_suite() == "library" {
                 fields["requestedCheck"] = json!(suite);
                 activity.push_str(&format!(
-                    "Qwen requested {name} · No check run by the task.\n"
+                    "Qwen requested {name} · No check run on this version.\n"
                 ));
             }
         }

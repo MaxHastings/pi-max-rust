@@ -940,17 +940,21 @@ impl Review {
 
     pub(super) fn record_check(&mut self, id: &str, inputs: super::check::CheckedInputs) {
         if !self.retired && self.id.to_string() == id {
-            // Only completion of the same check can supersede its failure.
-            // Command output and failures to start carry no such authority.
-            self.prior_failures.remove(inputs.label());
-            if inputs.success {
-                self.failed_checks.remove(inputs.label());
-            } else {
-                self.failed_checks.insert(inputs.label());
-            }
-            self.checked.retain(|prior| prior.label() != inputs.label());
-            self.checked.push(inputs);
+            self.record_task_check(inputs);
         }
+    }
+
+    pub(super) fn record_task_check(&mut self, inputs: super::check::CheckedInputs) {
+        // Only completion of the same check can supersede its failure.
+        // Command output and failures to start carry no such authority.
+        self.prior_failures.remove(inputs.label());
+        if inputs.success {
+            self.failed_checks.remove(inputs.label());
+        } else {
+            self.failed_checks.insert(inputs.label());
+        }
+        self.checked.retain(|prior| prior.label() != inputs.label());
+        self.checked.push(inputs);
     }
 
     // Never attribute inherited reminders to the current proposal.
@@ -1015,7 +1019,10 @@ impl Review {
             && self.members().any(|item| item.target.file.ends_with(".rs"))
     }
 
-    fn replacements(&self, swift: bool) -> Result<Vec<super::check::Replacement<'_>>, String> {
+    pub(super) fn replacements(
+        &self,
+        swift: bool,
+    ) -> Result<Vec<super::check::Replacement<'_>>, String> {
         let mut changes = Vec::new();
         for review in self.members() {
             review.target.check()?;

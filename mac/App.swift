@@ -225,19 +225,20 @@ private struct ReviewEditor: View {
     }
 
     private var applyTitle: String {
+        let checked = !receipts.isEmpty || fields["taskTested"] == "yes"
         if fields["interrupted"] == "yes" {
             return paired ? "Apply all unfinished drafts" : "Apply unfinished draft"
         }
         if paired {
             if checkWarning != nil { return "Apply all with check warning" }
             if files.contains(where: { $0["diagnostic"] != nil }) { return "Apply all despite syntax error" }
-            if receipts.isEmpty { return "Apply all without a check" }
+            if !checked { return "Apply all without a check" }
             if separateChecks && receipts.count < 2 { return "Apply all with one check" }
             return "Apply all \(files.count) files"
         }
         if checkWarning != nil { return "Apply with check warning" }
         if fields["diagnostic"] != nil { return "Apply despite syntax error" }
-        if receipts.isEmpty {
+        if !checked {
             return swiftFile ? "Apply without type-check result" : "Apply without test result"
         }
         return "Apply reviewed change"
@@ -506,6 +507,9 @@ private struct ReviewEditor: View {
                 }
             }
         } else {
+            if let tested = fields["taskCheck"], cargoResult == nil {
+                Text(verbatim: tested).font(.callout.weight(.medium)).textSelection(.enabled)
+            }
             if let checkWarning {
                 Label(checkWarning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     .fontWeight(.medium).textSelection(.enabled)
@@ -1279,12 +1283,12 @@ private struct Workspace: View {
     private func investigate(_ request: InvestigationSheet.Request, replacing: Bool = false, reviewObjective: String? = nil) {
         send(request.prompt, scope: request.scope, taskOutput: request.output,
              taskPlan: request.planRevision, correction: replacing ? request.question : nil,
-             retryInterrupted: request.retryInterrupted, reviewObjective: reviewObjective, previewPair: request.previewPair)
+             retryInterrupted: request.retryInterrupted, reviewObjective: reviewObjective, previewPair: request.previewPair, testGrant: request.testGrant)
     }
 
     private func send(_ prompt: String, scope: String = "", taskOutput: String = "", taskPlan: String? = nil,
                       correction: String? = nil, retryInterrupted: Bool = false, reviewObjective: String? = nil,
-                      previewPair: Bool? = nil) {
+                      previewPair: Bool? = nil, testGrant: String = "") {
         let question = request?["question"]
         request = nil
         let typed = reviewObjective != nil || ["Ask", "Discuss", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
@@ -1320,6 +1324,7 @@ private struct Workspace: View {
             }
             let result = await Task.detached {
                 call(["op": "send", "prompt": prompt, "scope": scope,
+                      "testGrant": testGrant,
                       "retryInterrupted": retryInterrupted ? "yes" : "no"])
             }.value
             polling.cancel()
@@ -1355,6 +1360,9 @@ private struct Workspace: View {
                 turns[index].proposalLabel = result["proposalLabel"]
                 turns[index].originalRequest = result["instruction"]
                 turns[index].explanation = result["explanation"]
+                if result["taskTested"] == "yes", let receipt = result["taskCheck"] {
+                    turns[index].proposalChecks.append(receipt)
+                }
                 let description = result["explanation"].map { "Qwen’s explanation · " + $0 + "\n\n" } ?? ""
                 let syntax = result["syntax"].map { "\nLocal syntax · " + $0 } ?? ""
                 let suggestion = result["reply"].map { "Qwen’s suggestion · " + $0 + "\n\n" } ?? ""

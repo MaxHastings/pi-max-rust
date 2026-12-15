@@ -12,6 +12,7 @@ const NOTES: usize = 3000;
 pub(in crate::desktop) struct Steering {
     scope: String,
     state: Arc<Mutex<State>>,
+    testing: Arc<Mutex<Option<Instant>>>,
 }
 
 enum State {
@@ -40,6 +41,7 @@ impl Steering {
         Self {
             scope: scope.to_owned(),
             state: Arc::new(Mutex::new(State::Running)),
+            testing: Default::default(),
         }
     }
 
@@ -49,9 +51,26 @@ impl Steering {
         }
     }
 
+    pub(super) fn testing(&self, started: Option<Instant>) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        let Ok(mut testing) = self.testing.lock() else {
+            return false;
+        };
+        *testing = started;
+        !matches!(*state, State::Stopped)
+    }
+
     pub(in crate::desktop) fn progress(&self, output: &mut Value) {
         let Ok(state) = self.state.lock() else { return };
         output["taskScope"] = json!(self.scope);
+        if let Some(start) = self.testing.lock().ok().and_then(|t| *t) {
+            output["phase"] = json!(format!(
+                "Testing draft copy · Cargo · {}s",
+                start.elapsed().as_secs()
+            ));
+        }
         match &*state {
             State::Requested => output["pausing"] = json!("yes"),
             State::Waiting {

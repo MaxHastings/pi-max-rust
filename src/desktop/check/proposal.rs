@@ -41,7 +41,7 @@ impl Proposal {
         })
     }
 
-    fn collect(
+    pub(super) fn collect(
         root: &Path,
         changes: &[Replacement<'_>],
     ) -> Result<BTreeMap<String, Vec<u8>>, String> {
@@ -217,6 +217,21 @@ impl Proposal {
 
     pub fn digest(&self) -> String {
         Self::fingerprint(&self.files)
+    }
+
+    // Compare the exact bytes we are about to stage with the preview,
+    // accounting only for replacements validated by read_inputs. A separate
+    // walk of the directory would leave a race between validation and copy.
+    pub(super) fn original_digest(&self, changes: &[Replacement<'_>]) -> String {
+        let mut originals = self.files.clone();
+        for change in changes {
+            if let Some(text) = change.original {
+                originals.insert(change.path.into(), text.as_bytes().to_vec());
+            } else {
+                originals.remove(change.path);
+            }
+        }
+        Self::fingerprint(&originals)
     }
 
     fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String {

@@ -2,6 +2,7 @@
 //! arguments, inherited environment, shared target directory or fallback.
 mod proposal;
 mod reports;
+mod task;
 use super::{
     edit::{Applied, Review},
     plan::Plan,
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+pub(super) use task::TaskTests;
 
 const DEVELOPER: &str = "/Applications/Xcode.app/Contents/Developer";
 const REGISTRY: &str = "index.crates.io-1949cf8c6b5b557f";

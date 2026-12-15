@@ -180,10 +180,54 @@ struct InvestigationSheet: View {
         let planRevision: String?
         let retryInterrupted: Bool
         let previewPair: Bool?
+        let testGrant: String
     }
     let begin: (Request) -> Void
     @State private var retryInterrupted = false
     @State private var choosingTargets = false
+    @State private var testPreview: Fields = [:]
+    @State private var showingTestInputs = false
+    private var tests: Fields {
+        guard let scope = review["draftScope"], scope == testPreview["draftScope"] else { return [:] }
+        return testPreview
+    }
+
+    private func previewTests(_ enabled: Bool) {
+        testPreview = [:]
+        error = ""
+        showingTestInputs = false
+        guard enabled, let scope = review["draftScope"] else { return }
+        reading = true
+        Task {
+            let result = await Task.detached { call(["op":"task_test_preview", "scope":scope]) }.value
+            reading = false
+            if let problem = result["error"] { error = problem }
+            else { testPreview = result }
+        }
+    }
+
+    @ViewBuilder private var testOptions: some View {
+        if review["iterative"] == "yes" && files.contains(where: { $0.first?.hasSuffix(".rs") == true }) {
+            Toggle("Test and fix", isOn: Binding(get: { tests["testGrant"] != nil }, set: previewTests))
+                .help("Preview local Cargo inputs, including manifests and tests. Only Start & test permits execution and sharing failure output.")
+        }
+    }
+
+    @ViewBuilder private var testDetails: some View {
+        if let inputs = tests["inputs"], let command = tests["command"] {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(verbatim: command).font(.callout.monospaced().weight(.medium))
+                    Spacer()
+                    Button(showingTestInputs ? "Back to request" : "Inspect \(inputs.split(separator: "\n").count) test inputs") {
+                        showingTestInputs.toggle()
+                    }
+                }
+                Text("Rust-only drafts run on up to two sandboxed copies. Trust the project before starting. Copies and builds stay on this Mac. Qwen may receive 2,160 bytes of failure output, including data outside your read list. Only Apply changes your project.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }.font(.callout)
+        }
+    }
 
     private func start(_ prompt: String, _ scope: String, retry: Bool = false) {
         let plainTask = review["iterative"] == "yes" && review["newSource"] == nil &&
@@ -191,7 +235,8 @@ struct InvestigationSheet: View {
             history == nil && replacement == nil
         begin(Request(prompt: prompt, scope: scope, question: question, output: output,
                       planRevision: planRevision, retryInterrupted: retry,
-                      previewPair: plainTask ? review["allowRelated"] == "yes" : nil))
+                      previewPair: plainTask ? review["allowRelated"] == "yes" : nil,
+                      testGrant: tests["testGrant"] ?? ""))
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -667,7 +712,7 @@ struct InvestigationSheet: View {
     }
 
     private var reviewHeight: CGFloat {
-        if simplePreview { return 425 }
+        if simplePreview { return tests.isEmpty ? 425 : 510 }
         if review["iterative"] == "yes" { return 655 }
         return output.isEmpty && !fixingTask && review["draftScope"] == nil ? 510 : 590
     }
@@ -697,7 +742,8 @@ struct InvestigationSheet: View {
             } else if planRevision != nil {
                 Text("Includes the saved plan on every lookup and any authorized edit draft.").bold()
             }
-            if !adding, let prompt = review["prompt"], let scope = review["scope"] {
+            if !adding, let base = review["prompt"], let scope = review["scope"] {
+                let prompt = base + (tests["rule"] ?? "")
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? ""))
                     .font(.callout).textSelection(.enabled)
                 if history != nil { Text("Selected historical turns are included in each request.").bold() }
@@ -714,7 +760,7 @@ struct InvestigationSheet: View {
                     Label(working ? "Read \(reading) and draft \(targets) in memory" : "Read \(reading) to \(task ? "suggest a task" : "answer your question")",
                           systemImage: working ? "pencil.line" : "magnifyingglass")
                         .font(.headline).padding(.top, 5)
-                    Text("Qwen can receive your request, file names, matching declarations and source lines. No commands or writes.")
+                    Text("Qwen can receive your request, file names, matching declarations and source lines." + (tests.isEmpty ? " No commands or writes." : ""))
                 } else {
                     Text("Qwen can read \(reading). Your request, attachments, names, matching declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
                 }
@@ -725,7 +771,7 @@ struct InvestigationSheet: View {
                     }
                     let seconds = review["seconds"] ?? "0"
                     let repairs = review["actionRepairs"] ?? "0"
-                    if !simplePreview { Text("Draft \(targets) in memory. No commands or writes.").bold() }
+                    if !simplePreview { Text("Draft \(targets) in memory." + (tests.isEmpty ? " No commands or writes." : "")).bold() }
                     DisclosureGroup("Up to \(requests) requests · \(budget) bytes each · \(seconds) seconds") {
                         Text("Includes up to \(repairs) retries for invalid actions and 2 for cut-off replies. Requests may repeat results, guidance, the last three Qwen notes, drafts, diffs and parser feedback.")
                     }.font(.callout)
@@ -769,15 +815,26 @@ struct InvestigationSheet: View {
                 HStack {
                     Toggle("Retry one interrupted request within these limits", isOn: $retryInterrupted)
                         .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
+                    Spacer()
+                    testOptions
                     if simplePreview && working {
-                        Spacer()
                         Button("Limit edits…") { choosingTargets = true }
                             .help("Choose editable files. By default Qwen may draft changes to any listed source.")
                     }
                 }.font(.callout)
-                SnapshotPreview(files: files, prompt: prompt,
-                                goal: history == nil && !carry && planRevision == nil && output.isEmpty && replacement == nil ? question : nil)
-                    .id(review["draftScope"])
+                testDetails
+                if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
+                if showingTestInputs, let inputs = tests["inputs"] {
+                    ScrollView {
+                        Text("Build scripts, dependencies and tests can execute offline with Xcode, stable Rust and cached packages. Copies can take substantial space. Stopping may leave helpers running.")
+                        Text(verbatim: inputs + "\n" + (tests["inputDigest"] ?? "")).font(.callout.monospaced())
+                            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    }
+                } else {
+                    SnapshotPreview(files: files, prompt: prompt,
+                                    goal: history == nil && !carry && planRevision == nil && output.isEmpty && replacement == nil ? question : nil)
+                        .id(review["draftScope"])
+                }
                 HStack {
                     if replacement == nil && saved == nil && review["resuming"] == nil && review["canAdd"] == "yes" {
                         Button("Add folder…") {
@@ -797,7 +854,7 @@ struct InvestigationSheet: View {
                     Spacer()
                     leaveReview
                     if working, let draft = review["draftScope"] {
-                        Button(replacement == nil ? "Start task" : continuing ? "Start from drafts" : "Start from disk") {
+                        Button(!tests.isEmpty ? "Start & test" : replacement == nil ? "Start task" : continuing ? "Start from drafts" : "Start from disk") {
                             start(prompt, draft, retry: retryInterrupted)
                         }.buttonStyle(.borderedProminent)
                     } else if let draft = review["draftScope"] {

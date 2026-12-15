@@ -411,7 +411,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     // Back drops the new grant. No other operation can consume either.
     if state.review.is_some()
         && !matches!(op, "back" | "cancel" | "load")
-        && ((state.investigation.is_some() && op != "send")
+        && ((state.investigation.is_some() && !matches!(op, "send" | "task_test_preview"))
             || (state.catalog.is_some() && op != "snapshot"))
     {
         return Err("Finish reviewing the replacement task first.".into());
@@ -899,8 +899,26 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.investigation = Some(pending);
         return Ok(details);
     }
-    let snapshot = state.investigation.take();
-    let preview = state.preview.take();
+    if op == "task_test_preview" {
+        if state.preview.is_none() {
+            return Err("Review the task again.".into());
+        }
+        return state
+            .investigation
+            .as_mut()
+            .ok_or("No task to test.")?
+            .preview_tests(&home, field("scope")?);
+    }
+    let mut snapshot = state.investigation.take();
+    let mut preview = state.preview.take();
+    if op == "send" {
+        let tests = input["testGrant"].as_str().unwrap_or_default();
+        if let (Some(pending), Some(prompt)) = (&mut snapshot, &mut preview) {
+            pending.choose_tests(tests, field("scope")?, prompt)?;
+        } else if !tests.is_empty() {
+            return Err("Preview project tests first.".into());
+        }
+    }
     let chat_turns = std::mem::take(&mut state.preview_chat_turns);
     let refining = std::mem::take(&mut state.refining);
     let lookup_scope = state.lookup_scope.take();
