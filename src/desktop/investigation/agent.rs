@@ -236,6 +236,7 @@ impl Work<'_> {
         turn: usize,
         status: &str,
         failed_start: bool,
+        time_left: Duration,
     ) -> Result<String, String> {
         for change in self.changes.values() {
             change.review.check_originals()?;
@@ -256,7 +257,8 @@ impl Work<'_> {
         } else {
             "Inspect the staged changes above. Continue with any missing changes or submit with finish if complete."
         };
-        let suffix = format!("\nTask reminder (follow any later engineer guidance): {}\n{status}\nTurn {turn}/{TURNS}. {next} Return one JSON action.", json!(self.draft.goal));
+        let seconds = time_left.as_secs();
+        let suffix = format!("\nTask reminder (follow any later engineer guidance): {}\n{status}\nTurn {turn}/{TURNS}. About {seconds}s remain for new requests and any approved checks. {next} Return one JSON action.", json!(self.draft.goal));
         while prompt.len() + suffix.len() + self.lookups.iter().map(|s| s.text.len()).sum::<usize>()
             > LIMIT
         {
@@ -757,6 +759,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 attempt + 1,
                 feedback,
                 self.retrying_failure && work.matches(&self.previous),
+                WINDOW.saturating_sub(started.elapsed()),
             )?;
             // Recover malformed replies with the provider's short JSON
             // mode. Regular source edits keep the large response budget.
@@ -776,6 +779,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     break 'task (None, Some("Task budget reached.".to_owned()), String::new());
                 }
                 attempt += 1;
+                if let Some(control) = &self.steering {
+                    control.request(started + WINDOW, TURNS - attempt);
+                }
                 activity.push_str(&format!(
                     "Task {attempt} of {TURNS} · {}\n",
                     activity_label(&status)

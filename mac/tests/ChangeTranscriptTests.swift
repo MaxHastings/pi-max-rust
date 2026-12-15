@@ -4,6 +4,20 @@ import SwiftUI
 @main
 struct ChangeTranscriptTests {
     @MainActor static func main() {
+        precondition(TaskClock.remaining([:]) == nil)
+        var progress = ["turnsLeft":"1", "secondsLeft":"61"]
+        precondition(TaskClock.remaining(progress) == "1 turn left · 1:01")
+        progress["turnsLeft"] = "0"
+        precondition(TaskClock.remaining(progress) == "Final request in progress")
+        progress["checking"] = "yes"
+        precondition(TaskClock.remaining(progress) == "Final check · 1:01")
+        progress["secondsLeft"] = "0"
+        precondition(TaskClock.remaining(progress) == "Stopping check…")
+        progress["checking"] = nil
+        progress["turnsLeft"] = "4"
+        precondition(TaskClock.remaining(progress) == "Final request in progress")
+        progress["checkpoint"] = "paused"
+        precondition(TaskClock.remaining(progress) == nil)
         let live = LiveDraft.decode(#"[{"path":"src/demo.rs","version":2,"added":1,"removed":1,"diff":"-old\n+new\n"}]"#)
         precondition(live.first?.version == 2 && live.first?.diff == "-old\n+new\n")
         precondition(LiveDraft.decode("[]").isEmpty && LiveDraft.decode("incomplete").isEmpty)

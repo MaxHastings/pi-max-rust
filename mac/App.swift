@@ -1954,6 +1954,11 @@ private struct Workspace: View {
                     }
                     Text(turns.last?.response.isEmpty == false ? "Writing…" : phase)
                         .monospacedDigit().lineLimit(1).layoutPriority(1)
+                    if let remaining = TaskClock.remaining(taskProgress) {
+                        Spacer(minLength: 0)
+                        Text(verbatim: remaining).monospacedDigit().lineLimit(1).layoutPriority(2)
+                            .help("Time and additional requests available. A request already running can still finish.")
+                    }
                 }.font(.callout).foregroundStyle(.secondary)
             }
             if editingFile && !busy {

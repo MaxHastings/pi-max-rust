@@ -17,6 +17,8 @@ pub(in crate::desktop) struct Steering {
 
 #[derive(Default)]
 struct Updates {
+    // Remaining starts exclude the request currently in flight.
+    budget: Option<(Instant, usize)>,
     testing: Option<(Instant, &'static str)>,
     drafts: Option<String>,
 }
@@ -43,6 +45,12 @@ pub(super) enum Decision {
 }
 
 impl Steering {
+    pub(super) fn request(&self, deadline: Instant, remaining: usize) {
+        if let Ok(mut updates) = self.updates.lock() {
+            updates.budget = Some((deadline, remaining));
+        }
+    }
+
     pub(in crate::desktop) fn new(scope: &str) -> Self {
         Self {
             scope: scope.to_owned(),
@@ -84,7 +92,14 @@ impl Steering {
         }
         output["taskScope"] = json!(self.scope);
         if let Ok(mut updates) = self.updates.lock() {
+            if let Some((deadline, remaining)) = updates.budget {
+                let left = deadline.saturating_duration_since(Instant::now());
+                output["turnsLeft"] = json!(remaining.to_string());
+                output["secondsLeft"] =
+                    json!((left.as_secs() + u64::from(left.subsec_nanos() > 0)).to_string());
+            }
             if let Some((start, tool)) = updates.testing {
+                output["checking"] = json!("yes");
                 output["phase"] = json!(format!(
                     "Checking draft copy · {tool} · {}s",
                     start.elapsed().as_secs()

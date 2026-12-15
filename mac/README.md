@@ -126,6 +126,10 @@ same files again locally and opens the current request for approval.
 unchanged files. Review permissions before **Start task**. This can produce
 an in-memory draft. Ordinary Start grants no permission to run commands.
 
+During a task the status line shows the time and additional requests
+available to Qwen. A retry counts as a request. Local checks use the same
+clock. Once the budget is exhausted the current reply may still finish.
+
 ### Check and fix during a task
 
 Select **Check and fix** to preview commands and local inputs before

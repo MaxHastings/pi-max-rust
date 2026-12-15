@@ -3195,6 +3195,47 @@ impl Controller {
 }
 
 #[test]
+fn task_progress_counts_in_flight_requests_retries_and_time_without_restarting_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, true);
+    let control = task.enable_steering(&scope).unwrap();
+    task.retry_interrupted = true;
+    let poll = || {
+        let mut fields = json!({});
+        control.progress(&mut fields);
+        fields
+    };
+    assert!(poll()["turnsLeft"].is_null());
+    let mut calls = 0;
+    let mut previous = agent::WINDOW.as_secs();
+    let _ = task.run(&prompt, &scope, |_, _, _| {
+        calls += 1;
+        let fields = poll();
+        assert_eq!(fields["turnsLeft"], (agent::TURNS - calls).to_string());
+        let seconds = fields["secondsLeft"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!(seconds > 0 && seconds <= previous);
+        previous = seconds;
+        if calls == 1 {
+            return Err(Failure::Interrupted("retry me".into()));
+        }
+        Ok(LOOK.into())
+    });
+    assert_eq!(calls, agent::TURNS);
+    control.request(Instant::now(), 0);
+    assert_eq!(poll()["secondsLeft"], "0");
+    assert!(control.testing(Some((Instant::now(), "Swift"))));
+    assert_eq!(poll()["checking"], "yes");
+    control.stop();
+    assert!(poll()["taskScope"].is_null());
+}
+
+#[test]
 fn live_diffs_only_follow_accepted_versions_and_disappear_on_undo() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

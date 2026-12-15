@@ -141,6 +141,23 @@ struct AgentActivity: View {
     }
 }
 
+// The deadline limits new requests. A reply already in progress can
+// still finish, even when the server takes longer than the task budget.
+enum TaskClock {
+    static func remaining(_ progress: [String: String]) -> String? {
+        guard progress["checkpoint"] == nil,
+              let turns = Int(progress["turnsLeft"] ?? ""), turns >= 0,
+              let seconds = Int(progress["secondsLeft"] ?? ""), seconds >= 0 else { return nil }
+        let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
+        if progress["checking"] == "yes" {
+            if seconds == 0 { return "Stopping check…" }
+            if turns == 0 { return "Final check · " + time }
+        }
+        if seconds == 0 || turns == 0 { return "Final request in progress" }
+        return "\(turns) \(turns == 1 ? "turn" : "turns") left · \(time)"
+    }
+}
+
 // Local, transient progress. The first item is the latest edited file.
 // A final review has its own data and can only come from the task result.
 struct LiveDraft: Decodable {
