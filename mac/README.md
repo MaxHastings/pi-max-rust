@@ -571,6 +571,9 @@ unchanged ranges. Only numbered lines that fit in the current request
 can be edited again without another read. Older results can
 also expire to make room for new evidence. When space runs low, Native
 favors current reads over older search results already shown to Qwen.
+With spare space it can list up to twelve earlier reads of unchanged
+original files from this task by file number and line range. These
+locations neither restore expired text nor allow edits.
 An identical lookup already
 in context moves to the end without duplicating the result. Each follow-up
 indicates how many turns have been used and whether any changes are staged.

@@ -3180,11 +3180,22 @@ fn iterative_task_drops_expired_reads_and_bounds_retries() {
                 20 => {
                     assert!(!sent.contains("fn old()"));
                     assert!(sent.contains("Check the original function."));
+                    assert!(sent.contains("Earlier reads now out of context"));
+                    assert!(sent.contains("[1,1,"));
                     Ok(STAGE.into())
                 }
                 21 => {
                     assert!(sent.contains("Edit rejected"));
                     Ok(LOOK.into())
+                }
+                22 => {
+                    assert!(sent.contains("fn old()"));
+                    assert!(!sent.contains("[1,1,"));
+                    Ok(STAGE.into())
+                }
+                23 => {
+                    assert!(!sent.contains("Earlier reads now out of context"));
+                    Ok(r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn old() {}"]}]}"#.into())
                 }
                 _ => Ok(json!({"lookup":["read",1,1+(calls-2)*250]}).to_string()),
             }

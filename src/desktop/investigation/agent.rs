@@ -322,6 +322,7 @@ impl Work<'_> {
         status: &str,
         failed_start: bool,
         time_left: Duration,
+        earlier: &[super::Excerpt],
     ) -> Result<String, String> {
         for change in self.changes.values() {
             change.review.check_originals()?;
@@ -379,6 +380,39 @@ impl Work<'_> {
                 break;
             }
             reminders.insert_str(0, &line);
+        }
+        // Only locations actually sent in this task. A path or range in
+        // this index cannot authorize an edit or bring back old text.
+        let mut locations = Vec::new();
+        for row in earlier.iter().rev() {
+            if !row.direct_read || self.version(row.file) != 0 {
+                continue;
+            }
+            let range = [row.file, row.first, row.last];
+            if locations.contains(&range)
+                || self
+                    .lookups
+                    .iter()
+                    .flat_map(|l| &l.rows.excerpts)
+                    .any(|current| {
+                        current.direct_read
+                            && current.file == row.file
+                            && current.first <= row.last
+                            && row.first <= current.last
+                    })
+            {
+                continue;
+            }
+            locations.push(range);
+            if locations.len() == 12 {
+                break;
+            }
+        }
+        if !locations.is_empty() {
+            let line = format!("Earlier reads now out of context [file,first,last]: {}. Locations only. Read specific lines again if still needed.\n", json!(locations));
+            if line.len() + reminders.len() <= spare {
+                reminders.push_str(&line);
+            }
         }
         prompt.push_str(&reminders);
         for lookup in &self.lookups {
@@ -875,6 +909,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         }
         let mut activity = String::new();
         let mut delivered = 0;
+        let first_read = self.rows.excerpts.len();
         let mut status = String::from("Investigating the selected files");
         let mut retry = std::mem::take(&mut self.retry_interrupted);
         let mut attempt = 0;
@@ -906,6 +941,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 &feedback,
                 self.retrying_failure && work.matches(&self.previous),
                 WINDOW.saturating_sub(started.elapsed()),
+                &self.rows.excerpts[first_read..],
             )?;
             // A corrected edit needs the same space as the first attempt.
             // Never switch back to short lookup replies just because a
