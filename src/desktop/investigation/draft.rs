@@ -7,6 +7,7 @@ use super::{
 };
 use crate::chat::stream::Failure;
 use crate::desktop::edit::{Edit, PatchError, Review};
+use crate::desktop::history::SavedTask;
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -80,14 +81,21 @@ impl Pending {
 
     // Wording, existing paths and any edit limits. The caller must separately
     // select the turn and opt in before anything is saved to the profile.
-    pub fn retry_task(&self) -> Option<String> {
+    pub fn retry_task(&self) -> Option<(&str, SavedTask)> {
         let draft = self.draft.as_ref()?;
-        let paths: Vec<_> = self.snapshot.files.iter().map(|(name, _)| name).collect();
-        let mut task = json!({"goal":draft.goal,"paths":paths});
-        if let Some(targets) = self.existing_targets() {
-            task["targets"] = json!(targets);
-        }
-        Some(task.to_string())
+        Some((
+            &self.snapshot.id,
+            SavedTask {
+                goal: draft.goal.clone(),
+                paths: self
+                    .snapshot
+                    .files
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect(),
+                targets: self.existing_targets(),
+            },
+        ))
     }
 
     // A reserved new path is a separate, explicit choice on every attempt.

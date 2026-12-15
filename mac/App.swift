@@ -46,7 +46,7 @@ private struct Turn: Identifiable {
     var failure = ""
     var unusedReply: String?
     var taskOutput = ""
-    var retryTask: SavedTask?
+    var sourceTask: String?
     var savedRetry: InvestigationSheet.Saved?
     var taskEvidence: String?
     var taskPlan: String?
@@ -790,6 +790,7 @@ private struct Workspace: View {
     private func presentLocalReview(_ fields: Fields, afterDismiss: Bool = false) {
         var turn = Turn(label: "Local edit", message: fields["instruction"] ?? "")
         turn.proposalLabel = fields["proposalLabel"]
+        turn.sourceTask = fields["taskFiles"]
         turn.originalRequest = fields["instruction"]
         let drafts = [fields, companion(fields)].compactMap { $0 }
         turn.response = drafts.map { ($0["path"] ?? "") + "\n" + ($0["diff"] ?? "") }.joined(separator: "\n\n")
@@ -914,8 +915,23 @@ private struct Workspace: View {
         check = CheckRequest(details: details, file: turn?.appliedFile, originalRequest: turn?.originalRequest)
     }
 
-    private func correct(_ file: String, output: String, originalRequest: String?) {
+    private func taskForFix(_ turn: Turn) -> InvestigationSheet.Saved? {
+        if let retry = turn.savedRetry { return retry }
+        guard let id = turn.sourceTask else { return nil }
+        return turns.last { $0.savedRetry?.source["liveRetry"] == id }?.savedRetry
+    }
+
+    private func requestFix(_ retry: InvestigationSheet.Saved, output: String = "") {
+        investigation = InvestigationDraft(text: retry.task.goal, task: true, output: output, saved: retry, fixingTask: true)
+    }
+
+    private func correct(_ file: String, output: String, originalRequest: String?, changeId: String? = nil) {
         clearEdit()
+        if let changeId, let applied = turns.first(where: { $0.isWrite && $0.changeId == changeId }),
+           let retry = taskForFix(applied) {
+            requestFix(retry, output: output)
+            return
+        }
         if file.contains("\n") {
             let goal = originalRequest ?? "Fix the reported failure while preserving unrelated work."
             investigation = InvestigationDraft(text: goal, task: true, output: output)
@@ -1032,7 +1048,10 @@ private struct Workspace: View {
             if let shared = result["evidence"], !shared.isEmpty { turns[index].shared = shared }
             if let activity = result["activity"] { turns[index].activity = activity }
             if let tail = result["activityTail"] { turns[index].activity += tail }
-            turns[index].retryTask = SavedTask.decode(result["retryTask"])
+            if let task = SavedTask.decode(result["retryTask"]), let scope = result["retryId"] {
+                turns[index].savedRetry = .init(task: task, live: scope)
+            }
+            turns[index].sourceTask = result["taskFiles"]
             if let key = result["taskEvidence"] { turns[index].taskEvidence = key }
             if let raw = result["excerpts"],
                let rows = try? JSONDecoder().decode([LookupResult].self, from: Data(raw.utf8)) {
@@ -1125,7 +1144,7 @@ private struct Workspace: View {
                                 }
                                 HStack {
                                     Button("Reuse excerpt…") {
-                                        correct(turn.appliedFile ?? "", output: turn.taskOutput, originalRequest: turn.originalRequest)
+                                        correct(turn.appliedFile ?? "", output: turn.taskOutput, originalRequest: turn.originalRequest, changeId: turn.changeId)
                                     }.disabled(busy || editingFile || !answer.isEmpty)
                                     Button("Forget excerpt") {
                                         if let index = turns.firstIndex(where: { $0.id == turn.id }) {
@@ -1182,9 +1201,10 @@ private struct Workspace: View {
                                             Button("Test project…") { reviewTests(turn) }
                                                 .disabled(busy || editingFile || !answer.isEmpty)
                                         }
-                                        Button("Request fix…") { evidence = EvidenceSelection(fixFile: file, originalRequest: turn.originalRequest) }
-                                            .disabled(busy || editingFile || !answer.isEmpty)
-                                            .help("Use output from a check you ran separately.")
+                                        Button("Request fix…") {
+                                            if let retry = taskForFix(turn) { requestFix(retry) }
+                                            else { evidence = EvidenceSelection(fixFile: file, originalRequest: turn.originalRequest) }
+                                        }.disabled(busy || editingFile || !answer.isEmpty)
                                     }
                                 }
                                 if let task = turn.task {
@@ -1258,17 +1278,21 @@ private struct Workspace: View {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                if let key = turn.taskEvidence, turn.id == latestTask, !active, turn.label != "Maintain" {
-                                    Button(turn.failure.isEmpty ? "Clarify task…" : "Retry proposal…") {
-                                        investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput, reuse: key, planRevision: turn.taskPlan)
-                                    }.disabled(busy || editingFile || !answer.isEmpty)
-                                    Text("Reuse earlier evidence or investigate the same files again.").font(.caption).foregroundStyle(.secondary)
-                                }
-                                if turn.label == "Task" && !active && turn.suggestedFile == nil {
-                                    Button(turn.taskEvidence == nil ? "Retry task…" : "Start fresh task…") {
-                                        investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput, planRevision: turn.taskPlan)
-                                    }.disabled(busy || editingFile || !answer.isEmpty)
-                                    Text("Review the task and choose a fresh scope.").font(.caption).foregroundStyle(.secondary)
+                                if !active && turn.appliedFile == nil && turn.label != "Maintain" {
+                                    if let retry = turn.savedRetry {
+                                        Button("Retry task…") {
+                                            investigation = InvestigationDraft(text: retry.task.goal, task: true, saved: retry)
+                                        }.disabled(busy || editingFile || !answer.isEmpty)
+                                    }
+                                    if let key = turn.taskEvidence, turn.id == latestTask {
+                                        Button("Clarify task…") {
+                                            investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput, reuse: key, planRevision: turn.taskPlan)
+                                        }.disabled(busy || editingFile || !answer.isEmpty)
+                                    } else if turn.label == "Task" && turn.savedRetry == nil && turn.suggestedFile == nil {
+                                        Button("Start fresh task…") {
+                                            investigation = InvestigationDraft(text: turn.message, task: true, planRevision: turn.taskPlan)
+                                        }.disabled(busy || editingFile || !answer.isEmpty)
+                                    }
                                 }
                             }
                         }
@@ -1678,7 +1702,7 @@ private struct Workspace: View {
             }
         }
         .sheet(isPresented: $conversations, onDismiss: refreshSavedThread) {
-            ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map { $0.savedRetry?.task ?? $0.retryTask }, draft: answer,
+            ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map { $0.savedRetry?.task }, draft: answer,
                                 active: threadNumber,
                                 threads: otherThreads.sorted { $0.value.number > $1.value.number }.map { ($0.key, $0.value.number, $0.value.title) },
                                 switchThread: { switchThread($0) }, openSaved: { revision, entry in
@@ -1789,7 +1813,7 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(saved: draft.saved, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion) { request in
+            InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion) { request in
                 investigation = nil
                 action = draft.discovery ? "Maintain" : draft.task ? "Task" : "Investigate"
                 answer = request.question
@@ -1808,7 +1832,7 @@ private struct Workspace: View {
                                       taskOutput: outcome.keepExcerpt ? (outcome.excerpt ?? "") : "",
                                       appliedFile: request.file, changeId: request.details["changeId"], progress: outcome.progress,
                                       originalRequest: request.originalRequest))
-                    if let output = outcome.excerpt { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
+                    if let output = outcome.excerpt { correct(request.file ?? "", output: output, originalRequest: request.originalRequest, changeId: request.details["changeId"]) }
                 }
             } else if let file = plan["comparison"], let revision = plan["revision"] {
                 PlanComparison(root: root, file: file, revision: revision, cargoCheck: plan["cargoCheck"], swiftCheck: plan["swiftCheck"]) { details in

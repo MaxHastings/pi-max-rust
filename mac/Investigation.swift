@@ -11,6 +11,7 @@ struct InvestigationDraft: Identifiable {
     var discovery = false
     var fromSuggestion = false
     var saved: InvestigationSheet.Saved?
+    var fixingTask = false
 }
 
 struct SnapshotPreview: View {
@@ -90,10 +91,20 @@ struct InvestigationSheet: View {
 
     struct Saved {
         let task: SavedTask
-        let revision: String
-        let entry: Int
+        let source: Fields
+
+        init(task: SavedTask, revision: String, entry: Int) {
+            self.task = task
+            source = ["historyRevision": revision, "entry": String(entry)]
+        }
+
+        init(task: SavedTask, live: String) {
+            self.task = task
+            source = ["liveRetry": live]
+        }
     }
     var saved: Saved? = nil
+    var fixingTask = false
     var history: Fields? = nil
     var replacement: Replacement? = nil
     let root: String
@@ -287,8 +298,7 @@ struct InvestigationSheet: View {
         }
         if let saved {
             guard let paths = try? JSONEncoder().encode(saved.task.paths) else { return }
-            input["historyRevision"] = saved.revision
-            input["entry"] = String(saved.entry)
+            input.merge(saved.source) { _, value in value }
             input["retryPaths"] = String(decoding: paths, as: UTF8.self)
             input["iterative"] = "yes"
         }
@@ -356,8 +366,8 @@ struct InvestigationSheet: View {
                 .help("Choose an unused .rs path under an existing src, tests, examples or benches folder. Counts as one draft.")
         }
         TextEditor(text: $question).font(.body).frame(height: fromSuggestion ? 148 : output.isEmpty ? 100 : 64).accessibilityLabel("Task description")
-        if !output.isEmpty {
-            Text("Check output · remove private details. Each request can include this excerpt.").bold()
+        if fixingTask || !output.isEmpty {
+            Text("Optional check output · remove private details. Each request can include this excerpt.").bold()
             TextEditor(text: $output).font(.callout.monospaced()).frame(height: 86).accessibilityLabel("Task check output")
         }
     }
@@ -445,9 +455,17 @@ struct InvestigationSheet: View {
             .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
+    private var title: String {
+        if fixingTask { return "Request a fix" }
+        if saved != nil { return "Retry task" }
+        if discovery { return "Maintain · Read-only investigation" }
+        if replacement != nil { return "Reconsider task" }
+        return task ? "Create task" : "Investigate"
+    }
+
     private var investigation: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(discovery ? "Maintain · Read-only investigation" : replacement != nil ? "Reconsider task" : task ? "Create task" : "Investigate").font(.title2.bold())
+            Text(title).font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
             if priorPlan != nil && review["prompt"] == nil {
                 Toggle("Include this saved plan in file suggestions and lookups", isOn: $includePlan)
@@ -527,8 +545,9 @@ struct InvestigationSheet: View {
                     }
                 }
             } else if let saved {
+                if fixingTask { Text("Edit the original task to describe what still needs work.") }
                 taskFields
-                Text("Review the saved input paths. Read current contents locally before deciding what to send. Earlier permissions, saved turns, new file destinations and check output are omitted.")
+                Text("Review the original paths. Read the current files locally before choosing what to send. No earlier turns or permissions carry over.")
                 ScrollView {
                     Text(verbatim: saved.task.inputSummary).font(.callout.monospaced())
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -600,7 +619,7 @@ struct InvestigationSheet: View {
                     }
                 }
             }
-        }.padding(22).frame(width: 735, height: review["iterative"] == "yes" ? 655 : output.isEmpty && review["draftScope"] == nil ? 510 : 590).disabled(reading).interactiveDismissDisabled()
+        }.padding(22).frame(width: 735, height: review["iterative"] == "yes" ? 655 : output.isEmpty && !fixingTask && review["draftScope"] == nil ? 510 : 590).disabled(reading).interactiveDismissDisabled()
     }
 }
 

@@ -589,7 +589,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         let mut targets = None;
         let mut rechecks = state.review.as_ref().map(edit::Review::unresolved_checks);
-        let reopening = input["retryPaths"].is_string();
+        let reopening = input.get("retryPaths").is_some() || input.get("liveRetry").is_some();
         let mut snapshot = if reopening {
             if previous.is_some()
                 || catalog.is_some()
@@ -604,8 +604,20 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             {
                 return Err("Start a new request to retry a saved task.".into());
             }
-            state.verify_project(&root)?;
-            let (files, limit) = history::read_task(&profile, &root, input)?;
+            let project = state.verify_project(&root)?;
+            let (files, limit) = if let Some(id) = input.get("liveRetry") {
+                if input.get("historyRevision").is_some() || input.get("entry").is_some() {
+                    return Err("Choose one task to retry.".into());
+                }
+                state
+                    .thread
+                    .retries
+                    .get(id.as_str().unwrap_or_default())
+                    .ok_or("Reopen the original thread to retry this task.")?
+                    .read(&root, project, input)?
+            } else {
+                history::read_task(&profile, &root, input)?
+            };
             targets = limit;
             files
         } else if let Some(id) = input["refresh"].as_str().filter(|id| !id.is_empty()) {
@@ -937,8 +949,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 Err(error) => json!({"error":error, "evidence":evidence, "activityTail":tail}),
             };
             if let Some(mut pending) = pending {
-                if let Some(retry) = pending.retry_task() {
-                    reply["retryTask"] = json!(retry);
+                if let Some((id, retry)) = pending.retry_task() {
+                    reply["retryTask"] = json!(json!(retry).to_string());
+                    reply["retryId"] = json!(id);
+                    state.thread.retries.insert(id.to_owned(), retry);
                 }
                 pending.rows.retain_completed();
                 if pending.snapshot.purpose != investigation::Purpose::Question

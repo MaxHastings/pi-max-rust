@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) struct Thread {
     pub conversation: Option<String>,
     pub last_task: Option<investigation::TaskRecord>,
+    // Retry metadata remains with its own thread. Keep no source or grants here.
+    pub retries: HashMap<String, super::history::SavedTask>,
     pub applied: HashMap<String, edit::Applied>,
     draft: String,
 }
@@ -37,11 +39,12 @@ fn next_id() -> String {
 }
 
 impl Session {
-    pub(super) fn verify_project(&self, root: &Path) -> Result<(), String> {
-        if self.threads.project.as_ref() != Some(&identity(root)?) {
+    pub(super) fn verify_project(&self, root: &Path) -> Result<(u64, u64), String> {
+        let current = identity(root)?;
+        if self.threads.project.as_ref() != Some(&current) {
             return Err("Project changed. Reopen the folder.".into());
         }
-        Ok(())
+        Ok((current.1, current.2))
     }
 
     pub(super) fn open_threads(&mut self, root: &Path) -> Result<&str, String> {

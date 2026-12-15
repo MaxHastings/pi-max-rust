@@ -27,14 +27,29 @@ struct Conversation {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SavedTask {
-    goal: String,
-    paths: Vec<String>,
+pub(super) struct SavedTask {
+    pub(super) goal: String,
+    pub(super) paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    targets: Option<Vec<usize>>,
+    pub(super) targets: Option<Vec<usize>>,
 }
 
 impl SavedTask {
+    pub(super) fn read(
+        &self,
+        root: &Path,
+        project: (u64, u64),
+        input: &Value,
+    ) -> Result<(super::investigation::Snapshot, Option<Vec<usize>>), String> {
+        let names: Vec<String> =
+            serde_json::from_str(input["retryPaths"].as_str().ok_or(STALE)?).map_err(|_| STALE)?;
+        if names != self.paths || !self.valid() {
+            return Err(STALE.into());
+        }
+        let snapshot = super::investigation::Snapshot::reopen(root, project, &names)?;
+        Ok((snapshot, self.targets.clone()))
+    }
+
     fn valid(&self) -> bool {
         let mut seen = std::collections::HashSet::new();
         !self.goal.trim().is_empty()
@@ -286,13 +301,7 @@ pub(super) fn read_task(
 ) -> Result<(super::investigation::Snapshot, Option<Vec<usize>>), String> {
     let history = History::open(profile, root)?;
     let retry = history.entry(input)?.retry.as_ref().ok_or(STALE)?;
-    let names: Vec<String> =
-        serde_json::from_str(input["retryPaths"].as_str().ok_or(STALE)?).map_err(|_| STALE)?;
-    if names != retry.paths {
-        return Err(STALE.into());
-    }
-    let snapshot = super::investigation::Snapshot::reopen(root, history.archive.project, &names)?;
-    Ok((snapshot, retry.targets.clone()))
+    retry.read(root, history.archive.project, input)
 }
 
 // Only explicitly selected turns become context. The title and saved draft

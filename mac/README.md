@@ -383,8 +383,12 @@ with a recognized final task line. Edit the description and select folders
 as for Investigate. Read locally prepares a preview. Allow and propose
 authorizes the bounded investigation above. By default Qwen can suggest one file
 and focus line by number only after receiving that nonblank line. The suggestion
-may still be wrong. If no draft is available, Retry task reopens the description. Select
-the scope again and review before sharing. Explain evidence sends a
+may still be wrong. **Retry task** reopens the wording and original list
+of files in the same thread, even after working on a later task. Check the
+list, read current files locally, and review before sharing. Earlier edit
+limits still apply. The retry starts without earlier turns, plan, check
+output or permission to create files. Use **Create task** to choose a
+different scope. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
 For work that crosses files, choose **Allow a related change** before
@@ -478,7 +482,7 @@ this point. Revisiting an earlier task never restores drafting consent.
 
 If the latest task with usable excerpts needs a different goal, choose
 **Clarify task** on that turn. If the task failed after receiving evidence,
-**Retry proposal** can reuse only rows from completed requests, even if the
+a clarification can reuse only rows from completed requests, even if the
 last reply was malformed. Unfinished lookups stay out of the request. If the original task used
 a plan, review the same plan again or deselect it. If the plan has changed,
 Native refuses to substitute the new version. Omit the plan or reopen
@@ -694,7 +698,7 @@ Review the task and trim the check output to at most 2,400 bytes. Choose
 folders and extensions, then Read locally. No path in a log grants access.
 Allow and propose can send the reviewed excerpt on every lookup in this
 task. Matching Rust declaration names can use words from the excerpt.
-Retry task requires a new scope. Draft edit attaches the same excerpt
+A retry needs fresh permission. Draft edit attaches the same excerpt
 to the proposed target. Check the fresh source and remove the attachment
 if needed before reviewing the edit request. Cancel before sharing to
 return to the original edit draft.
@@ -875,9 +879,14 @@ projects. Concurrent external writes or path swaps during the final check
 and replacement remain a race. Native writers on Unix take a short advisory
 lock on the parent folder. This cannot constrain other editors.
 
-If a check run outside Native fails, save its plain
-text output in a visible project file under 1 MiB. Choose Request fix on
-the applied turn and enter the log path. Read locally previews the last
+On an applied task with retry details, **Request fix** opens the original
+task for editing. Describe the problem and optionally paste a short check
+excerpt. The same file list and edit limits apply after reading fresh
+copies. Choosing an excerpt from a linked Cargo run opens the same task
+with that excerpt. Remove private details before sharing.
+
+For a standalone edit, you can save plain check output in a visible
+project file under 1 MiB. Choose **Request fix** and enter the log path. Read locally previews the last
 ten lines. Use Line range if the failure is earlier or the output contains
 private details. Native cannot establish when, how or against which version
 the check ran.

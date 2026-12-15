@@ -3510,7 +3510,7 @@ fn retry_keeps_read_only_context_but_requires_a_new_grant() {
     let grant = pending
         .restrict_draft(&mut prompt, &original, "[2]")
         .unwrap();
-    let retry: Value = serde_json::from_str(&pending.retry_task().unwrap()).unwrap();
+    let retry = json!(pending.retry_task().unwrap().1);
     assert_eq!(retry["targets"], json!([2]));
     assert_eq!(retry["paths"], json!(["a.rs", "b.rs"]));
     let record = pending.into_record();
@@ -3534,6 +3534,59 @@ fn retry_keeps_read_only_context_but_requires_a_new_grant() {
         .unwrap()
         .contains("ONLY file numbers [2]"));
     assert!(dispatch(&json!({"op":"restrict_draft","scope":result["draftScope"],"prompt":result["prompt"],"targets":"[1,2]"})).is_err());
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    *SESSION.lock().unwrap() = Session::default();
+}
+
+#[test]
+fn prior_turn_retry_is_thread_bound_and_reopens_only_the_displayed_inputs() {
+    use crate::desktop::{dispatch, tests::DISPATCH_TEST, Session, SESSION};
+    let _guard = DISPATCH_TEST.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn context() {}").unwrap();
+    fs::write(root.join("b.rs"), "fn target() {}").unwrap();
+    let (mut pending, mut prompt, scope) = iterative_task(&root, true);
+    let grant = pending.restrict_draft(&mut prompt, &scope, "[2]").unwrap();
+    let (id, retry) = pending.retry_task().unwrap();
+    let paths = json!(retry.paths).to_string();
+    let (a, b) = {
+        let mut state = SESSION.lock().unwrap();
+        *state = Session::default();
+        let current = state.open_threads(&root).unwrap().to_owned();
+        state.thread.retries.insert(id.to_owned(), retry);
+        let next = state
+            .switch_thread(&json!({"root":root,"current":current,"target":"new","draft":""}))
+            .unwrap();
+        (current, next["thread"].clone())
+    };
+    let request = json!({"op":"snapshot","root":root,"scope":"","purpose":"task","answer":"Follow up",
+        "refresh":"","carry":"","iterative":"yes","liveRetry":id,"retryPaths":paths});
+    assert!(dispatch(&request).is_err());
+    SESSION
+        .lock()
+        .unwrap()
+        .switch_thread(&json!({"root":root,"current":b,"target":a,"draft":"other"}))
+        .unwrap();
+    for (key, value) in [
+        ("retryPaths", json!("[\"b.rs\",\"a.rs\"]")),
+        ("entry", json!("1")),
+        ("liveRetry", json!("wrong")),
+        ("carry", json!(id)),
+        ("iterative", json!("no")),
+    ] {
+        let mut changed = request.clone();
+        changed[key] = value;
+        assert!(dispatch(&changed).is_err());
+    }
+    fs::write(root.join("a.rs"), "fn fresh() {}").unwrap();
+    fs::write(root.join("c.rs"), "fn unrelated() {}").unwrap();
+    let result = dispatch(&request).unwrap();
+    assert_eq!(result["targetNames"], "b.rs");
+    assert_eq!(result["canAdd"], "no");
+    assert!(result["files"].as_str().unwrap().contains("fresh"));
+    assert!(!result.to_string().contains("unrelated"));
+    assert_ne!(result["draftScope"], grant["draftScope"]);
     dispatch(&json!({"op":"cancel"})).unwrap();
     *SESSION.lock().unwrap() = Session::default();
 }
