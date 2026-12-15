@@ -31,7 +31,18 @@ fn activity_label(status: &str) -> &str {
     }
 }
 
-pub(super) fn instructions(limit: usize) -> String {
+pub(super) fn instructions(limit: usize, files: &[(String, String)]) -> String {
+    let has = |ext: &str| files.iter().any(|(name, _)| name.ends_with(ext));
+    let checks = match (has(".rs"), has(".swift")) {
+        (false, false) => "",
+        (true, false) => {
+            r#" You can suggest "check":"library" for Cargo library tests or "check":"project" for project tests."#
+        }
+        (false, true) => r#" You can suggest "check":"swift" for compilation."#,
+        (true, true) => {
+            r#" You can suggest "check":"library" or "check":"project" for Cargo, or "check":"swift" for compilation."#
+        }
+    };
     let targets = if limit > 1 {
         format!("up to {limit} approved files")
     } else {
@@ -45,7 +56,7 @@ Edit a file by replacing ranges from a current read. Example for file 2 version 
 {{"edit":2,"version":0,"spans":[{{"first":7,"last":8,"lines":["    example();","    return;"]}},{{"first":12,"last":12,"lines":[]}}]}}
 Use the file number and version shown with the read. Use absolute line numbers starting at 1, both ends inclusive. Ranges must not overlap. Only lines in current reads are editable. Use one string per replacement line with indentation. To insert, include an adjacent original line and repeat it in the replacement. A successful edit increments that file's version. Use refreshed reads for the new version when available. Request any missing lines.
 When complete, submit for human review with {{"finish":"what changed, why, and how to verify"}}. You can put this same "finish" field inside the final edit instead. Leave it out to inspect the diff or keep working. Include tests where useful.
-On submission, request the most useful first check for the staged code by adding "check":"library" (Cargo library tests), "check":"project" (including integration tests) or "check":"swift" (Swift compilation). Example: {{"finish":"Changed the parser and added a regression test. Verify the boundary case.","check":"library"}}. This suggests a check for review. Only Native confirms which checks ran. For mixed Rust and Swift drafts explain what to check on both sides.
+Only Native confirms which checks ran.{checks}
 If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
     )
 }
@@ -595,7 +606,7 @@ impl Work<'_> {
                         })
                     });
                 let Some(choice) = choice else {
-                    return Ok(Stage::Rejected("Edit rejected · New file unavailable. Choose an unused Rust basename beside a listed Rust source in src/ or tests/.".into()));
+                    return Ok(Stage::Rejected("Edit rejected · New file unavailable. Choose an unused name beside a listed source in a subfolder with the same extension. Rust requires src/ or tests/.".into()));
                 };
                 choice
             }
@@ -800,7 +811,7 @@ impl Pending {
         let initial = details["prompt"].as_str().ok_or("Missing request.")?;
         let prompt = format!(
             r#"{initial}
-The engineer reserved one new Rust source, file {number} at {}. It counts toward the draft file limit. To draft it, return one JSON object {{"create":"complete Rust source with JSON-escaped newlines"}} without a path or Markdown. No read is needed to create this file. As with edit, include finish to submit it immediately for review. Once staged, read file {number} and use edit for further changes. Other files still require reads."#,
+The engineer reserved one new source, file {number} at {}. It counts toward the draft file limit. To draft it, return one JSON object {{"create":"complete source with JSON-escaped newlines"}} without a path or Markdown. No read is needed to create this file. As with edit, include finish to submit it immediately for review. Once staged, read file {number} and use edit for further changes. Other files still require reads."#,
             json!(name)
         );
         if prompt.len() > super::MAX_PROMPT {

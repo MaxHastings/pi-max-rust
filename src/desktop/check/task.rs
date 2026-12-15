@@ -657,6 +657,27 @@ mod tests {
                 && !existing.status().contains("Exited successfully")
         );
 
+        let mut with_helper = start(true);
+        let helper = [
+            super::super::replacement(src, "let order = 0", "let order = expectedOrder()"),
+            Replacement {
+                path: "ui/Helper.swift",
+                original: None,
+                proposed: "func expectedOrder() -> Int { 2 }",
+            },
+        ];
+        assert!(with_helper
+            .run(&helper, deadline, |_| true)
+            .unwrap()
+            .is_none());
+        assert!(
+            with_helper.status().contains("Swift test")
+                && with_helper.status().contains("Exited successfully"),
+            "{}",
+            with_helper.status()
+        );
+        assert!(!root.join("ui/Helper.swift").exists());
+
         let mut broken_app = start(true);
         let broken = [
             super::super::replacement(
@@ -825,6 +846,67 @@ mod tests {
             .run(&[rust, swift], Instant::now(), |_| panic!("unapproved"))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn new_swift_checks_bind_the_module_and_absence_but_never_a_different_input() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("ui/tests")).unwrap();
+        let names = ["ui/List.swift".to_owned(), "ui/tests/Run.swift".to_owned()];
+        for name in &names {
+            std::fs::write(root.join(name), "known").unwrap();
+        }
+        let before = Proposal::swift_task(&root, "check", &names, &[], None)
+            .unwrap()
+            .digest();
+        let fresh = |path| Replacement {
+            path,
+            original: None,
+            proposed: "struct Title {}",
+        };
+        let run = |path| {
+            Proposal::swift_task(
+                &root,
+                "check",
+                &names,
+                &[fresh(path)],
+                Some((&before, None)),
+            )
+        };
+        let path = "ui/Title.swift";
+        let copy = run(path).unwrap();
+        assert_eq!(copy.files[path], b"struct Title {}");
+        assert!(!copy.files.contains_key(&names[1]));
+        let with_program = Proposal::swift_task(
+            &root,
+            "check",
+            &names,
+            &[fresh(path)],
+            Some((&before, Some(&names[1]))),
+        )
+        .unwrap();
+        assert_eq!(with_program.original_digest(&[fresh(path)]), before);
+        assert_eq!(
+            copy.digest(),
+            Proposal::swift(&root, "manual", &[fresh(path)])
+                .unwrap()
+                .digest()
+        );
+        assert!(run("ui/tests/Title.swift").is_ok());
+        for wrong in [
+            "ui/run.swift",
+            "ui/tests/List.swift",
+            "ui/Title.ts",
+            "ui/List.swift",
+            "ui/../Title.swift",
+        ] {
+            assert!(run(wrong).is_err(), "{wrong}");
+        }
+        std::fs::create_dir(root.join("another")).unwrap();
+        assert!(run("another/Title.swift").is_err());
+        std::fs::write(root.join(path), "appeared").unwrap();
+        assert!(run(path).is_err());
     }
 
     #[test]

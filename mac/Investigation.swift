@@ -211,10 +211,13 @@ struct InvestigationSheet: View {
         return testPreview
     }
 
-    private var hasRust: Bool {
-        cargoProject && files.compactMap(\.first).contains { $0.hasSuffix(".rs") && isCargoInput($0) }
+    private var editablePaths: [String] {
+        review["targetNames"]?.components(separatedBy: "\n") ?? files.compactMap(\.first)
     }
-    private var hasSwift: Bool { files.contains { $0.first?.hasSuffix(".swift") == true } }
+    private var hasRust: Bool {
+        cargoProject && editablePaths.contains { $0.hasSuffix(".rs") && isCargoInput($0) }
+    }
+    private var hasSwift: Bool { editablePaths.contains { $0.hasSuffix(".swift") } }
     private var defaultChecks: String { hasRust ? (hasSwift ? "both" : "cargo") : "swift" }
 
     private func previewTests(_ enabled: Bool, checks: String? = nil, run: Bool = false) {
@@ -271,7 +274,10 @@ struct InvestigationSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Text("Up to \(tests["rounds"] ?? "0") rounds, including automatic checks near the limit. Keeps up to \(tests["runs"] ?? "0") sandboxed copies. Only use trusted projects. Until the last round, Qwen can receive 2,160 bytes per failed command, including data outside the read list. Only Apply changes your project.")
+                if namingSource || review["newSource"] != nil {
+                    Text("Checks can compile the new code. Cargo or a Swift test can run it on a copy.").bold()
+                }
+                Text("Checks skip the whole draft if a file is unsupported. Up to \(tests["rounds"] ?? "0") rounds, including automatic checks near the limit. Keeps up to \(tests["runs"] ?? "0") sandboxed copies. Only use trusted projects. Until the last round, Qwen can receive 2,160 bytes per failed command, including data outside the read list. Only Apply changes your project.")
                     .fixedSize(horizontal: false, vertical: true)
             }.font(.callout)
         }
@@ -631,9 +637,9 @@ struct InvestigationSheet: View {
         if continuing {
             if !newSource.isEmpty { Text(verbatim: "New file · " + newSource) }
         } else if iterative || history != nil || saved != nil {
-            TextField("Optional new Rust file, e.g. tests/navigation.rs", text: $newSource)
-                .accessibilityLabel("New Rust source path")
-                .help("Choose an unused .rs path under an existing src, tests, examples or benches folder. Counts as one draft.")
+            TextField("Optional path for one new source file", text: $newSource)
+                .accessibilityLabel("New source path")
+                .help("Choose an unused source name in an existing project subfolder. Rust requires src, tests, examples or benches.")
         }
         TextEditor(text: $question).font(.body).frame(height: fromSuggestion ? 148 : output.isEmpty ? 100 : 64).accessibilityLabel("Task description")
         if fixingTask || !output.isEmpty {
@@ -893,7 +899,7 @@ struct InvestigationSheet: View {
                     Toggle("Retry once", isOn: $retryInterrupted)
                         .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
                     if let scope = review["creationScope"], scope == review["draftScope"] {
-                        Toggle("Allow one new .rs file", isOn: Binding(get: { namingSource }, set: { creationScope = $0 ? scope : nil }))
+                        Toggle("Allow one new file", isOn: Binding(get: { namingSource }, set: { creationScope = $0 ? scope : nil }))
                     }
                     Spacer()
                     testOptions
@@ -902,9 +908,8 @@ struct InvestigationSheet: View {
                             .help("Choose editable files. By default Qwen may draft changes to any listed source.")
                     }
                 }.font(.callout)
-                if namingSource {
-                    Text("Qwen can check names and draft one file beside a listed Rust source in src/ or tests/. Only Apply creates it." +
-                         (tests.isEmpty || tests["selected"] == "swift" ? "" : " Cargo may execute the new code on a copy."))
+                if namingSource, let types = review["creationTypes"] {
+                    Text("Qwen can check names and draft one file beside a listed source in a subfolder, with the same extension (\(types)). Only Apply creates it.")
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 testDetails

@@ -65,6 +65,13 @@ pub(super) fn folder(root: &Path, name: &str) -> Result<String, String> {
     ))
 }
 
+// Source types eligible for a new draft. Discovery can also include
+// documentation, build settings and scripts without granting creation.
+pub(super) fn code_extension(ext: &str) -> bool {
+    "rs swift c cc cpp h hpp m mm go py java kt js mjs cjs jsx ts mts cts tsx vue css html rb cs php scala zig lua"
+        .split_whitespace().any(|code| code == ext)
+}
+
 pub(super) fn valid_extension(suffix: &str) -> bool {
     !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
 }

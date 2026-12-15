@@ -527,25 +527,28 @@ working on the other. Each request can include the goal, the approved
 attachments, source lines, current diffs and local Rust or JSON parse
 results. A parser cannot verify behavior.
 
-For a fresh task across files, **Allow one new .rs file** lets Qwen
-choose a name alongside a listed Rust source under src/ or tests/.
-Qwen may check whether a proposed name is available. It cannot read
-the contents of an unlisted file. The new draft counts toward the
-same limit. **Start & check** with Cargo can execute this new code on a
-copy. Limiting edits removes the naming option. The permission expires
-with the task. Continuing from drafts keeps just the proposed path.
+For a fresh task across files, **Allow one new file** lets Qwen choose
+one unused name beside a listed source in a project subfolder. The new
+file must have the same lowercase extension. The preview lists eligible
+types, including Swift, Python, JavaScript and TypeScript when present.
+Rust siblings require src/ or tests/. Names use letters, digits and
+underscores before the extension. Qwen can check availability but cannot
+read the contents of unlisted files. Limiting edits removes this option.
+Permission expires with the task. Continuing keeps just the proposed path.
 
-To choose the path yourself, enter an unused relative path
-in **New Rust source path** before reading the snapshot. Use an existing
-folder under src, tests, examples or benches. The destination must end
-in .rs. No directories are created. The path is sent with the task.
-Qwen can propose contents there or edit a selected file. Enable **Allow edits across files**
-to include changes to existing files in the same draft. The new file counts toward the
-same limit. A local syntax check runs on the draft. An integration test
-under tests/ defaults to Project tests in the check preview.
+To specify the path yourself, use **New source path** before reading the
+snapshot. Choose an existing subfolder. For Rust, choose a path under
+src, tests, examples or benches. No directories are created. The path
+is sent with the task. A new file counts toward the draft limit.
+
+**Start & check** can compile new Swift sources beside approved module
+inputs and run them with an approved Swift test. Cargo can execute new
+Rust code on its copy. A new file cannot replace an existing input.
+Other languages have diff review and Apply. If the selected tools cannot
+cover every changed file, automatic checks skip the whole draft.
 
 Review the new file and any related edit together. The draft is included
-in approved proposal copies. Only Apply can create the file in your
+in compatible check copies. Only Apply can create the file in your
 project. It refuses an occupied path, including a link. When a change creates a file,
 Native creates it first and then replaces the existing files.
 A partial save can leave just the new file in place. Inspect any recovery

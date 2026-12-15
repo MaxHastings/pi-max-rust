@@ -38,8 +38,8 @@ pub(in crate::desktop) struct Catalog {
 }
 
 fn source(ext: &str) -> bool {
-    "rs swift c cc cpp h hpp m mm go py java kt js mjs cjs jsx ts mts cts tsx vue css html rb sh cs php scala zig lua sql md toml"
-        .split_whitespace().any(|s| ext.eq_ignore_ascii_case(s))
+    let ext = ext.to_ascii_lowercase();
+    evidence::code_extension(&ext) || matches!(ext.as_str(), "sh" | "sql" | "md" | "toml")
 }
 
 pub(super) enum Filter<'a> {

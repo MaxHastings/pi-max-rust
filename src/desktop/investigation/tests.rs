@@ -3771,6 +3771,64 @@ fn restricted_reads_grant_only_the_lines_actually_shown() {
 }
 
 #[test]
+fn a_python_task_can_propose_a_helper_but_only_apply_writes_it() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("service")).unwrap();
+    fs::write(root.join("service/app.py"), "price = 10\n").unwrap();
+    let mut snapshot = Snapshot::read(&root, "service", "py", None).unwrap();
+    snapshot.purpose = Purpose::Task;
+    snapshot.allow_related = true;
+    snapshot.draft_set = true;
+    let goal = "Add a helper for the existing price";
+    let mut details = snapshot.preview_mode(goal, "", true).unwrap();
+    let mut task = Pending::new(
+        snapshot,
+        Evidence::default(),
+        &mut details,
+        root.clone(),
+        goal,
+        "",
+        String::new(),
+    );
+    task.offer_source_name(&mut details);
+    assert_eq!(details["creationTypes"], "py");
+    let preview = details["prompt"].as_str().unwrap();
+    assert!(!preview.contains("Cargo") && !preview.contains("Swift"));
+    let scope = details["draftScope"].as_str().unwrap();
+    let mut prompt = details["prompt"].as_str().unwrap().to_owned();
+    task.approve_source_name(scope, &mut prompt).unwrap();
+    let mut replies = [
+        LOOK,
+        r#"{"create":"wrong","destination":{"beside":1,"name":"price.ts"}}"#,
+        r#"{"create":"price = 10","destination":{"beside":1,"name":"prices.py"}}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["from .prices import price"]}]}"#,
+        FINISH,
+    ].into_iter();
+    let (mut fields, review) = task
+        .run(&prompt, scope, |_, _, _| Ok(replies.next().unwrap().into()))
+        .unwrap();
+    let review = review.unwrap();
+    assert_eq!(fields["newSource"], "service/prices.py");
+    assert!(!root.join("service/prices.py").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("service/app.py")).unwrap(),
+        "price = 10\n"
+    );
+    fields["approveAll"] = json!("yes");
+    review.apply(&fields).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("service/prices.py")).unwrap(),
+        "price = 10\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("service/app.py")).unwrap(),
+        "from .prices import price\n"
+    );
+    assert!(!root.join("service/price.ts").exists());
+}
+
+#[test]
 fn a_task_can_name_one_sibling_only_after_current_explicit_approval() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path().canonicalize().unwrap();

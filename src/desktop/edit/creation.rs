@@ -1,4 +1,4 @@
-//! A new target names an absent Rust source under an existing, pinned
+//! A new target names an absent source under an existing, pinned
 //! directory. A task can grant a basename choice beside a reviewed source.
 use super::{Candidate, Edit, Review, WorkspacePin, EDIT_CAP};
 use crate::desktop::evidence;
@@ -8,7 +8,32 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 const UNAVAILABLE: &str =
-    "Choose an unused .rs path below an existing src, tests, examples or benches folder.";
+    "Choose an unused source path in an existing project subfolder. Rust files belong in src, tests, examples or benches.";
+
+// New sources require a subfolder. Keep existing Rust paths restorable.
+// A named Rust sibling has a narrower scope than a user-specified path.
+fn source_type(name: &str, sibling: bool) -> Option<&str> {
+    let (parent, leaf) = name.rsplit_once('/')?;
+    let (stem, ext) = leaf.rsplit_once('.')?;
+    if stem.is_empty()
+        || !evidence::code_extension(ext)
+        || name.matches('/').count() > 12
+        || (ext != "rs"
+            && parent
+                .split('/')
+                .any(|dir| matches!(dir, "node_modules" | "vendor" | "build" | "dist")))
+    {
+        return None;
+    }
+    if ext == "rs" {
+        match parent.split('/').next()? {
+            "src" | "tests" => (),
+            "examples" | "benches" if !sibling => (),
+            _ => return None,
+        }
+    }
+    Some(ext)
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Pin {
@@ -38,11 +63,7 @@ impl Pin {
     fn absent(root: &Path, name: &str) -> Result<Self, String> {
         evidence::check_path(name)?;
         let (parent, leaf) = name.rsplit_once('/').ok_or(UNAVAILABLE)?;
-        if !matches!(
-            name.split('/').next(),
-            Some("src" | "tests" | "examples" | "benches")
-        ) || name.matches('/').count() > 12
-            || !leaf.ends_with(".rs")
+        if source_type(name, false).is_none()
             || !super::displayable(name)
             || root.canonicalize().as_deref().ok() != Some(root)
         {
@@ -65,12 +86,7 @@ impl Pin {
 
 impl Edit {
     pub(in crate::desktop) fn sibling_parent(root: &Path, source: &str) -> Option<(u64, u64)> {
-        if !source.ends_with(".rs")
-            || !matches!(source.split('/').next(), Some("src" | "tests"))
-            || source.matches('/').count() > 12
-        {
-            return None;
-        }
+        source_type(source, true)?;
         let folder = evidence::directory(root, source.rsplit_once('/')?.0).ok()?;
         let meta = folder.symlink_metadata().ok()?;
         meta.is_dir().then(|| (meta.dev(), meta.ino()))
@@ -84,8 +100,9 @@ impl Edit {
         name: &str,
         goal: &str,
     ) -> Option<(String, Self)> {
-        let stem = name.strip_suffix(".rs")?;
-        if stem.is_empty()
+        let (stem, ext) = name.rsplit_once('.')?;
+        if ext != source_type(source, true)?
+            || stem.is_empty()
             || name.len() > 128
             || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             || Self::sibling_parent(root, source) != Some(parent)
@@ -209,6 +226,43 @@ impl Prepared<'_> {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn new_siblings_stay_in_the_listed_language_and_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let meta = root.metadata().unwrap();
+        let project = (meta.dev(), meta.ino());
+        fs::create_dir(root.join("ui")).unwrap();
+        let source = "ui/Order.tsx";
+        fs::write(root.join(source), "export const order = 1").unwrap();
+        let pin = Edit::sibling_parent(&root, source).unwrap();
+        let choose = |name| Edit::new_sibling(&root, project, source, pin, name, "add a test");
+        for name in [
+            "Order.tsx",
+            "../bad.tsx",
+            ".hidden.tsx",
+            "test.py",
+            "test.sh",
+            "test.rs",
+            "test.TSX",
+        ] {
+            assert!(choose(name).is_none(), "{name}");
+        }
+        for path in [
+            "App.swift",
+            "lib.py",
+            "ui/build.sh",
+            "ui/private.toml",
+            "ui/example.rs",
+        ] {
+            assert!(Edit::sibling_parent(&root, path).is_none(), "{path}");
+        }
+        assert_eq!(choose("OrderTest.tsx").unwrap().0, "ui/OrderTest.tsx");
+        fs::rename(root.join("ui"), root.join("old")).unwrap();
+        fs::create_dir(root.join("ui")).unwrap();
+        assert!(choose("OrderTest.tsx").is_none());
+    }
 
     #[test]
     fn new_source_requires_an_absent_pinned_target_and_never_clobbers_a_late_file() {

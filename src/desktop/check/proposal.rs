@@ -91,7 +91,7 @@ impl Proposal {
                 paths.push(name);
             }
         }
-        Self::read_inputs(root, paths, changes)
+        Self::read_inputs(root, paths, changes, ".rs")
     }
 
     // Read peers of the app files. Include only explicitly proposed test
@@ -116,6 +116,11 @@ impl Proposal {
         } else {
             parent
         };
+        let creating = |path: &str| {
+            changes
+                .iter()
+                .any(|c| c.original.is_none() && c.path == path)
+        };
         let mut paths = Vec::new();
         for &target in targets {
             evidence::check_path(target)?;
@@ -131,7 +136,9 @@ impl Proposal {
                 if !matches!(child, Some("tests" | "Tests")) {
                     return Err("Check Swift files in one folder and proposed files directly under its tests folder.".into());
                 }
-                paths.push(target.to_owned());
+                if !creating(target) {
+                    paths.push(target.to_owned());
+                }
             }
         }
         let folder = evidence::directory(root, parent)?;
@@ -163,11 +170,25 @@ impl Proposal {
         }
         if targets
             .iter()
-            .any(|&target| !paths.iter().any(|p| p == target))
+            .any(|&target| !creating(target) && !paths.iter().any(|p| p == target))
         {
             return Err("Swift target missing from the folder.".into());
         }
-        Self::read_inputs(root, paths, changes)
+        // The compiler and standalone linker both name objects by stem.
+        // A new source must not shadow a different module or test input.
+        for new in changes.iter().filter(|c| c.original.is_none()) {
+            let leaf = Path::new(new.path)
+                .file_name()
+                .ok_or("Missing Swift filename.")?;
+            if paths.iter().any(|p| {
+                Path::new(p)
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(leaf))
+            }) {
+                return Err("Use a different filename for the new Swift source.".into());
+            }
+        }
+        Self::read_inputs(root, paths, changes, ".swift")
     }
 
     pub fn swift(root: &Path, id: &str, changes: &[Replacement<'_>]) -> Result<Self, String> {
@@ -188,7 +209,17 @@ impl Proposal {
         approved: Option<(&str, Option<&str>)>,
     ) -> Result<Self, String> {
         let targets: Vec<_> = scope.iter().map(String::as_str).collect();
-        if changes.iter().any(|c| !targets.contains(&c.path)) {
+        // Approval binds all existing inputs. One absent Swift sibling
+        // may be staged beside a listed source without reading a new path.
+        if changes.iter().any(|c| {
+            if c.original.is_some() {
+                !targets.contains(&c.path)
+            } else {
+                !targets
+                    .iter()
+                    .any(|p| Path::new(p).parent() == Path::new(c.path).parent())
+            }
+        }) {
             return Err("Swift draft outside the approved module.".into());
         }
         let files = Self::swift_inputs(root, &targets, changes, false)?;
@@ -249,6 +280,7 @@ impl Proposal {
         root: &Path,
         paths: Vec<String>,
         changes: &[Replacement<'_>],
+        new_suffix: &str,
     ) -> Result<BTreeMap<String, Vec<u8>>, String> {
         // Only locally discovered paths can be opened. Every replacement
         // must match one distinct input before a preview can be issued.
@@ -257,6 +289,10 @@ impl Proposal {
             if pending.insert(change.path, change).is_some() {
                 return Err("Duplicate proposal target.".into());
             }
+        }
+        let additions = changes.iter().filter(|c| c.original.is_none()).count();
+        if additions > 1 || paths.len() + additions > 512 {
+            return Err(TOO_LARGE.into());
         }
         let mut remaining = LIMIT;
         let mut files = BTreeMap::new();
@@ -288,7 +324,7 @@ impl Proposal {
             files.insert(name, bytes);
         }
         for (name, change) in pending {
-            if change.original.is_some() || !name.ends_with(".rs") {
+            if change.original.is_some() || !name.ends_with(new_suffix) {
                 return Err("A proposed file is outside the inputs for this check.".into());
             }
             // Revalidate the approved new target before staging its bytes.

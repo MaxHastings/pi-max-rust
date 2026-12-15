@@ -44,9 +44,11 @@ With a model configured, start in the conversation.
 ### What still needs review
 
 A task can inspect up to 192 listed sources and draft up to six files.
-It works within a time and request budget. With an additional choice
-it can name one new Rust file beside a listed Rust source. Qwen has no
-general shell. A failed request can leave an unfinished proposal.
+It works within a time and request budget. **Allow one new file** lets
+Qwen name a source beside a listed file of the same type in a subfolder.
+Built-in checks support Rust and Swift. Other languages have diff review
+and Apply. Qwen has no general shell. A failed request can leave an
+unfinished proposal.
 **Continue task** starts from those drafts with fresh permissions.
 After a pause, verify the current checks again before applying.
 

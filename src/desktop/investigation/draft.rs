@@ -16,7 +16,7 @@ use std::time::Instant;
 
 pub(super) const DRAFT_REQUESTS: usize = 5;
 const CREATE_RULE: &str = r#"
-If useful, you may propose ONE new Rust file alongside a listed .rs file under src/ or tests/. It counts toward the same file limit. Use {"create":"complete source with JSON-escaped newlines","destination":{"beside":file_number,"name":"example.rs"}}. Choose an unused basename of ASCII letters, digits and underscores ending in .rs. No paths. Once staged use read and edit with the assigned number. You can include finish to submit it."#;
+You may draft ONE new source beside a listed file in a subfolder (Rust only in src/ or tests/). Use the same extension. Choose an unused name with ASCII letters, digits and underscores before the extension. No paths. Use {"create":"complete source","destination":{"beside":file_number,"name":"stem.ext"}}. It counts toward the file limit. Include finish or revise using the new file number."#;
 pub(super) const GROUPS: &str = "For independent lookups return up to four JSON objects, one per line. They share one result budget.";
 const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":["find","literal"]} or {"lookup":["read",file_number,first_line]}. Only reads of the target extend editable lines. Return {"blocked":"reason"} if you cannot support the change. Files [number,path,line_count]:"#;
 
@@ -171,7 +171,7 @@ impl Pending {
                 .is_none_or(|draft| draft.new_source.is_none())
         {
             return Err(
-                "The original inputs were read-only. Select a new Rust file or start a new task."
+                "The original inputs were read-only. Select a new source file or start a new task."
                     .into(),
             );
         }
@@ -284,13 +284,24 @@ impl Pending {
             }
         }
         if !draft.sibling_parents.is_empty() {
+            let extensions: std::collections::BTreeSet<_> = draft
+                .sibling_parents
+                .keys()
+                .filter_map(|n| {
+                    self.snapshot.files[n - 1]
+                        .0
+                        .rsplit_once('.')
+                        .map(|(_, ext)| ext)
+                })
+                .collect();
+            details["creationTypes"] = json!(extensions.into_iter().collect::<Vec<_>>().join(", "));
             details["creationRule"] = json!(CREATE_RULE);
             details["creationScope"] = json!(draft.scope);
         }
     }
 
     pub fn approve_source_name(&mut self, scope: &str, prompt: &mut String) -> Result<(), String> {
-        let invalid = "Review the new Rust file permission again.";
+        let invalid = "Review the new file permission again.";
         let draft = self.draft.as_mut().ok_or(invalid)?;
         if draft.scope != scope
             || draft.sibling_parents.is_empty()
