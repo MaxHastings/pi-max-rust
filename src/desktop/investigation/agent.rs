@@ -316,15 +316,30 @@ impl Work<'_> {
         if !(1..=4).contains(&actions.len()) {
             return Err("Choose one to four lookups.".into());
         }
-        let mut summaries = Vec::new();
-        for action in actions {
+        // Give short results only the space they need, even when the
+        // longest read is first. A probe is local and never grants edits.
+        let lookup = |action: &[Value], limit| {
             let mut rows = Evidence::default();
-            let (result, summary) = Snapshot::lookup_with_limit(
-                &self.files,
-                action,
-                &mut rows,
-                RESULT / actions.len(),
-            )?;
+            let (text, summary) =
+                Snapshot::lookup_with_limit(&self.files, action, &mut rows, limit)?;
+            Ok::<_, String>((text, summary, rows))
+        };
+        let mut results = actions
+            .iter()
+            .map(|a| lookup(a, RESULT))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut order: Vec<_> = (0..actions.len()).collect();
+        order.sort_by_key(|&i| results[i].0.len());
+        let mut remaining = RESULT;
+        for (slot, i) in order.into_iter().enumerate() {
+            let share = remaining / (actions.len() - slot);
+            if results[i].0.len() > share && actions.len() > 1 {
+                results[i] = lookup(&actions[i], share)?;
+            }
+            remaining = remaining.saturating_sub(results[i].0.len());
+        }
+        let mut summaries = Vec::new();
+        for (action, (result, summary, rows)) in actions.iter().zip(results) {
             let label = if let Some(row) = rows.excerpts.first().filter(|e| e.direct_read) {
                 let version = self.version(row.file);
                 format!(

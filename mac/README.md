@@ -459,9 +459,10 @@ notice before continuing. Checks on paths and directory identities are
 best effort against concurrent changes. Use a trusted working folder.
 
 Up to 24 requests of 40,000 bytes each can start in five minutes. Qwen
-can group up to four searches or reads per request. They share a result
-budget. A read can request an inclusive range or continue from a starting
-line until the result limit. Each response is requested as JSON. The limit
+can group up to four searches or reads per request. A short result leaves
+room for a longer one in the same group, regardless of request order.
+A read can request an inclusive range or continue from a starting line
+until the result limit. Each response is requested as JSON. The limit
 is 1,800 tokens, or 3,600 with a current read. Native validates the complete
 object before acting on it.
 

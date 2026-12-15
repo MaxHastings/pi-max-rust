@@ -3488,6 +3488,42 @@ fn an_iterative_task_can_only_create_at_the_reserved_path_and_revise_by_version(
 }
 
 #[test]
+fn grouped_reads_reuse_unused_space_without_authorizing_discarded_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let text = (1..=90)
+        .map(|n| format!("// {n:02} {}\n", "x".repeat(72)))
+        .collect::<String>();
+    fs::write(root.join("a.rs"), text).unwrap();
+    for group in [
+        r#"{"lookups":[["read",1,1],["find","absent"],["find","missing"],["find","no hit"]]}"#,
+        r#"{"lookups":[["find","absent"],["find","missing"],["find","no hit"],["read",1,1]]}"#,
+    ] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut script = [
+            group,
+            r#"{"edit":1,"version":0,"spans":[{"first":70,"last":70,"lines":["// unseen"]}]}"#,
+            r#"{"edit":1,"version":0,"spans":[{"first":55,"last":55,"lines":["// accepted"]}],"summary":"Done"}"#,
+        ].into_iter().enumerate();
+        let (fields, _) = task
+            .run(&prompt, &scope, |sent, _, _| {
+                let (step, action) = script.next().unwrap();
+                if step > 0 {
+                    assert!(sent.contains("// 55 ") && !sent.contains("// 70 "));
+                    assert!(!sent.contains("// unseen"));
+                }
+                if step == 2 {
+                    assert!(sent.contains("Edit rejected"));
+                }
+                Ok(action.into())
+            })
+            .unwrap();
+        assert!(fields["proposed"].as_str().unwrap().contains("// accepted"));
+        assert!(fields["proposed"].as_str().unwrap().contains("// 70 "));
+    }
+}
+
+#[test]
 fn grouped_reads_can_authorize_disjoint_spans_but_search_cannot_fill_a_gap() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
