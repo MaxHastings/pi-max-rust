@@ -1,5 +1,57 @@
 import SwiftUI
 
+// Display only completed actions from the runtime. The original transcript
+// stays available for details, including grouped reads and truncated output.
+struct AgentActivity: View {
+    let text: String
+    let running: Bool
+
+    struct Step {
+        let detail: String
+        let icon: String
+        let draft: Bool
+
+        init(_ line: Substring) {
+            let entry = String(line)
+            let status: String
+            if let prefix = entry.firstMatch(of: #/^(Task|Request) [0-9]+ of [0-9]+ · /#) {
+                status = String(entry[prefix.range.upperBound...])
+            } else { status = entry }
+            draft = status.hasPrefix("Staged ")
+            if draft {
+                detail = "Drafted " + status.dropFirst(7)
+                icon = "pencil.line"
+            } else {
+                detail = status
+                if status.hasPrefix("Read ") { icon = "doc.text" }
+                else if status.hasPrefix("Search") { icon = "magnifyingglass" }
+                else { icon = "circle.dotted" }
+            }
+        }
+    }
+
+    var body: some View {
+        let steps = text.split(separator: "\n").map(Step.init)
+        let drafts = steps.filter(\.draft).count
+        VStack(alignment: .leading, spacing: 7) {
+            if running {
+                ForEach(steps.indices.suffix(3), id: \.self) { index in
+                    let step = steps[index]
+                    Label {
+                        Text(verbatim: step.detail).lineLimit(2).truncationMode(.tail)
+                            .help(step.detail).textSelection(.enabled)
+                    } icon: {
+                        Image(systemName: step.icon).frame(width: 16)
+                    }.foregroundStyle(step.draft ? Color.accentColor : .secondary)
+                }
+            }
+            DisclosureGroup(drafts == 0 ? "Activity" : "Activity · drafted \(drafts) \(drafts == 1 ? "edit" : "edits")") {
+                Text(verbatim: text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }
+        }.font(.callout)
+    }
+}
+
 // Presentation only. Neither a transcript nor a diff header establishes
 // which files were written or which checks ran. Keep the full saved text.
 struct ChangeTranscript: View {

@@ -12,7 +12,8 @@ func call(_ input: Fields) -> Fields {
     }
 }
 
-let modelConfigured = call(["op":"configuration"])["modelConfigured"] == "yes"
+private let configuration = call(["op":"configuration"])
+let modelConfigured = configuration["modelConfigured"] == "yes"
 
 @main struct PiMax: App {
     @NSApplicationDelegateAdaptor(ReviewQuit.self) private var quit
@@ -56,6 +57,7 @@ private struct Turn: Identifiable {
     var suggestedFile: String?
     var instruction: String?
     var editedGoal: String?
+    var plainChat = false
     var activity = ""
     var unsentGuidance = ""
     var shared = ""
@@ -100,6 +102,12 @@ private struct Turn: Identifiable {
     }
 
     var isWrite: Bool { label != "Local check" && changeId != nil && progress != nil }
+
+    var discussion: String {
+        if label == "Saved turn" { return message }
+        let result = proposalLabel == nil ? response : (explanation ?? "")
+        return [message, result, failure, progress ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
 
     mutating func finishProposal(_ outcome: String, superseded: Bool = false) {
         self.superseded = superseded
@@ -171,7 +179,6 @@ private struct ReviewEditor: View {
         parts.append("Local preview only, up to 8 MiB per check.")
         return parts.joined(separator: " ")
     }
-    @State private var reviewFixAfterCheck = false
     @State private var cargoResult = ""
     @State private var swiftResult = ""
     private var completedCheck: String {
@@ -239,7 +246,28 @@ private struct ReviewEditor: View {
     }
 
     @ViewBuilder private var content: some View {
-        if editingLocally, let review = fields["review"], let member = shown["review"] {
+        if let request = testing {
+            CheckSheet(request: request, canContinueTask: !local, back: { testing = nil }) { outcome in
+                if let warning = outcome.warning { checkWarning = warning.isEmpty ? nil : warning }
+                // A launch or polling problem cannot stand in for a completed
+                // check or erase an earlier result on the same proposal.
+                if outcome.progress != nil {
+                    if request.details["suite"] == "swift" { swiftResult = outcome.record }
+                    else { cargoResult = outcome.record }
+                    checkProblem = ""
+                } else {
+                    checkProblem = outcome.record
+                }
+                recordCheck(outcome.record, outcome.progress)
+                if let excerpt = outcome.excerpt {
+                    if note.isEmpty { note = "Please fix the failed proposal check." }
+                    checkExcerpt = excerpt
+                    problem = ""
+                    replacing = outcome.reviewTaskFix
+                }
+                testing = nil
+            }
+        } else if editingLocally, let review = fields["review"], let member = shown["review"] {
             LocalEditor(path: shown["path"] ?? "",
                         request: ["op":"revise_locally", "root":root, "review":review, "member":member],
                         original: shown["proposed"] ?? "",
@@ -528,33 +556,7 @@ private struct ReviewEditor: View {
                     pausing = nil
                 }
             }
-            .sheet(item: $testing, onDismiss: {
-                if reviewFixAfterCheck {
-                    reviewFixAfterCheck = false
-                    replacing = true
-                }
-            }) { request in
-                CheckSheet(request: request, canContinueTask: !local) { outcome in
-                    if let warning = outcome.warning { checkWarning = warning.isEmpty ? nil : warning }
-                    // A launch or polling problem cannot stand in for a completed
-                    // check or erase an earlier result on the same proposal.
-                    if outcome.progress != nil {
-                        if request.details["suite"] == "swift" { swiftResult = outcome.record }
-                        else { cargoResult = outcome.record }
-                        checkProblem = ""
-                    } else {
-                        checkProblem = outcome.record
-                    }
-                    recordCheck(outcome.record, outcome.progress)
-                    if let excerpt = outcome.excerpt {
-                        if note.isEmpty { note = "Please fix the failed proposal check." }
-                        checkExcerpt = excerpt
-                        problem = ""
-                        reviewFixAfterCheck = outcome.reviewTaskFix
-                    }
-                    testing = nil
-                }
-            }
+
     }
 }
 
@@ -565,6 +567,8 @@ private struct ThreadViewState {
     let turns: [Turn]
     let draft: String
     let newQuestion: Bool
+    let composingTask: Bool
+    let discussing: UUID?
     let includePlan: Bool
     let recentFiles: [String]
 
@@ -685,8 +689,21 @@ private struct Workspace: View {
     @State private var guidance = ""
     @State private var steeringError = ""
     @State private var canReply = false
+    @State private var chatTurns = 0
+    @State private var composingTask = false
+    @State private var discussing: UUID?
+    @FocusState private var composerFocused: Bool
     @State private var newQuestion = false
-    private var asking: Bool { !canReply || newQuestion }
+    private var asking: Bool { !canReply || newQuestion || discussing != nil || composingTask }
+    private var directChat: Bool { !editingFile && !composingTask && discussing == nil && (asking ? !includePlan : chatTurns > 0) }
+    private var taskDraft: String {
+        guard let backgroundTurn else { return answer }
+        return answer + "\n\nEarlier answer for context\n" + backgroundTurn.response
+    }
+    private var backgroundTurn: Turn? {
+        guard let discussing else { return nil }
+        return turns.first { $0.id == discussing }
+    }
     @State private var following = true
     @State private var scroll = ScrollPosition(edge: .top)
     private var dirty: Bool { !text.utf8.elementsEqual(saved.utf8) }
@@ -704,6 +721,9 @@ private struct Workspace: View {
         threadID = result["thread"] ?? ""
         threadNumber = 1
         chooseSources = false
+        composingTask = false
+        discussing = nil
+        chatTurns = 0
         otherThreads = [:]
         reviewedTurns = [:]
         keptDrafts = [:]
@@ -765,6 +785,9 @@ private struct Workspace: View {
         recentFiles = restored?.recentFiles ?? []
         answer = draft
         canReply = result["canReply"] == "yes"
+        chatTurns = Int(result["chatTurns"] ?? "") ?? 0
+        composingTask = restored?.composingTask ?? false
+        discussing = restored?.discussing
         newQuestion = restored?.newQuestion ?? false
         includePlan = restored?.includePlan ?? false
         error = ""
@@ -774,7 +797,8 @@ private struct Workspace: View {
 
     private var currentThread: ThreadViewState {
         ThreadViewState(number: threadNumber, turns: turns, draft: answer,
-                        newQuestion: newQuestion, includePlan: includePlan, recentFiles: recentFiles)
+                        newQuestion: newQuestion, composingTask: composingTask, discussing: discussing,
+                        includePlan: includePlan, recentFiles: recentFiles)
     }
 
     private func needsSave(_ turn: Turn) -> Bool {
@@ -792,6 +816,10 @@ private struct Workspace: View {
 
     private func reviewLeave(for destination: String?) -> Bool {
         if busy { stopBeforeLeaving = true; return true }
+        if investigation != nil || request != nil {
+            error = "Finish or cancel the request before leaving."
+            return true
+        }
         if leaving != nil { return true }
         guard hasUnsavedWork() else { return false }
         var open = otherThreads
@@ -1071,21 +1099,29 @@ private struct Workspace: View {
         request = result
     }
 
-    private func prepare(_ label: String) {
-        let withPlan = label == "Ask" && includePlan
+    private func prepare(_ label: String, direct: Bool = false) {
+        let background = label == "Ask" ? backgroundTurn?.discussion : nil
+        let withPlan = label == "Ask" && background == nil && includePlan
+        let operation = background != nil ? "discuss" : withPlan ? "ask_plan" : label.lowercased()
         let planForRequest = label == "Edit" ? (includePlan ? taskPlanRevision : nil) : plan["revision"]
         let references = label == "Edit"
             ? excerpts.filter { selectedExcerpts.contains($0.id) }.map(\.result.text).joined(separator: "\n")
             : ""
         let lookups = label == "Edit" && !focus.isEmpty && fileLookups
-        let result = call(["readEdits": lookups && readEdits ? "yes" : "no", "lookups": lookups ? "yes" : "no", "op": withPlan ? "ask_plan" : label.lowercased(), "root": root, "revision": revision,
-                           "answer": answer, "file": target, "focus": focus, "output": checkOutput, "references": references, "suggestion": label == "Edit" ? taskSuggestion : "", "planRevision": planForRequest ?? ""])
+        let result = call(["readEdits": lookups && readEdits ? "yes" : "no", "lookups": lookups ? "yes" : "no", "op": operation, "root": root, "revision": revision,
+                           "answer": answer, "background": background ?? "", "file": target, "focus": focus, "output": checkOutput, "references": references, "suggestion": label == "Edit" ? taskSuggestion : "", "planRevision": planForRequest ?? ""])
         if let message = result["error"] { error = message; return }
         fileLookups = false
         readEdits = false
-        action = withPlan ? "Ask with plan" : label
+        action = background != nil ? "Discuss" : withPlan ? "Ask with plan" : label
         error = ""
-        request = result
+        if direct && directChat, let prompt = result["prompt"],
+           result["url"] == configuration["url"], result["model"] == configuration["model"],
+           result["chatTurns"] == String(asking ? 1 : chatTurns + 1) {
+            send(prompt)
+        } else {
+            request = result
+        }
     }
 
     private func cancel() {
@@ -1104,7 +1140,7 @@ private struct Workspace: View {
         let stopped = call(["op": "stop"])
         guard stopped["error"] == nil else { return }
         if let shared = stopped["evidence"], !shared.isEmpty { turns[index].shared = shared }
-        if ["Ask", "Ask with plan", "Reply", "Edit", "Investigate", "Explanation"].contains(turns[index].label) && answer.isEmpty {
+        if ["Ask", "Discuss", "Ask with plan", "Reply", "Edit", "Investigate", "Explanation"].contains(turns[index].label) && answer.isEmpty {
             answer = turns[index].message
         }
         turns[index].response = ""
@@ -1123,8 +1159,10 @@ private struct Workspace: View {
                       correction: String? = nil, retryInterrupted: Bool = false, reviewObjective: String? = nil) {
         let question = request?["question"]
         request = nil
-        let typed = reviewObjective != nil || ["Ask", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
+        let typed = reviewObjective != nil || ["Ask", "Discuss", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
         let message = correction ?? question ?? (typed ? answer : action == "Resume" ? directionContext + "\n\nSaved plan\n" + planText : directionContext)
+        discussing = nil
+        composingTask = false
         let revisiting = turns.last(where: { $0.taskEvidence != nil })?.taskEvidence == scope
         turns.append(Turn(label: action, message: message, reviewObjective: reviewObjective, taskOutput: taskOutput,
                           taskEvidence: revisiting ? scope : nil, taskPlan: taskPlan))
@@ -1214,6 +1252,8 @@ private struct Workspace: View {
                     turns[index].suggestion = EvidenceSelection(suffix: suffix, query: query)
                 }
                 canReply = scope.isEmpty
+                chatTurns = Int(result["chatTurns"] ?? "") ?? 0
+                turns[index].plainChat = chatTurns > 0
                 newQuestion = false
                 if revising != nil {
                     turns[index].failure = "No replacement draft was returned."
@@ -1347,7 +1387,7 @@ private struct Workspace: View {
                                         }.disabled(busy || editingFile || !answer.isEmpty)
                                     }
                                 }
-                                if let task = turn.task {
+                                if let task = turn.task, !turn.plainChat {
                                     Button("Use as task…") {
                                         investigation = InvestigationDraft(text: task, task: true, iterative: true)
                                     }.disabled(busy || editingFile || !answer.isEmpty)
@@ -1358,13 +1398,7 @@ private struct Workspace: View {
                                     }
                                 }
                                 if !turn.activity.isEmpty {
-                                    if active {
-                                        Text(verbatim: turn.activity).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                                    } else {
-                                        DisclosureGroup("Investigation steps") {
-                                            Text(verbatim: turn.activity).font(.callout).textSelection(.enabled)
-                                        }
-                                    }
+                                    AgentActivity(text: turn.activity, running: active)
                                 }
                                 if !turn.unsentGuidance.isEmpty {
                                     DisclosureGroup("Unsent guidance · local only") {
@@ -1430,7 +1464,9 @@ private struct Workspace: View {
                                         Text("Review the existing evidence before sending. No new searches.").font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
-                                if turn.proposalLabel != nil {
+                                if let change, turns.indices.contains(change.index), turns[change.index].id == turn.id {
+                                    Label("Draft ready for review", systemImage: "doc.badge.clock")
+                                } else if turn.proposalLabel != nil {
                                     ChangeTranscript(text: turn.response)
                                 } else if turn.failure.isEmpty && !turn.response.isEmpty && !liveSuggestion {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
@@ -1457,12 +1493,45 @@ private struct Workspace: View {
                                 }
                             }
                         }
+                        if modelConfigured && !busy && !editingFile && !turn.discussion.isEmpty {
+                            HStack {
+                                if !turn.plainChat || turn.id != turns.last?.id {
+                                    Button("Discuss") {
+                                        composingTask = false
+                                        includePlan = false
+                                        discussing = turn.id
+                                        composerFocused = true
+                                    }.help("Include the question and result as background for your next message.")
+                                }
+                                if turn.plainChat {
+                                    Button("Make task") {
+                                        discussing = answer.isEmpty ? nil : turn.id
+                                        if answer.isEmpty { answer = turn.response }
+                                        includePlan = false
+                                        composingTask = true
+                                        composerFocused = true
+                                    }.help("Edit this answer as a task, or attach it to your existing draft.")
+                                }
+                            }.buttonStyle(.link).font(.callout)
+                        }
                         Divider()
+                    }.disabled(reviewing)
+                    if reviewing {
+                        decision
+                            .background(.background, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.separator))
+                            .frame(maxWidth: .infinity)
                     }
-                }.padding(.trailing, 12)
+                }.padding(.trailing, reviewing ? 0 : 12)
             }
             .accessibilityLabel("Conversation")
             .scrollPosition($scroll)
+            .onChange(of: reviewing, initial: true) {
+                if reviewing {
+                    following = true
+                    scroll.scrollTo(edge: .bottom)
+                }
+            }
             .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
                 let atEnd = new.visibleRect.maxY >= new.contentSize.height - 2
                 if atEnd {
@@ -1603,6 +1672,9 @@ private struct Workspace: View {
     }
 
     @ViewBuilder private var composerTools: some View {
+        if directChat && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Button("Preview message…") { prepare(asking ? "Ask" : "Reply") }
+        }
         Toggle("Choose files before Build or Maintain", isOn: $chooseSources)
         Divider()
         Button("Project files…") { evidence = EvidenceSelection() }
@@ -1669,20 +1741,39 @@ private struct Workspace: View {
                 }
                 Text("Review reads the current file locally. Send shares the previewed lines, instruction and attachments.")
                     .font(.callout).foregroundStyle(.secondary)
-            } else if canReply && !busy {
+            } else if composingTask && !busy {
+                HStack {
+                    Text("Task").fontWeight(.semibold)
+                    Spacer()
+                    Text("\(taskDraft.utf8.count) / 1,600 bytes").foregroundStyle(taskDraft.utf8.count > 1600 ? Color.orange : .secondary)
+                    Button("Back to chat") { composingTask = false; discussing = nil }
+                }
+            }
+            if let backgroundTurn, !busy {
+                HStack {
+                    DisclosureGroup(composingTask ? "Include earlier answer" : "Include this earlier turn with your message") {
+                        ScrollView {
+                            Text(verbatim: composingTask ? backgroundTurn.response : backgroundTurn.discussion).textSelection(.enabled)
+                        }.frame(maxHeight: 120)
+                    }
+                    Button("Remove") { discussing = nil }
+                }
+                Text(verbatim: composingTask ? backgroundTurn.response : backgroundTurn.discussion).lineLimit(2).font(.callout).foregroundStyle(.secondary)
+            } else if canReply && !busy && !editingFile && !composingTask {
                 Picker("Message", selection: $newQuestion) {
                     Text("Reply").tag(false)
                     Text("New question").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 215)
             }
-            if asking && !busy && !editingFile && !planText.isEmpty {
+            if asking && !busy && !editingFile && !composingTask && discussing == nil && !planText.isEmpty {
                 Toggle("Include saved plan", isOn: $includePlan)
             }
             TextField(busy ? "Draft a follow-up while Qwen writes…" :
-                        editingFile ? "Describe the change…" : asking ? "Ask about this project…" : "Answer Qwen or correct the proposal…",
+                        editingFile ? "Describe the change…" : composingTask ? "What should the agent do?" : asking ? "Message Qwen…" : "Reply to Qwen…",
                       text: $answer, axis: .vertical)
                 .lineLimit(3...7).textFieldStyle(.plain).font(.body)
-                .accessibilityLabel(editingFile && !busy ? "Edit request" : asking && !busy ? "Your question" : "Your reply")
+                .focused($composerFocused)
+                .accessibilityLabel(editingFile && !busy ? "Edit request" : composingTask ? "Task description" : asking && !busy ? "Your question" : "Your reply")
             HStack {
                 if busy {
                     Button("Stop reply", action: stopReply)
@@ -1699,7 +1790,12 @@ private struct Workspace: View {
                         }
                         Button("Remove check output") { checkOutput = "" }
                     }
-                } else {
+                } else if composingTask {
+                    Button("Review task") {
+                        investigation = InvestigationDraft(text: taskDraft, task: true, iterative: true, previewProject: !chooseSources)
+                    }.disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || taskDraft.utf8.count > 1600)
+                        .buttonStyle(.borderedProminent)
+                } else if discussing == nil {
                     Menu("Tools") { composerTools }.fixedSize()
                     if asking || answer.isEmpty {
                         if !noObjective {
@@ -1714,7 +1810,13 @@ private struct Workspace: View {
                 }
                 Spacer()
                 if !answer.isEmpty { Button("Clear") { answer = "" } }
-                if !busy && (editingFile || !answer.isEmpty) {
+                if !busy && directChat {
+                    Button("Send") { prepare(asking ? "Ask" : "Reply", direct: true) }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .help("Send to Qwen (⌘Return)")
+                } else if !busy && !composingTask && (editingFile || !answer.isEmpty) {
                     Button(editingFile ? "Review edit request" : asking ? "Review question" : "Review reply") {
                         prepare(editingFile ? "Edit" : asking ? "Ask" : "Reply")
                     }
@@ -1722,8 +1824,9 @@ private struct Workspace: View {
                         .disabled((editingFile && target.isEmpty) || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            if !busy && !editingFile && (asking || answer.isEmpty) {
-                Text(chooseSources ? "Build and Maintain use files you choose." :
+            if !busy && !editingFile && discussing == nil && (asking || answer.isEmpty) {
+                Text(chooseSources ? "You choose project files before sharing." :
+                    composingTask ? "Review previews project sources locally · up to 96 files, 2 MiB." :
                     "Build and Maintain preview project sources locally · up to 96 files, 2 MiB. Change in Tools.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -1797,14 +1900,119 @@ private struct Workspace: View {
         }.frame(width: 278).background(.bar)
     }
 
+    private var reviewing: Bool { change != nil || investigation != nil || request != nil }
+
+    // The latest decision sits in the conversation. Scrolling up leaves
+    // its grant and input selection intact, even during a check.
+    @ViewBuilder private var decision: some View {
+        if let review = change {
+            proposal(review)
+        } else if let draft = investigation {
+            taskPreview(draft).id(draft.id)
+        } else {
+            messagePreview
+        }
+    }
+
+    private func proposal(_ review: ChangeReview) -> some View {
+        let plan = review.fields["taskFiles"].flatMap { key in
+            turns.last(where: { $0.taskEvidence == key })?.taskPlan
+        }
+        return ReviewEditor(root: root, priorPlan: plan, reconsider: { request, note in
+            guard change?.id == review.id else { return }
+            change = nil
+            revising = review
+            revising?.retryNote = note
+            turns[review.index].response += "\nReconsidering task. This proposal cannot be applied."
+            turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
+            action = "Task"
+            investigate(request, replacing: true)
+        }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, localRevision: { result in
+            guard change?.id == review.id else { return }
+            turns[review.index].response += "\nRevised locally. Earlier checks only cover this draft."
+            turns[review.index].finishProposal("Superseded by local edits.", superseded: true)
+            presentLocalReview(result)
+        }, revise: { request, note, excerpt, limited, second in
+            guard change?.id == review.id, let prompt = request["prompt"] else { return }
+            change = nil
+            revising = review
+            revising?.retryNote = nil
+            revising?.diffOnly = limited
+            revising?.retrySecond = second
+            if review.retry == nil && review.fields["correctionFailure"] == nil {
+                turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
+                if !turns[review.index].proposalChecks.isEmpty {
+                    turns[review.index].finishProposal("Revision requested · This proposal was not applied. These checks do not cover later proposals.", superseded: true)
+                }
+            }
+            action = "Revise"
+            send(prompt, scope: request["scope"] ?? "", taskOutput: excerpt, correction: note)
+        }, recordCheck: { record, progress in
+            guard change?.id == review.id else { return }
+            if let progress { turns[review.index].proposalChecks.append(progress) }
+            turns[review.index].response += "\n\nProposal check · " + record
+        }, pause: { action, correction, leave in
+            let turn = turns[review.index]
+            let checks = ([review.fields["history"] ?? ""] + turn.proposalChecks).filter { !$0.isEmpty }
+            return PauseReview(action: action, otherWork: hasUnsavedWork(excluding: turn.id),
+                               root: root, fields: review.fields,
+                               correction: correction, turn: turn.localTranscript,
+                               conversation: turns.map(\.localTranscript).joined(separator: "\n\n"),
+                               history: checks.joined(separator: "\n\n")) { paused, earlier in
+                if paused { hasPaused = true } else { cancel() }
+                turns[review.index].response += paused ? "\nPaused on this Mac. No change applied." : "\nDiscarded. No change applied."
+                for item in turns where earlier || item.id == turn.id { reviewedTurns[item.id] = item.localTranscript }
+                if action == .quit { leave() } else { change = nil }
+            }
+        }, checkWarning: review.fields["checkWarning"], second: review.retrySecond,
+        failure: review.retry.map { turns[$0].failure } ?? review.fields["correctionFailure"],
+        unusedReply: review.retry.flatMap { turns[$0].unusedReply },
+        previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
+        checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? review.fields["checkExcerpt"] ?? "",
+        note: review.retryNote ?? review.retry.map { turns[$0].message } ?? review.fields["correctionNote"] ?? "", diffOnly: review.diffOnly).id(review.id)
+    }
+
+    private func taskPreview(_ draft: InvestigationDraft) -> some View {
+        let namesOnly: (String, () -> Void)? = draft.discovery == .build && draft.planRevision == nil && draft.saved == nil
+            ? (draft.text, { investigation = nil; prepare("Build") }) : nil
+        return InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly, previewSameFiles: draft.previewSameFiles, previewProject: draft.previewProject, close: { investigation = nil }) { request in
+            investigation = nil
+            action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
+            answer = request.question
+            clearEdit()
+            let objective = draft.discovery.map { _ in request.question == draft.text ? (draft.priorObjective ?? directionContext) : request.question }
+            investigate(request, reviewObjective: objective)
+        }
+    }
+
+    @ViewBuilder private var messagePreview: some View {
+        if let request, let prompt = request["prompt"] {
+            let inspect: (() -> Void)? = request["scopedTask"].map { goal in
+                {
+                    cancel()
+                    investigation = InvestigationDraft(text: goal, task: true, planRevision: request["scopedPlan"], discovery: .build)
+                }
+            }
+            if let source = request["source"], let scope = request["scope"] {
+                FileLookupReview(request: request, prompt: prompt, source: source, cancel: cancel) {
+                    send(prompt, scope: scope)
+                }
+            } else {
+                RequestReview(action: action, request: request, prompt: prompt, cancel: cancel, inspect: inspect) { send(prompt) }
+            }
+        }
+    }
+
     private var workspace: some View {
         HStack(spacing: 0) {
-            sidebar
-            Divider()
+            if !reviewing {
+                sidebar
+                Divider()
+            }
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Text("Thread \(threadNumber)").font(.title2.bold())
-                    Group {
+                    if !reviewing {
                         Button { browsing = true } label: {
                             Image(systemName: "doc.text.magnifyingglass")
                         }.accessibilityLabel("Find files").help("Find project files (⌘P)")
@@ -1821,7 +2029,9 @@ private struct Workspace: View {
                     Spacer()
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-                if turns.isEmpty && !planText.isEmpty {
+                if reviewing {
+                    conversation
+                } else if turns.isEmpty && !planText.isEmpty {
                     PlanOverview(planText: planText) {
                         planActions
                         if let latestSnapshot, answer.isEmpty {
@@ -1841,14 +2051,19 @@ private struct Workspace: View {
                 }
                 if busy && taskProgress["checkpoint"] != nil {
                     checkpoint
-                } else if modelConfigured {
+                } else if modelConfigured && !reviewing {
                     composer
-                } else if !answer.isEmpty {
+                } else if !reviewing && !answer.isEmpty {
                     Text(verbatim: answer).lineLimit(3).textSelection(.enabled)
                     Button("Clear draft") { answer = "" }
                 }
-                if modelConfigured {
-                    Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" : asking ? (includePlan ? "New question  ·  Draft and saved plan" : "New question  ·  Draft only") : "Reply includes the current conversation").foregroundStyle(.secondary).font(.caption)
+                if modelConfigured && !reviewing {
+                    Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" :
+                        composingTask ? "Review before starting" : discussing != nil ? "Qwen · Message and selected turn" :
+                        asking ? (includePlan ? "Message and saved plan" : "Qwen · Message only") :
+                        chatTurns > 0 ? "Qwen · Reply with \(chatTurns) earlier \(chatTurns == 1 ? "exchange" : "exchanges")" :
+                        "Review the conversation before replying").foregroundStyle(.secondary).font(.caption)
+                        .help([configuration["model"], configuration["url"]].compactMap { $0 }.joined(separator: " · "))
                 }
             }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -1858,7 +2073,7 @@ private struct Workspace: View {
         Group {
             if root.isEmpty { welcome } else { workspace }
         }
-        .windowDismissBehavior(busy || hasUnsavedWork() ? .disabled : .automatic)
+        .windowDismissBehavior(busy || reviewing || hasUnsavedWork() ? .disabled : .automatic)
         .onAppear {
             quit.pending = { [change = $change, restored = $restored, local = $localFile] in
                 change.wrappedValue != nil || restored.wrappedValue != nil || local.wrappedValue != nil
@@ -1967,79 +2182,13 @@ private struct Workspace: View {
             }
         }
         .onChange(of: quit.finishing) {
-            if quit.finishing { change = nil }
-        }
-        .sheet(item: $change, onDismiss: quit.afterReview) { review in
-            let plan = review.fields["taskFiles"].flatMap { key in
-                turns.last(where: { $0.taskEvidence == key })?.taskPlan
+            if quit.finishing {
+                change = nil
+                quit.afterReview()
             }
-            ReviewEditor(root: root, priorPlan: plan, reconsider: { request, note in
-                guard change?.id == review.id else { return }
-                change = nil
-                revising = review
-                revising?.retryNote = note
-                turns[review.index].response += "\nReconsidering task. This proposal cannot be applied."
-                turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
-                action = "Task"
-                investigate(request, replacing: true)
-            }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, localRevision: { result in
-                guard change?.id == review.id else { return }
-                turns[review.index].response += "\nRevised locally. Earlier checks only cover this draft."
-                turns[review.index].finishProposal("Superseded by local edits.", superseded: true)
-                presentLocalReview(result)
-            }, revise: { request, note, excerpt, limited, second in
-                guard change?.id == review.id, let prompt = request["prompt"] else { return }
-                change = nil
-                revising = review
-                revising?.retryNote = nil
-                revising?.diffOnly = limited
-                revising?.retrySecond = second
-                if review.retry == nil && review.fields["correctionFailure"] == nil {
-                    turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
-                    if !turns[review.index].proposalChecks.isEmpty {
-                        turns[review.index].finishProposal("Revision requested · This proposal was not applied. These checks do not cover later proposals.", superseded: true)
-                    }
-                }
-                action = "Revise"
-                send(prompt, scope: request["scope"] ?? "", taskOutput: excerpt, correction: note)
-            }, recordCheck: { record, progress in
-                guard change?.id == review.id else { return }
-                if let progress { turns[review.index].proposalChecks.append(progress) }
-                turns[review.index].response += "\n\nProposal check · " + record
-            }, pause: { action, correction, leave in
-                let turn = turns[review.index]
-                let checks = ([review.fields["history"] ?? ""] + turn.proposalChecks).filter { !$0.isEmpty }
-                return PauseReview(action: action, otherWork: hasUnsavedWork(excluding: turn.id),
-                                   root: root, fields: review.fields,
-                                   correction: correction, turn: turn.localTranscript,
-                                   conversation: turns.map(\.localTranscript).joined(separator: "\n\n"),
-                                   history: checks.joined(separator: "\n\n")) { paused, earlier in
-                    if paused { hasPaused = true } else { cancel() }
-                    turns[review.index].response += paused ? "\nPaused on this Mac. No change applied." : "\nDiscarded. No change applied."
-                    for item in turns where earlier || item.id == turn.id { reviewedTurns[item.id] = item.localTranscript }
-                    if action == .quit { leave() } else { change = nil }
-                }
-            }, checkWarning: review.fields["checkWarning"], second: review.retrySecond,
-            failure: review.retry.map { turns[$0].failure } ?? review.fields["correctionFailure"],
-            unusedReply: review.retry.flatMap { turns[$0].unusedReply },
-            previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
-            checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? review.fields["checkExcerpt"] ?? "",
-            note: review.retryNote ?? review.retry.map { turns[$0].message } ?? review.fields["correctionNote"] ?? "", diffOnly: review.diffOnly).id(review.id)
         }
         .sheet(isPresented: $pickingExcerpts) {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
-        }
-        .sheet(item: $investigation) { draft in
-            let namesOnly: (String, () -> Void)? = draft.discovery == .build && draft.planRevision == nil && draft.saved == nil
-                ? (draft.text, { investigation = nil; prepare("Build") }) : nil
-            InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly, previewSameFiles: draft.previewSameFiles, previewProject: draft.previewProject) { request in
-                investigation = nil
-                action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
-                answer = request.question
-                clearEdit()
-                let objective = draft.discovery.map { _ in request.question == draft.text ? (draft.priorObjective ?? directionContext) : request.question }
-                investigate(request, reviewObjective: objective)
-            }
         }
         .sheet(isPresented: Binding(get: { comparingFile || check != nil }, set: { shown in
             if !shown { comparingFile = false; check = nil }
@@ -2088,22 +2237,6 @@ private struct Workspace: View {
                 reviewedReceipts.formUnion(draft.receiptIDs)
             }
         }
-        .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 && request != nil { cancel() } })) {
-            if let request, let prompt = request["prompt"] {
-                let inspect: (() -> Void)? = request["scopedTask"].map { goal in
-                    {
-                        cancel()
-                        investigation = InvestigationDraft(text: goal, task: true, planRevision: request["scopedPlan"], discovery: .build)
-                    }
-                }
-                if let source = request["source"], let scope = request["scope"] {
-                    FileLookupReview(request: request, prompt: prompt, source: source, cancel: cancel) {
-                        send(prompt, scope: scope)
-                    }
-                } else {
-                    RequestReview(action: action, request: request, prompt: prompt, cancel: cancel, inspect: inspect) { send(prompt) }
-                }
-            }
-        }
+
     }
 }

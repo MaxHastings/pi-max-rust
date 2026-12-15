@@ -21,6 +21,7 @@ struct CheckOutcome {
 struct CheckSheet: View {
     let request: CheckRequest
     var canContinueTask = false
+    var back: (() -> Void)?
     let finish: (CheckOutcome) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var running = false
@@ -161,7 +162,10 @@ struct CheckSheet: View {
                 Spacer()
                 HStack {
                     Spacer()
-                    Button("Cancel") { _ = call(["op": "check_cancel"]); dismiss() }
+                    Button("Cancel") {
+                        _ = call(["op": "check_cancel"])
+                        if let back { back() } else { dismiss() }
+                    }
                     Button(swiftCheck ? "Keep copy and type-check" : proposal ? "Keep copy and run tests" : details["suite"] == "project" ? "Run project tests" : "Run library tests", action: start).buttonStyle(.borderedProminent)
                 }
             } else {

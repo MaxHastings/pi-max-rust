@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Default)]
 pub(super) struct Thread {
     pub conversation: Option<String>,
+    // Only plain questions and their replies can continue with one Send.
+    // Reviewed plans, historical evidence and model tools have other grants.
+    pub chat_turns: usize,
     pub last_task: Option<investigation::TaskRecord>,
     // Retry metadata remains with its own thread. Keep no source or grants here.
     pub retries: HashMap<String, super::history::SavedTask>,
@@ -96,6 +99,7 @@ impl Session {
             "thread":id,
             "draft":std::mem::take(&mut next.draft),
             "canReply": if next.conversation.is_some() { "yes" } else { "no" },
+            "chatTurns": if next.conversation.is_some() { next.chat_turns } else { 0 }.to_string(),
         });
         self.thread.draft = draft.to_owned();
         let former = std::mem::replace(&mut self.thread, next);
@@ -118,6 +122,7 @@ mod tests {
         let a = session.open_threads(&root).unwrap().to_owned();
         let new = json!({"current":a,"target":"new","root":root,"draft":"unsent A"});
         session.thread.conversation = Some("private A".into());
+        session.thread.chat_turns = 2;
         session.preview("held".into()).unwrap();
         assert!(session.switch_thread(&new).is_err());
         assert_eq!(session.preview.take().unwrap(), "held");
@@ -125,6 +130,7 @@ mod tests {
         assert_eq!(b["draft"], "");
         assert_eq!(b["canReply"], "no");
         assert!(session.thread.conversation.is_none());
+        assert_eq!(b["chatTurns"], "0");
         assert!(session.switch_thread(&new).is_err());
         session.thread.conversation = Some("private B".into());
         let back = json!({"root":root,"current":b["thread"],"target":a,"draft":"unsent B"});
@@ -132,6 +138,7 @@ mod tests {
         assert_eq!(restored["draft"], "unsent A");
         assert_eq!(restored["canReply"], "yes");
         assert_eq!(session.thread.conversation.as_deref(), Some("private A"));
+        assert_eq!(session.thread.chat_turns, 2);
         let again = json!({"root":root,"current":a,"target":b["thread"],"draft":""});
         assert_eq!(session.switch_thread(&again).unwrap()["draft"], "unsent B");
         assert_eq!(session.thread.conversation.as_deref(), Some("private B"));

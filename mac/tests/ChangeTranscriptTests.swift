@@ -4,6 +4,13 @@ import SwiftUI
 @main
 struct ChangeTranscriptTests {
     @MainActor static func main() {
+        let draft = AgentActivity.Step("Task 6 of 24 · Staged src/lib.rs · version 2")
+        precondition(draft.draft && draft.detail == "Drafted src/lib.rs · version 2")
+        let search = AgentActivity.Step("Request 2 of 11 · Search · Staged notes.md · 3 lines")
+        precondition(!search.draft && search.detail == "Search · Staged notes.md · 3 lines")
+        let read = AgentActivity.Step("Task 4 of 24 · Read mac/App.swift from line 32")
+        precondition(!read.draft && read.icon == "doc.text")
+        precondition(!AgentActivity.Step("Edit rejected · Read the latest version.").draft)
         let old = "@@ -1,1 +1,1 @@\n-old\n+new\n"
         let second = "@@ -8,0 +9,1 @@\n+new file content\n\\ No newline at end of file\n"
         let check = "Proposal check · Failed\n  1 failed\n+ Keep this receipt visible"

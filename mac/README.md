@@ -5,12 +5,26 @@ folder such as a hidden checkout. Opening the folder stays local.
 Use **Find files** (⌘P) to browse or edit. The local-only build also supports
 Direction, objectives, plans, saved conversations and Cargo checks.
 
-With a model configured, start with **Maintain** for a read-only review
-or type a question. Use **Tools** below the message to add project files,
-investigate a question or request a single edit. **Review question** shows the exact prompt
-including your draft and any saved plan you explicitly select. It does not
-include Direction, the plan, a folder listing or earlier turns automatically.
-Use Reply to continue a conversation and New question to start separately.
+With a model configured, type a message and press **Send** (⌘Return).
+Qwen gets your message, including any text you pasted or added to it.
+This asks for a read-only answer without opening files or including
+Direction. **Reply** continues the exchange. **New question** starts
+fresh. The line below the composer tells you what goes with the message.
+Hover over it to see the model and destination. Use **Tools → Preview
+message** to inspect the exact request. Selecting a saved plan requires
+review before sending.
+
+**Make task** puts a reply in an editable task draft. If you already have a
+draft, the answer appears as a removable attachment. **Discuss** selects one result as background for a
+question, including a historical turn after reopening. Check the selected
+text before sending or choose **Remove**. A saved turn can contain code.
+Neither action restores earlier permissions.
+
+Use **Maintain** for a read-only project review or **Tools** for project
+files, investigation and individual edits. Tasks, progress, diffs and
+proposal checks appear in the thread. Scroll back while deciding, or
+open **Activity** for all recorded steps. A draft edit is in memory.
+Only Apply writes a proposal to the project.
 
 Use **Refine direction** to review a single request with only the current
 direction, including unsaved edits. The reply stays outside the conversation.
@@ -55,7 +69,7 @@ Qwen prepare an iterative draft of up to two files. You can limit editable
 files or turn off the second file under **Change request**. It skips
 the suggestion request. **Include saved plan** carries the plan selection
 into the task. Cancel leaves the original message in the composer.
-**Review question** still prepares an ordinary question without Direction.
+**Send** still asks an ordinary question without Direction.
 
 With an empty composer, **Build** looks for a next step toward Direction.
 **Maintain** looks for a concrete problem even with no saved direction.
@@ -1062,9 +1076,9 @@ during a run. Stop reply discards the active turn locally and lets you continue
 from the last completed exchange. It keeps your new draft or restores the
 submitted question or reply if the draft is empty. Stop cannot retract a sent
 request. The server may continue processing it and the connection may wait
-for the next update or timeout. Nothing is queued or sent automatically. Once a turn completes,
-Review reply shows the original request, completed exchanges and your new
-message. Cancel keeps your draft. Only Send continues. Failed or incomplete
+for the next update or timeout. Nothing is queued or sent automatically.
+Plain replies use **Send**. **Review reply** shows longer context such as
+a saved plan. Cancel keeps your draft. Only Send continues. Failed or incomplete
 answers do not enter the next prompt. A new Build or Maintain request starts
 fresh with a new listing. Saving Direction ends the previous reply context.
 The 16,000 UTF-16 unit prompt limit applies to the entire exchange. No history
@@ -1322,7 +1336,7 @@ than ten hits. Each explicit local read opens one UTF-8 file under 1 MiB.
 Review the path and every line for private information before sharing.
 
 Add to reply copies the displayed snapshot into the editable draft. Check for
-sensitive names, remove anything unnecessary, then Review reply. Only Send
-shares the reviewed request. A change on disk does not update that snapshot.
+sensitive names and remove anything unnecessary before sending.
+A change on disk does not update that snapshot.
 Reopen Project files to take a new one. The path and type checks share the
 search reader's limitations under concurrent filesystem changes.

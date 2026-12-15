@@ -166,6 +166,7 @@ struct InvestigationSheet: View {
     var namesOnly: (focus: String, open: () -> Void)?
     var previewSameFiles = false
     var previewProject = false
+    var close: (() -> Void)?
     struct Request {
         let prompt: String
         let scope: String
@@ -461,12 +462,17 @@ struct InvestigationSheet: View {
         files = []
     }
 
+    private func cancel() {
+        forget()
+        if let close { close() } else { dismiss() }
+    }
+
     @ViewBuilder private var leaveReview: some View {
         if let replacement {
             Button("Back to change") { forget(); replacement.back(output) }
                 .keyboardShortcut(.cancelAction)
         } else {
-            Button("Cancel") { forget(); dismiss() }
+            Button("Cancel", action: cancel)
         }
     }
 
@@ -825,7 +831,7 @@ struct InvestigationSheet: View {
                     }
                     if reading { ProgressView().controlSize(.small) }
                     Spacer()
-                    Button("Cancel") { forget(); dismiss() }
+                    Button("Cancel", action: cancel)
                     if adding { Button("Back to review") { adding = false; error = "" } }
                     if adding || !folder.isEmpty || !suffix.isEmpty {
                         Button("Read locally", action: read)

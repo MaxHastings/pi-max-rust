@@ -26,6 +26,7 @@ struct RequestReview: View {
                 case "Ask": Text("Starts a separate conversation with only the question and material in your draft. No automatic folder listing, Direction, plan or earlier messages.")
                 case "Saved conversation": Text("Includes only your question and the historical turns shown below. No current files, plan, Direction or other messages. Replies can include this context again.")
                 case "Reply": Text("Resends this thread, including your new reply. No new project reads.")
+                case "Discuss": Text("Includes this question and the selected turn, which may contain earlier diffs or unsent notes. Check the text below. Replies can include it again.")
                 case "Resume": Text("Starts a new thread with Direction, top-level names and your saved plan. No other messages.")
                 default: Text("Starts a new thread with Direction and top-level names only. No saved plan or earlier messages.")
                 }
