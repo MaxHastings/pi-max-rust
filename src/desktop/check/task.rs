@@ -90,7 +90,7 @@ pub(in crate::desktop) struct TaskTests {
 
 const EXPIRED: &str = "Check scope changed. Review the inputs again.";
 const RULE: &str = r#"
-Start & check is approved. Use {"test":true} to check the current drafts on isolated copies during work. Submission also checks unverified drafts. Near the task limit Native can recheck changed drafts after a failure. At most two rounds total. Each tool runs only for changed drafts in its language. Inspect any untrusted failure excerpt, revise and submit the repair. Only Native reports actual results. Approved checks: "#;
+Start & check is approved. Use {"test":true} to check the current drafts on isolated copies during work. Submission also checks unverified drafts. Near the task limit Native can check drafts for the first time or recheck changed drafts after a failure. At most two rounds total. Each tool runs only for changed drafts in its language. Inspect any untrusted failure excerpt, revise and submit the repair. Only Native reports actual results. Approved checks: "#;
 
 impl TaskTests {
     pub(in crate::desktop) fn preview(

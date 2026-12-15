@@ -128,10 +128,13 @@ fn recovery_hint(reply: &str) -> (&'static str, &'static str) {
     }
 }
 
-// Leave room for one more provider response before the last approved
-// check would become unlikely to fit. The task deadline never moves.
-fn retest_due(attempt: usize, left: Duration, first_run: Duration) -> bool {
-    !left.is_zero() && (attempt >= TURNS || left <= first_run + Duration::from_secs(20))
+// Keep a short window for the first approved check. After a failure
+// use the observed runtime to decide when to check a repair.
+fn check_due(attempt: usize, left: Duration, prior: Option<Duration>) -> bool {
+    let reserve = prior.map_or(Duration::from_secs(45), |elapsed| {
+        elapsed + Duration::from_secs(20)
+    });
+    !left.is_zero() && (attempt >= TURNS || left <= reserve)
 }
 
 enum Stage {
@@ -877,6 +880,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut reviewed_outcome = false;
         let mut requested = None;
         let mut tests = self.tests.take();
+        let mut first_check = tests.as_ref().is_some_and(|t| t.available());
         let mut test_feedback = String::new();
         let mut failed_round = None;
         let mut guidance = String::new();
@@ -1182,18 +1186,26 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             // Steering, blockers and explicit model choices take priority.
             // A cached failure or an unchanged draft must not spend a round.
             if finish.is_none() && !test_now && !work.changes.is_empty() {
-                if let Some((elapsed, versions)) = &failed_round {
-                    let left = WINDOW.saturating_sub(started.elapsed());
-                    if retest_due(attempt, left, *elapsed) && work.versions() != *versions {
-                        activity.push_str(&format!("{status}\n"));
-                        failed_round = None;
-                        status = "Rechecking changed drafts before the task limit".into();
-                        test_now = true;
-                    }
+                let left = WINDOW.saturating_sub(started.elapsed());
+                let automatic = if first_check && check_due(attempt, left, None) {
+                    Some("Checking drafts before the task limit")
+                } else if failed_round.as_ref().is_some_and(|(elapsed, versions)| {
+                    check_due(attempt, left, Some(*elapsed)) && work.versions() != *versions
+                }) {
+                    Some("Rechecking changed drafts before the task limit")
+                } else {
+                    None
+                };
+                if let Some(label) = automatic {
+                    activity.push_str(&format!("{status}\n"));
+                    failed_round = None;
+                    status = label.into();
+                    test_now = true;
                 }
             }
             if finish.is_some() || test_now {
                 if let (Some(tests), Some(control)) = (&mut tests, &self.steering) {
+                    first_check = false;
                     if test_now {
                         activity.push_str(&format!("{status}\n"));
                     }
@@ -1337,11 +1349,15 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
 
 #[test]
 fn reserve_check_time_without_extending_the_task() {
-    let first = Duration::from_secs(24);
-    assert!(!retest_due(30, Duration::from_secs(60), first));
-    assert!(retest_due(30, Duration::from_secs(40), first));
-    assert!(retest_due(TURNS, Duration::from_secs(60), first));
-    assert!(!retest_due(TURNS, Duration::ZERO, first));
+    assert!(!check_due(30, Duration::from_secs(46), None));
+    assert!(check_due(30, Duration::from_secs(45), None));
+    assert!(check_due(TURNS, Duration::from_secs(60), None));
+    assert!(!check_due(TURNS, Duration::ZERO, None));
+    let first = Some(Duration::from_secs(24));
+    assert!(!check_due(30, Duration::from_secs(60), first));
+    assert!(check_due(30, Duration::from_secs(40), first));
+    assert!(check_due(TURNS, Duration::from_secs(60), first));
+    assert!(!check_due(TURNS, Duration::ZERO, first));
 }
 
 #[test]
