@@ -16,17 +16,25 @@ restores the prior text until you type or save.
 for review. Canceling the request leaves your direction saved.
 
 To work toward a specific objective, type it as a **New question** and
-choose **Build** or **Maintain** with a direction in the sidebar. Review
+choose **Build** with a direction or **Maintain** with or without one. Review
 the editable task, including your objective and Direction. This goes
 straight to source selection with **Work iteratively** selected. It skips
 the suggestion request. **Include saved plan** carries the plan selection
 into the task. Cancel leaves the original message in the composer.
 **Review question** still prepares an ordinary question without Direction.
 
-With an empty composer, Build and Maintain prepare read-only requests using only that direction and the immediate
-entry names from Rust project inspection. Review the full prompt, destination
-and model. Cancel discards it. Send makes one request. Responses are untrusted
-text. Chat, Build and Maintain have no write or command tools.
+With an empty composer, **Build** prepares a read-only suggestion request
+using the saved direction and immediate entry names. **Maintain** opens a
+read-only source investigation even with no saved direction. Edit the focus,
+choose files and review the exact prompt and destination. **Allow and
+propose** lets Qwen read and search those snapshots. It can suggest a fix
+at a source line it inspected or explain why the evidence is insufficient.
+No edit grant exists during discovery.
+
+Choose **Review task** on a suggestion to edit the proposed work and
+read the same files again. Reusing prior excerpts is optional and requires
+unchanged files. Review permissions before **Start task**. This can produce
+an in-memory draft. Approval to run checks or apply changes is separate.
 
 ## Saving and continuing conversations
 
@@ -119,7 +127,7 @@ The browser index is separate from task permissions.
 
 ## Inspecting sources before a proposal
 
-In the review for Build, Maintain or Build from plan, choose **Inspect
+In the review for Build or Build from plan, choose **Inspect
 sources** to start from an editable task based on Direction. This closes
 the first request without sending it. List source names or choose source folders and
 extensions as for Create task. Review the task and scope, then choose
@@ -240,7 +248,7 @@ prompt. Rust enforces it on every edit, including after guidance. A reserved
 new file remains eligible. Include every staged file when continuing a draft.
 Start over to expand the list. Fresh tasks need a new review.
 
-**Allow iterative draft** lets Qwen alternate searches, numbered reads
+**Start task** lets Qwen alternate searches, numbered reads
 and edits to an in-memory copy. The model can revisit either draft after
 working on the other. Each request can include the goal, the approved
 attachments, source lines, current diffs and local Rust or JSON parse

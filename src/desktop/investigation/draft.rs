@@ -49,7 +49,7 @@ impl Pending {
         output: &str,
         plan: String,
     ) -> Self {
-        let draft = snapshot.plan_edit.then(|| {
+        let draft = (snapshot.plan_edit && details["discovery"] != "yes").then(|| {
             let scope = format!("draft-{}", ID.fetch_add(1, Ordering::Relaxed));
             details["draftScope"] = json!(scope);
             if snapshot.allow_related {

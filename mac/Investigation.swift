@@ -8,6 +8,8 @@ struct InvestigationDraft: Identifiable {
     var reuse: String?
     var planRevision: String?
     var iterative = false
+    var discovery = false
+    var fromSuggestion = false
 }
 
 struct SnapshotPreview: View {
@@ -102,6 +104,8 @@ struct InvestigationSheet: View {
     @State var question: String
     @State var output: String
     @State var iterative = false
+    var discovery = false
+    var fromSuggestion = false
     struct Request {
         let prompt: String
         let scope: String
@@ -274,7 +278,7 @@ struct InvestigationSheet: View {
     private func read() {
         var input = ["op":"snapshot", "continueDraft":continuing && iterative && previousScope != nil ? "yes" : "no", "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
-                     "scope": review["scope"] ?? "", "purpose": task ? "task" : "question"]
+                     "scope": review["scope"] ?? "", "purpose": discovery ? "discovery" : task ? "task" : "question"]
         if let history {
             input.merge(history) { current, _ in current }
             input["iterative"] = "yes"
@@ -363,9 +367,11 @@ struct InvestigationSheet: View {
                               cancel: forget, send: { start(prompt, reuse) })
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(replacement == nil ? "Clarify task" : "Reconsider task").font(.title2.bold())
+                    Text(fromSuggestion ? "Review suggested task" : replacement == nil ? "Clarify task" : "Reconsider task").font(.title2.bold())
                     Text(verbatim: root).textSelection(.enabled)
-                    if replacement != nil {
+                    if fromSuggestion {
+                        Text("Edit the objective and review current files. Previous permissions have expired. No command or write will run.")
+                    } else if replacement != nil {
                         Text("Qwen can choose a different file from this list. Review the task and feedback before reading the files again. By default Qwen starts from disk. Attach only the check output you want to share.")
                     } else {
                         Text("Review clarification uses only earlier results. For new lookups, read the current files below and review a fresh snapshot before sharing.")
@@ -401,7 +407,7 @@ struct InvestigationSheet: View {
                         if reading { ProgressView().controlSize(.small) }
                         Spacer()
                         leaveReview
-                        if replacement == nil && !continuing {
+                        if replacement == nil && !continuing && !fromSuggestion {
                             Button("Review clarification") {
                                 review = call(["op":"clarify_task", "root":root, "planRevision":planRevision ?? "", "scope":reuse, "answer":question, "output":output])
                                 error = review["error"] ?? ""
@@ -434,7 +440,7 @@ struct InvestigationSheet: View {
 
     private var investigation: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(replacement != nil ? "Reconsider task" : task ? "Create task" : "Investigate").font(.title2.bold())
+            Text(discovery ? "Maintain · Read-only investigation" : replacement != nil ? "Reconsider task" : task ? "Create task" : "Investigate").font(.title2.bold())
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
             if priorPlan != nil && review["prompt"] == nil {
                 Toggle("Include this saved plan in file suggestions and lookups", isOn: $includePlan)
@@ -502,7 +508,7 @@ struct InvestigationSheet: View {
                     Spacer()
                     leaveReview
                     if working, let draft = review["draftScope"] {
-                        Button(replacement == nil ? "Allow iterative draft" : "Replace and work iteratively") {
+                        Button(replacement == nil ? "Start task" : "Replace and work iteratively") {
                             start(prompt, draft, retry: retryInterrupted)
                         }.buttonStyle(.borderedProminent)
                     } else if let draft = review["draftScope"] {
@@ -545,7 +551,10 @@ struct InvestigationSheet: View {
                     reviewFiles
                 }
             } else {
-                if task && !adding {
+                if discovery && !adding {
+                    Text("Choose sources to look for a concrete problem. Qwen can recommend a task or report no finding. No edits, commands or saved direction required.")
+                    TextEditor(text: $question).font(.body).frame(height: 96).accessibilityLabel("Maintenance focus")
+                } else if task && !adding {
                     Text("Describe the outcome. After reviewing the source scope, choose a suggestion or a draft you can check before applying.")
                     taskFields
                 } else {

@@ -48,7 +48,7 @@ pub(super) fn task(
     action: &str,
     objective: &str,
 ) -> Result<String, String> {
-    if goal.revision != revision || goal.text.is_empty() {
+    if goal.revision != revision || (goal.text.is_empty() && action != "Maintain") {
         return Err("Reopen the project and save your direction first.".into());
     }
     let instruction = match action {
@@ -58,14 +58,15 @@ pub(super) fn task(
         }
         _ => return Err("Choose Build or Maintain.".into()),
     };
-    if objective.trim().is_empty() {
-        return Err("Enter an objective first.".into());
+    let mut request = match (action, objective.trim()) {
+        ("Maintain", "") => "Investigate one concrete obstacle in the existing user workflow. Trace actual behavior in the selected sources and tests. Report the observed cause, user impact and a way to verify a focused repair. Avoid feature ideas, style preferences and speculation. If no problem is supported, return blocked with a short explanation of what you checked and what evidence is missing.".to_owned(),
+        (_, "") => return Err("Enter an objective first.".into()),
+        (_, focus) => format!("{instruction}\n\nImmediate objective\n{focus}"),
+    };
+    if !goal.text.is_empty() {
+        request.push_str(&format!("\n\nProject direction\n{}", goal.text));
     }
-    Ok(format!(
-        "{instruction}\n\nImmediate objective\n{}\n\nProject direction\n{}",
-        objective.trim(),
-        goal.text
-    ))
+    Ok(request)
 }
 
 #[cfg(test)]
@@ -114,7 +115,18 @@ mod tests {
             .unwrap()
             .starts_with("Investigate"));
         assert!(task(&goal, "v1", "Build", "Add filtering.").is_err());
-        assert!(task(&goal, "v2", "Maintain", " ").is_err());
+        let empty = crate::ProjectGoal {
+            text: String::new(),
+            revision: "empty".into(),
+        };
+        let discovery = task(&empty, "empty", "Maintain", "").unwrap();
+        assert!(discovery.contains("return blocked") && !discovery.contains("Project direction"));
+        let focused = task(&empty, "empty", "Maintain", "Opening a file fails.").unwrap();
+        assert!(
+            focused.contains("Opening a file fails.") && !focused.contains("Project direction")
+        );
+        assert!(task(&empty, "old", "Maintain", "").is_err());
+        assert!(task(&empty, "empty", "Build", "").is_err());
         assert!(task(&goal, "v2", "Reply", "x").is_err());
     }
 }

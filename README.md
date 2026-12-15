@@ -16,9 +16,10 @@ file. **Edit locally** lets you change the text and review the diff before
 applying. You can also revise a model proposal in this editor. Earlier
 checks stay with the previous version.
 
-1. Open the folder and save a direction. **Build** and **Maintain** prepare
-   read-only requests with the direction and top-level entry names. Review
-   the destination and prompt before choosing **Send**.
+1. Open a folder. With an empty composer, **Maintain** investigates your
+   chosen files for a concrete problem, even without a direction. **Build**
+   suggests a next step using your saved direction and top-level names.
+   Type an objective first to go straight to an editable task instead.
 2. For a task, choose **Inspect sources** from that review, **Create
    task**, or **Use as task**. To let Qwen investigate and revise a change
    in memory, select **Work iteratively**. A second target needs its own

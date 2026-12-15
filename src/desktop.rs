@@ -607,7 +607,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else {
             investigation::Snapshot::read(&root, field("folder")?, field("suffix")?, previous)?
         };
-        snapshot.plan_edit = input["purpose"] == "task";
+        let discovery = input["purpose"] == "discovery";
+        if discovery && (input["iterative"] == "yes" || input["related"] == "yes") {
+            return Err("Discovery is read-only. Review a separate task to draft changes.".into());
+        }
+        snapshot.plan_edit = discovery || input["purpose"] == "task";
         snapshot.allow_related = snapshot.plan_edit && input["related"] == "yes";
         let goal = field("answer")?;
         let output = field("output").unwrap_or_default();
@@ -617,6 +621,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else {
             snapshot.preview(goal, output)?
         };
+        if discovery {
+            details["discovery"] = json!("yes");
+        }
         let selected = if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)?
         {
             snapshot.include_plan(&mut details, &plan, revision)?

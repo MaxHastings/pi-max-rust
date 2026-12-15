@@ -3390,3 +3390,47 @@ fn narrowed_task_can_read_both_files_but_only_draft_in_the_grant() {
         "fn context() {}\n"
     );
 }
+
+#[test]
+fn maintenance_discovery_can_cite_a_problem_but_has_no_edit_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn first() {}\n").unwrap();
+    let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    snapshot.plan_edit = true;
+    let mut details = snapshot.preview("Investigate", "").unwrap();
+    details["discovery"] = json!("yes");
+    let mut pending = Pending::new(
+        snapshot,
+        Evidence::default(),
+        &mut details,
+        root.clone(),
+        "Investigate",
+        "",
+        String::new(),
+    );
+    assert!(details["draftScope"].is_null() && pending.retry_task().is_none());
+    let scope = details["scope"].as_str().unwrap();
+    let prompt = details["prompt"].as_str().unwrap();
+    assert!(!pending.accepts_draft(scope));
+    assert!(pending
+        .run(prompt, "draft-1", |_, _, _| panic!("unapproved"))
+        .is_err());
+    let mut responses = [
+        LOOK,
+        r#"{"finish":true}"#,
+        r#"{"file":1,"line":1,"change":"Handle empty input.","reason":"Empty input fails."}"#,
+    ]
+    .into_iter();
+    let (reply, review) = pending
+        .run(prompt, scope, |_, _, _| {
+            Ok(responses.next().unwrap().into())
+        })
+        .unwrap();
+    assert!(review.is_none());
+    assert_eq!(reply["suggestedFile"], "a.rs");
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn first() {}\n"
+    );
+}

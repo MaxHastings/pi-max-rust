@@ -682,18 +682,18 @@ private struct Workspace: View {
             save()
             guard error.isEmpty, !dirty else { return }
         }
-        if answer.isEmpty {
+        if answer.isEmpty && label != "Maintain" {
             prepare(label)
             return
         }
-        guard asking else { return }
+        guard asking || answer.isEmpty else { return }
         let result = call(["op":"objective", "action":label, "objective":answer, "root":root, "revision":revision])
         guard let goal = result["task"] else {
             error = result["error"] ?? "Could not prepare the task."
             return
         }
         error = ""
-        investigation = InvestigationDraft(text: goal, task: true, planRevision: includePlan ? plan["revision"] : nil, iterative: true)
+        investigation = InvestigationDraft(text: goal, task: true, planRevision: !answer.isEmpty && includePlan ? plan["revision"] : nil, iterative: !answer.isEmpty, discovery: answer.isEmpty)
     }
 
     private func save() {
@@ -1159,6 +1159,13 @@ private struct Workspace: View {
                                     Text(verbatim: "Suggested file · " + file + " · line " + turn.focus).textSelection(.enabled)
                                     let support = turn.excerpts.filter { $0.result.recommended }
                                     HStack {
+                                        if let key = turn.taskEvidence, turn.id == latestTask {
+                                            Button("Review task…") {
+                                                let goal = instruction + "\n\nSuggested starting point · " + file + " line " + turn.focus + "\n\nOriginal objective\n" + turn.message
+                                                investigation = InvestigationDraft(text: goal, task: true, reuse: key,
+                                                    planRevision: turn.taskPlan, iterative: true, fromSuggestion: true)
+                                            }.buttonStyle(.borderedProminent)
+                                        }
                                         Button("Draft edit…") { draft(turn, file, instruction, []) }
                                         if !support.isEmpty {
                                             Button("Draft with suggested excerpts (\(support.count))…") {
@@ -1449,9 +1456,11 @@ private struct Workspace: View {
                     }
                     Group {
                         Button(dirty ? "Save & Maintain" : "Maintain") { suggest("Maintain") }
-                        Button(dirty ? "Save & Build" : "Build") { suggest("Build") }.buttonStyle(.borderedProminent)
-                    }.disabled(busy || editingFile || blankDirection || (!answer.isEmpty && (!asking || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
-                    .help(answer.isEmpty ? "Review a suggestion request using Direction and top-level names." : "Use your message as the objective and choose which sources to share.")
+                            .disabled(dirty && blankDirection)
+                            .help(answer.isEmpty ? "Review files for a read-only maintenance suggestion." : "Use your message as the issue to investigate.")
+                        Button(dirty ? "Save & Build" : "Build") { suggest("Build") }
+                            .buttonStyle(.borderedProminent).disabled(blankDirection)
+                    }.disabled(root.isEmpty || busy || editingFile || (!answer.isEmpty && (!asking || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if turns.isEmpty && !planText.isEmpty {
@@ -1461,7 +1470,7 @@ private struct Workspace: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Image(systemName: "folder.badge.gearshape").font(.largeTitle).foregroundStyle(.tint)
                         Text(root.isEmpty ? "Choose a project" : "What do you want to improve?").font(.title2.bold())
-                        Text("Ask a question with any evidence you choose. Save a direction to use Build or Maintain.")
+                        Text("Ask a question with any evidence you choose. Save a direction for Build, or use Maintain with or without one.")
                         Text("Build suggests a next step. Maintain looks for an obstacle. Review each request before sending.")
                             .foregroundStyle(.secondary)
                     }.frame(maxWidth: 405).padding(20)
@@ -1603,7 +1612,7 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative) { request in
+            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion) { request in
                 investigation = nil
                 action = draft.task ? "Task" : "Investigate"
                 answer = request.question
