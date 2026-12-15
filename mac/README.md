@@ -76,7 +76,7 @@ project files are outside this import.
 for review. Canceling the request leaves your direction saved.
 
 Build and Maintain prepare a local preview of project sources, up to 192
-files and 8 MiB, from the project root through three subfolder levels.
+files and 8 MiB, from the project root up to 32 folders deep.
 To limit which files Native reads first, turn on **Choose files before
 Build or Maintain** in **Tools**. It resets when you leave the project.
 No model request runs on opening the preview. Use **Inspect request and
@@ -328,11 +328,12 @@ You can switch it off before previewing.
 ## Choosing what Qwen can investigate
 
 In an investigation or task, **Review source files** and **List source names**
-scan locally from the project root or the folder you enter, including
-three levels of subfolders.
+scan locally from the project root or the folder you enter, up to
+32 folders deep.
 Both look for common source types and Markdown and TOML unless you specify an
 extension. Both skip hidden entries, target, node_modules, vendor, build and
-dist during traversal. Narrow the folder if the scan exceeds 500 entries,
+dist during traversal. Narrow the folder if the scan exceeds 150,000 entries
+or 16 MiB of path names,
 or filter by extension if the request exceeds 16,000 bytes.
 
 Use **Review source files** to search across folders without a preliminary

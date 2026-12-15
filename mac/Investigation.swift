@@ -964,7 +964,7 @@ struct InvestigationSheet: View {
                     Text("Keeping \(files.count) files as previously read. Review the combined scope before sharing.").bold()
                 }
                 if !adding {
-                    Text("Review source files locally or ask Qwen to suggest files from names and sizes. Leave both filters blank to start at the project root and include three levels of subfolders.")
+                    Text("Review source files locally or ask Qwen to suggest files from names and sizes. Leave both filters blank to search from the project root, up to 32 folders deep.")
                 }
                 folderFields
                 if adding || !folder.isEmpty || !suffix.isEmpty {

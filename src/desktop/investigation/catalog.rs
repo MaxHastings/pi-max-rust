@@ -47,7 +47,8 @@ pub(super) enum Filter<'a> {
     Browse,
 }
 
-// Metadata only. The larger local navigation index never enters a prompt.
+// Both tools traverse the same folders. Only the source filter can
+// produce candidates for a model request, after a separate preview.
 pub(super) fn entries(
     root: &Path,
     folder: &str,
@@ -60,10 +61,7 @@ pub(super) fn entries(
     {
         return Err("Choose a project folder and an optional extension.".into());
     }
-    let (max_depth, limit) = match filter {
-        Filter::Sources(_) => (3, 500),
-        Filter::Browse => (32, 150_000),
-    };
+    const LIMIT: usize = 150_000;
     let mut todo = vec![(
         evidence::directory(root, if folder == "." { "" } else { folder })?,
         0,
@@ -78,9 +76,9 @@ pub(super) fn entries(
         }
         for item in fs::read_dir(dir).map_err(fail)? {
             count += 1;
-            if count > limit {
+            if count > LIMIT {
                 return Err(format!(
-                    "More than {limit} entries. Choose a smaller folder."
+                    "More than {LIMIT} entries. Choose a smaller folder."
                 ));
             }
             let item = item.map_err(fail)?;
@@ -98,7 +96,7 @@ pub(super) fn entries(
             };
             let kind = item.file_type().map_err(fail)?;
             if kind.is_dir()
-                && depth < max_depth
+                && depth < 32
                 && !matches!(
                     item.file_name().to_str(),
                     Some("node_modules" | "vendor" | "build" | "dist")
@@ -320,6 +318,41 @@ mod tests {
             assert!(source(ext), "missing .{ext}");
         }
         assert!(!source("env"));
+    }
+
+    #[test]
+    fn automatic_scope_reaches_nested_modules_past_unrelated_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let module = "apps/mac/Sources/Views/Conversation";
+        fs::create_dir_all(root.join(module)).unwrap();
+        let title = format!("{module}/Title.swift");
+        fs::write(root.join(&title), "struct ThreadTitle {}").unwrap();
+        fs::write(root.join("lib.rs"), "fn thread_title() {}").unwrap();
+        for i in 0..501 {
+            fs::write(root.join(format!("{i}.bin")), "ignored").unwrap();
+        }
+        for folder in [
+            ".config",
+            "target",
+            "dist",
+            "build",
+            "vendor",
+            "node_modules",
+        ] {
+            let nested = root.join(module).join(folder);
+            fs::create_dir(&nested).unwrap();
+            fs::write(nested.join("Excluded.swift"), "excluded").unwrap();
+        }
+        symlink(root.join(module), root.join("alias")).unwrap();
+        let mut names = Catalog::list(&root, ".", "").unwrap();
+        let choices = names.local_choices();
+        assert_eq!(names.names.len(), 2);
+        assert!(!choices.to_string().contains("ThreadTitle"));
+        let snap = names.read(&root, names.id(), "[1,2]").unwrap();
+        assert_eq!(snap.files[0].0, title);
+        assert_eq!(snap.files[1].0, "lib.rs");
+        assert!(names.read(&root, names.id(), "[1,3]").is_err());
     }
 
     #[test]
