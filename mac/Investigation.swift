@@ -249,7 +249,7 @@ struct InvestigationSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Text("Two rounds on changed drafts · up to \(tests["runs"] ?? "2") sandboxed copies kept locally. Trust the project first. Qwen can receive 2,160 bytes per failed command in round one, including data outside the read list. Only Apply changes your project.")
+                Text("Two rounds · may recheck edits automatically near the limit after a failure. Up to \(tests["runs"] ?? "2") sandboxed copies kept locally. Trust the project first. Qwen can receive 2,160 bytes per failed command in round one, including data outside the read list. Only Apply changes your project.")
                     .fixedSize(horizontal: false, vertical: true)
             }.font(.callout)
         }

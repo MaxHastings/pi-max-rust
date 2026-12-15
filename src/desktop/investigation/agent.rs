@@ -127,6 +127,12 @@ fn recovery_hint(reply: &str) -> (&'static str, &'static str) {
     }
 }
 
+// Leave room for one more provider response before the last approved
+// check would become unlikely to fit. The task deadline never moves.
+fn retest_due(attempt: usize, left: Duration, first_run: Duration) -> bool {
+    !left.is_zero() && (attempt >= TURNS || left <= first_run + Duration::from_secs(20))
+}
+
 enum Stage {
     Accepted(String),
     Removed(String),
@@ -256,6 +262,13 @@ impl Work<'_> {
             }
         }
         control.drafts(rows);
+    }
+
+    fn versions(&self) -> Vec<(usize, usize)> {
+        self.changes
+            .iter()
+            .map(|(&file, change)| (file, change.version))
+            .collect()
     }
 
     fn version(&self, file: usize) -> usize {
@@ -854,6 +867,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut requested = None;
         let mut tests = self.tests.take();
         let mut test_feedback = String::new();
+        let mut failed_round = None;
         let mut guidance = String::new();
         let (finish, interruption, evidence) = 'task: loop {
             let base = if attempt == 0 {
@@ -1150,6 +1164,19 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }
                 break (None, Some(format!("Qwen needs input · {text}")), prompt);
             }
+            // Steering, blockers and explicit model choices take priority.
+            // A cached failure or an unchanged draft must not spend a round.
+            if finish.is_none() && !test_now && !work.changes.is_empty() {
+                if let Some((elapsed, versions)) = &failed_round {
+                    let left = WINDOW.saturating_sub(started.elapsed());
+                    if retest_due(attempt, left, *elapsed) && work.versions() != *versions {
+                        activity.push_str(&format!("{status}\n"));
+                        failed_round = None;
+                        status = "Rechecking changed drafts before the task limit".into();
+                        test_now = true;
+                    }
+                }
+            }
             if finish.is_some() || test_now {
                 if let (Some(tests), Some(control)) = (&mut tests, &self.steering) {
                     if test_now {
@@ -1168,6 +1195,11 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                         })
                     })();
                     control.testing(None);
+                    if matches!(tested, Ok(Some(_))) && tests.available() {
+                        failed_round = Some((start.elapsed(), work.versions()));
+                    } else if !tests.available() {
+                        failed_round = None;
+                    }
                     let result = match tested {
                         Ok(Some(feedback)) => Some(feedback),
                         Ok(None) if test_now => Some(tests.outcome().to_owned()),
@@ -1212,14 +1244,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                             // A failure can require several edits. Keep its
                             // evidence tied to the tested versions through
                             // the repair, replacing it on the next check.
-                            let versions: Vec<_> = work
-                                .changes
-                                .iter()
-                                .map(|(&file, change)| (file, change.version))
-                                .collect();
                             test_feedback = format!(
                                 "\nCheck after turn {attempt}, files [number,version] {}. This result applies only to that draft, never to later edits.\n{feedback}\n",
-                                json!(versions)
+                                json!(work.versions())
                             );
                             continue;
                         }
@@ -1291,6 +1318,15 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         fields["evidence"] = json!(evidence);
         Ok((fields, Some(review)))
     }
+}
+
+#[test]
+fn reserve_check_time_without_extending_the_task() {
+    let first = Duration::from_secs(24);
+    assert!(!retest_due(30, Duration::from_secs(60), first));
+    assert!(retest_due(30, Duration::from_secs(40), first));
+    assert!(retest_due(TURNS, Duration::from_secs(60), first));
+    assert!(!retest_due(TURNS, Duration::ZERO, first));
 }
 
 #[test]

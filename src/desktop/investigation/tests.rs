@@ -5146,29 +5146,33 @@ fn interrupted_retry_keeps_the_matching_failure_without_reviving_the_old_draft()
                 .to_string(),
         )
         .unwrap();
-    let mut snapshot = Snapshot::read(root, ".", "swift", None).unwrap();
-    snapshot.purpose = Purpose::Task;
-    let mut details = snapshot.preview_mode("goal", "", true).unwrap();
-    let mut task = Pending::new(
-        snapshot,
-        Evidence::default(),
-        &mut details,
-        root.into(),
-        "goal",
-        "",
-        String::new(),
-    );
-    task.previous = Some(prior.proposed_hashes());
-    task.resume(&prior, &mut details).unwrap();
-    let scope = details["draftScope"].as_str().unwrap();
-    let mut prompt = details["prompt"].as_str().unwrap().to_owned();
-    let preview = task.preview_tests(&home, scope, "swift").unwrap();
-    task.choose_tests(preview["testGrant"].as_str().unwrap(), scope, &mut prompt)
-        .unwrap();
-    task.enable_steering(scope).unwrap();
+    let prepare = || {
+        let mut snapshot = Snapshot::read(root, ".", "swift", None).unwrap();
+        snapshot.purpose = Purpose::Task;
+        let mut details = snapshot.preview_mode("goal", "", true).unwrap();
+        let mut task = Pending::new(
+            snapshot,
+            Evidence::default(),
+            &mut details,
+            root.into(),
+            "goal",
+            "",
+            String::new(),
+        );
+        task.previous = Some(prior.proposed_hashes());
+        task.resume(&prior, &mut details).unwrap();
+        let scope = details["draftScope"].as_str().unwrap();
+        let mut prompt = details["prompt"].as_str().unwrap().to_owned();
+        let preview = task.preview_tests(&home, scope, "swift").unwrap();
+        task.choose_tests(preview["testGrant"].as_str().unwrap(), scope, &mut prompt)
+            .unwrap();
+        task.enable_steering(scope).unwrap();
+        (task, prompt, scope.to_string())
+    };
+    let (mut task, prompt, scope) = prepare();
     let mut actions = [LOOK, r#"{"test":true}"#].into_iter();
     let (fields, next) = task
-        .run(&prompt, scope, |_, _, _| {
+        .run(&prompt, &scope, |_, _, _| {
             actions
                 .next()
                 .map(String::from)
@@ -5178,6 +5182,25 @@ fn interrupted_retry_keeps_the_matching_failure_without_reviving_the_old_draft()
     assert!(next.is_none() && fields["review"].is_null() && fields["error"] == "interrupted");
     let logs: Value = serde_json::from_str(fields["taskChecks"].as_str().unwrap()).unwrap();
     assert!(logs[0]["repair"].as_str().unwrap().contains("label"));
+
+    // A last-turn fix gets the remaining check, but no invented submission.
+    let (mut task, prompt, scope) = prepare();
+    let mut turn = 0;
+    let (fields, next) = task.run(&prompt, &scope, |_, _, _| {
+        turn += 1;
+        Ok(match turn {
+            2 => r#"{"test":true}"#,
+            agent::TURNS => r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["struct Title { let label = 1 }"]}]}"#,
+            _ => LOOK,
+        }.into())
+    }).unwrap();
+    assert_eq!(turn, agent::TURNS);
+    assert!(next.unwrap().interrupted);
+    assert_eq!(fields["taskTested"], "yes");
+    assert_eq!(fields["interruption"], "Task budget reached.");
+    let activity = fields["activity"].as_str().unwrap();
+    assert_eq!(activity.matches("Rechecking changed drafts").count(), 1);
+    assert!(activity.contains("Exited successfully"));
     assert_eq!(
         fs::read_to_string(root.join("Title.swift")).unwrap(),
         "// original\n"

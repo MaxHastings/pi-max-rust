@@ -147,8 +147,10 @@ project to narrow that choice. If the approved tools cannot cover every
 draft, use the individual checks in review. Ordinary Start runs no commands.
 
 Qwen can request checks while working. Submission also checks unverified
-drafts. In each of two rounds each matching tool can run once on changed
-inputs. Cargo runs `cargo test --offline --locked --all-features` and Swift
+drafts. After a failed first round, Native may recheck a changed draft as
+time or turns run low. A recheck never extends the budget or marks
+unfinished work complete. In each of two rounds, each matching tool can
+run once on changed inputs. Cargo runs `cargo test --offline --locked --all-features` and Swift
 runs `swiftc -c` on separate sandboxed copies. Rust build scripts,
 dependencies and tests can execute. Only use trusted projects. Copies and
 builds stay on this Mac. Stopping may leave helpers running.
