@@ -2666,6 +2666,59 @@ const STAGE: &str =
 const FINISH: &str = r#"{"finish":"Change both APIs. Check the project."}"#;
 
 #[test]
+fn only_a_submitted_change_can_request_a_supported_check_without_running_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let edit = r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#;
+    let submit = |replies: &[&str], previous_failure: bool| {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        if previous_failure {
+            task.rechecks.insert("Project tests");
+        }
+        let mut replies = replies.iter();
+        let (fields, review) = task
+            .run(&prompt, &scope, |_, _, _| {
+                Ok(replies.next().unwrap().to_string())
+            })
+            .unwrap();
+        assert!(replies.next().is_none());
+        assert_eq!(fields["proposed"], "fn new() {}\n");
+        assert_eq!(
+            fs::read_to_string(root.join("a.rs")).unwrap(),
+            "fn old() {}\n"
+        );
+        assert!(review.unwrap().fields().get("requestedCheck").is_none());
+        fields
+    };
+    let checked = format!(
+        r#"{},"summary":"Ready","check":"library"}}"#,
+        edit.trim_end_matches('}')
+    );
+    let fields = submit(&[LOOK, &checked], false);
+    assert_eq!(fields["requestedCheck"], "library");
+    assert!(fields["activity"]
+        .as_str()
+        .unwrap()
+        .contains("No check run"));
+    assert!(submit(&[LOOK, &checked], true)["requestedCheck"].is_null());
+    let finish = r#"{"finish":"Verify both APIs","check":"project"}"#;
+    assert_eq!(
+        submit(&[LOOK, edit, finish], false)["requestedCheck"],
+        "project"
+    );
+    let wrong = r#"{"finish":"Verify","check":"swift"}"#;
+    assert!(submit(&[LOOK, edit, wrong], false)["requestedCheck"].is_null());
+    let invalid = r#"{"finish":"Run","check":"other"}"#;
+    let fields = submit(&[LOOK, edit, invalid, FINISH], false);
+    assert!(fields["requestedCheck"].is_null());
+    assert!(fields["activity"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid action"));
+}
+
+#[test]
 fn iterative_task_revisits_a_draft_after_inspecting_a_second_file() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -3396,6 +3449,46 @@ fn final_edit_can_submit_only_its_own_validated_version() {
 }
 
 #[test]
+fn one_file_can_be_enough_after_reviewing_the_whole_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn other() {}\n").unwrap();
+    for complete in [true, false] {
+        let (mut task, prompt, scope) = iterative_task(&root, true);
+        let mut step = 0;
+        let (fields, _) = task.run(&prompt, &scope, |sent, _, _| {
+            step += 1;
+            let reply = match step {
+                1 => LOOK,
+                2 => r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn better() {}"]}],"summary":"First part","check":"library"}"#,
+                3 => {
+                    assert!(sent.contains("Checking the draft against the full task"));
+                    assert!(sent.contains("fn better()"));
+                    assert!(!sent.contains("First part"));
+                    if complete {
+                        r#"{"finish":"The caller already handles this."}"#
+                    } else {
+                        r#"{"lookup":["read",2,1]}"#
+                    }
+                }
+                4 => r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn caller() { better() }"]}],"summary":"Both parts","check":"project"}"#,
+                _ => panic!("unexpected additional check"),
+            };
+            Ok(reply.into())
+        }).unwrap();
+        assert_eq!(fields["companion"].is_string(), !complete);
+        if complete {
+            assert_eq!(fields["explanation"], "The caller already handles this.");
+            assert!(fields["requestedCheck"].is_null());
+        } else {
+            assert_eq!(fields["explanation"], "Both parts");
+            assert_eq!(fields["requestedCheck"], "project");
+        }
+    }
+}
+
+#[test]
 fn reserved_file_submission_respects_diagnostics_in_the_other_draft() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -3412,6 +3505,8 @@ fn reserved_file_submission_respects_diagnostics_in_the_other_draft() {
         actions.push(r#"{"create":"fn extra() {}","summary":"New test."}"#);
         if broken {
             actions.push(FINISH);
+        } else {
+            actions.push(r#"{"finish":"New test."}"#);
         }
         let mut actions = actions.into_iter();
         let (fields, _) = task

@@ -27,8 +27,18 @@ On the first turn choose a lookup. On later turns use the current reads to stage
 Edit a file by replacing ranges from a current read. Example for file 2 version 0, replacing lines 7–8 with two lines and deleting line 12:
 {{"edit":2,"version":0,"spans":[{{"first":7,"last":8,"lines":["    example();","    return;"]}},{{"first":12,"last":12,"lines":[]}}]}}
 Use the file number and version shown with the read. Use absolute line numbers starting at 1, both ends inclusive, in ascending order without overlap. Only lines in current reads are editable. Use one string per replacement line with indentation. To insert, include an adjacent original line and repeat it in the replacement. A successful edit increments that file's version. Read again before editing it further.
-When the edit completes the task, add "summary":"what changed, why, and how to verify" inside that same edit object to submit for human review. Omit summary to inspect the diff or continue working. Submit existing drafts with {{"finish":"what changed, why, and how to verify"}}. Include tests where useful. If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep summary, finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
+When the edit completes the task, add "summary":"what changed, why, and how to verify" inside that same edit object to submit for human review. Omit summary to inspect the diff or continue working. Submit existing drafts with {{"finish":"what changed, why, and how to verify"}}. Include tests where useful.
+On submission, request the most useful first check for the staged code by adding "check":"library" (Cargo library tests), "check":"project" (including integration tests) or "check":"swift" (Swift type-check). Example: {{"finish":"Changed the parser and added a regression test. Verify the boundary case.","check":"library"}}. This asks the engineer for permission. No check has run. For mixed Rust and Swift drafts explain what to check on both sides.
+If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep summary, finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
     )
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RequestedCheck {
+    Library,
+    Project,
+    Swift,
 }
 
 #[derive(serde::Deserialize)]
@@ -44,16 +54,19 @@ enum Action {
         edit: usize,
         version: usize,
         spans: Vec<Span>,
+        check: Option<RequestedCheck>,
         #[serde(default)]
         summary: String,
     },
     Create {
         create: String,
+        check: Option<RequestedCheck>,
         #[serde(default)]
         summary: String,
     },
     Finish {
         finish: String,
+        check: Option<RequestedCheck>,
     },
     Blocked {
         blocked: String,
@@ -119,6 +132,24 @@ impl Snapshot {
 }
 
 impl Work<'_> {
+    // Only a hint for the human review. This neither prepares a check nor
+    // reads any of its inputs. A project test requirement cannot be narrowed.
+    fn check_hint(&self, check: RequestedCheck) -> Option<(&'static str, &'static str)> {
+        let mut paths = self.changes.keys().map(|file| &self.files[file - 1].0);
+        match check {
+            RequestedCheck::Swift if paths.any(|path| path.ends_with(".swift")) => {
+                Some(("swift", "Swift type-check"))
+            }
+            RequestedCheck::Library if paths.any(|path| path.ends_with(".rs")) => {
+                Some(("library", "Cargo library tests"))
+            }
+            RequestedCheck::Project if paths.any(|path| path.ends_with(".rs")) => {
+                Some(("project", "Cargo project tests"))
+            }
+            _ => None,
+        }
+    }
+
     fn matches(&self, previous: &Option<BTreeMap<String, String>>) -> bool {
         previous.as_ref().is_some_and(|before| {
             let current: BTreeMap<_, _> = self
@@ -153,6 +184,8 @@ impl Work<'_> {
             "Submit the final edit with summary, finish existing drafts or report a blocker now."
         } else if self.changes.is_empty() {
             "No change staged yet. Use the reads above to edit a small part now if supported. Only look up specific missing facts. Omit summary while more work remains."
+        } else if self.snapshot.allow_related && self.changes.len() == 1 {
+            "Trace the requested outcome through the code that uses this change. Check for missing implementation and tests. Continue if needed before submitting."
         } else {
             "Inspect the staged changes above. Continue with any missing changes or submit with finish if complete."
         };
@@ -560,6 +593,8 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut repairs = 0;
         let mut repairing = false;
         let mut challenge_unchanged = self.retrying_failure;
+        let mut reviewed_outcome = false;
+        let mut requested = None;
         let mut guidance = String::new();
         let (finish, interruption, evidence) = 'task: loop {
             let base = if attempt == 0 {
@@ -629,6 +664,14 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             // One fresh response per isolated mistake. Transport retries and
             // truncated replies do not count as an intervening action.
             let was_repairing = std::mem::take(&mut repairing);
+            let candidate_check = match &action {
+                Some(
+                    Action::Edit { check, .. }
+                    | Action::Create { check, .. }
+                    | Action::Finish { check, .. },
+                ) => *check,
+                _ => None,
+            };
             let (message, mut finish) = match action {
                 Some(Action::Lookup { lookup }) => (work.lookups(&[lookup])?, None),
                 Some(Action::Lookups { lookups }) => (work.lookups(&lookups)?, None),
@@ -637,17 +680,18 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     version,
                     spans,
                     summary,
+                    ..
                 }) if summary.is_empty() || valid(&summary) => {
                     let stage = work.stage(edit, version, &spans)?;
                     work.submission(stage, summary)
                 }
-                Some(Action::Create { create, summary })
-                    if summary.is_empty() || valid(&summary) =>
-                {
+                Some(Action::Create {
+                    create, summary, ..
+                }) if summary.is_empty() || valid(&summary) => {
                     let stage = work.create(create)?;
                     work.submission(stage, summary)
                 }
-                Some(Action::Finish { finish: text }) if valid(&text) => {
+                Some(Action::Finish { finish: text, .. }) if valid(&text) => {
                     (String::new(), Some(text))
                 }
                 Some(Action::Blocked { blocked: text }) if valid(&text) => {
@@ -677,6 +721,28 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 challenge_unchanged = false;
                 finish = None;
                 status = "No revision made. The starting drafts with the failed or interrupted check are byte-for-byte unchanged. Inspect the failing case against the current code. Stage a supported fix or report what prevents it. Do not claim tests passed.".into();
+            }
+            // An initial patch can solve a prerequisite and leave the actual
+            // user workflow unchanged. Give the model one look at that diff
+            // against the full task before it hands a partial change back.
+            if finish.is_some()
+                && !reviewed_outcome
+                && attempt < TURNS
+                && work.snapshot.allow_related
+                && work.changes.len() == 1
+                && work
+                    .draft
+                    .targets
+                    .as_ref()
+                    .map_or(work.files.len(), Vec::len)
+                    > 1
+            {
+                reviewed_outcome = true;
+                finish = None;
+                if !status.is_empty() {
+                    activity.push_str(&format!("{status}\n"));
+                }
+                status = "Checking the draft against the full task. Only one file has changed. Does the requested behavior work end to end, including callers and requested tests? Investigate and complete any missing part now. If this already suffices, finish and explain why. No extra file is required.".into();
             }
             if let Some(summary) = &finish {
                 if !status.is_empty() {
@@ -730,6 +796,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 break (None, Some(format!("Qwen needs input · {text}")), prompt);
             }
             if finish.is_some() {
+                requested = candidate_check.and_then(|check| work.check_hint(check));
                 break (finish, None, prompt);
             }
         };
@@ -744,6 +811,14 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut review = work.finish(finish.as_deref(), &guidance)?;
         review.interrupted = interruption.is_some();
         let mut fields = self.prepare_review(&mut review);
+        if let Some((suite, name)) = requested {
+            if suite != "library" || review.suggested_cargo_suite() == "library" {
+                fields["requestedCheck"] = json!(suite);
+                activity.push_str(&format!(
+                    "Qwen requested {name} · No check run by the task.\n"
+                ));
+            }
+        }
         if let Some(reason) = interruption {
             activity.push_str(&format!("Task interrupted · {reason}\n"));
             fields["interruption"] = json!(reason);
