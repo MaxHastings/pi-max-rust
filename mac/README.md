@@ -142,8 +142,9 @@ clock. Once the budget is exhausted the current reply may still finish.
 
 Select **Check and fix** to preview commands and local inputs before
 **Start & check**. Native offers offline Cargo project tests for Rust and
-Swift compilation for a supported module. Use **Change checks** in a mixed
-project to narrow that choice. If the approved tools cannot cover every
+Swift compilation for a supported module. In mixed projects, the arrow
+beside **Check and fix** lets you preview just Cargo or just Swift without
+reading both sets of inputs first. If the approved tools cannot cover every
 draft, use the individual checks in review. Ordinary Start runs no commands.
 
 Qwen can request checks while working. Submission also checks unverified

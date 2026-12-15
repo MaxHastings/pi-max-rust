@@ -219,14 +219,21 @@ struct InvestigationSheet: View {
 
     @ViewBuilder private var testOptions: some View {
         if review["iterative"] == "yes" && (hasRust || hasSwift) {
-            Toggle("Check and fix", isOn: Binding(get: { tests["testGrant"] != nil }, set: { previewTests($0) }))
-                .help("Preview local inputs. Only Start & check permits execution and sharing failure output.")
-            if hasRust && hasSwift && (!tests.isEmpty || !error.isEmpty) {
-                Menu("Change checks") {
-                    Button("Cargo and Swift") { previewTests(true, checks: "both") }
-                    Button("Cargo only") { previewTests(true, checks: "cargo") }
-                    Button("Swift only") { previewTests(true, checks: "swift") }
-                }.fixedSize()
+            HStack(spacing: 3) {
+                Toggle("Check and fix", isOn: Binding(get: { tests["testGrant"] != nil }, set: { previewTests($0) }))
+                    .help("Preview local inputs. Only Start & check permits execution and sharing failure output.")
+                if hasRust && hasSwift {
+                    Menu {
+                        Button("Cargo and Swift") { previewTests(true, checks: "both") }
+                        Button("Cargo only") { previewTests(true, checks: "cargo") }
+                        Button("Swift only") { previewTests(true, checks: "swift") }
+                    } label: {
+                        Image(systemName: "chevron.down").frame(width: 18, height: 18)
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("Choose checks")
+                    .help("Preview Cargo, Swift or both.")
+                }
             }
         }
     }
