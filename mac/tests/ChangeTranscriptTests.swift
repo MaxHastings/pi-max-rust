@@ -1,4 +1,5 @@
-// Run with Changes.swift as a standalone executable. No app profile required.
+// Test sources: Changes.swift
+// Standalone executable. No app profile required.
 import SwiftUI
 
 @main

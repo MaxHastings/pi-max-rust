@@ -177,14 +177,21 @@ Stopping can leave files and helpers behind.
 
 By default Swift compiles the module and proposed tests. If the module
 has one listed test under `tests` or `Tests` with `@main` on its own line,
-you can also approve running it against Swift drafts. Native links the
-named test with proposed Swift objects and runs the program in a
-separate sandbox. No test edit is required. **Inspect inputs** lists
-other files with `@main` as the first word on a line as **Compile only**.
-Native fixes that list before Start. A broken app entry still fails
-compilation. A test that needs code from an excluded file or another
-unchanged object may fail to link. This runs
-project and draft code. Review identifies an existing or revised test
+you can approve running that test in a separate sandbox. No test edit
+is required. By default Native links the test with proposed Swift objects,
+excluding other files with `@main` as the first word on a line.
+
+For standalone tests with fixed dependencies, list the required Swift
+filenames in a single line in the test, for example
+`// Test sources: Changes.swift Helpers.swift`. Use space-separated names
+from the parent module in the task. Paths, flags, duplicate names and app
+entry files are rejected. The Run option shows the selection. **Inspect
+inputs** lists the exact files for linking. Native links only that test
+and those sources, including unchanged ones. It compiles the other module
+files too, so a broken app entry still fails compilation. A draft cannot
+change the approved list. An excluded dependency can still fail to link.
+
+This runs project and draft code. Review identifies an existing or revised test
 and distinguishes compilation, linking and program exit. Saved input
 comparisons include the test even when it had no edits. A later successful compile leaves
 a failed program unresolved until that same test runs successfully.

@@ -270,8 +270,11 @@ struct InvestigationSheet: View {
                     Toggle(isOn: Binding(get: { tests["runProgram"] == "yes" }, set: {
                         previewTests(true, checks: tests["selected"], run: $0)
                     })) {
-                        Text(verbatim: "Run \(file) against Swift drafts")
+                        let sources = tests["testSources"]
+                        let label = sources.map { $0.count <= 64 ? "with " + $0 : "with the listed test sources" }
+                        Text(verbatim: "Run \(file) " + (label ?? "against Swift drafts"))
                             .fixedSize(horizontal: false, vertical: true)
+                            .help(sources.map { "Link only " + $0 + ". Other edits compile only." } ?? "Link drafts except app entry files.")
                     }
                 }
                 if namingSource || review["newSource"] != nil {
@@ -935,7 +938,7 @@ struct InvestigationSheet: View {
                         if tests["selected"] != "cargo" {
                             Text("Swift compiles the module and proposed tests. Xcode and macro helpers share the outer sandbox.")
                             if tests["runProgram"] == "yes" {
-                                Text("Native runs the named test with Swift drafts in a separate sandbox, including edits to the test. App entry files marked compile only are excluded from linking.")
+                                Text("Native runs the named test in a separate sandbox, including edits to the test. Files marked compile only are excluded from linking.")
                             } else {
                                 Text("No Swift linking or test execution.")
                             }

@@ -14,7 +14,7 @@ struct Grant {
     digest: String,
     swift: Vec<String>,
     program: Option<String>,
-    compile_only: Vec<String>,
+    link: standalone::Link,
     unresolved_test: Option<String>,
     last: Option<CheckedInputs>,
     receipt: Value,
@@ -108,6 +108,7 @@ impl TaskTests {
             return Err(EXPIRED.into());
         }
         let mut program = None;
+        let mut test_sources = None;
         let mut grants = Vec::new();
         let mut inputs = Vec::new();
         let mut commands = Vec::new();
@@ -130,7 +131,7 @@ impl TaskTests {
                 digest,
                 swift: paths,
                 program: None,
-                compile_only: Vec::new(),
+                link: standalone::Link::DraftsExcept(Vec::new()),
                 unresolved_test: None,
                 last: None,
                 receipt: Value::Null,
@@ -159,21 +160,53 @@ impl TaskTests {
         if !swift.is_empty() {
             let mut check = Check::prepare_swift(root.into(), home)?;
             check.proposal = Some(Proposal::swift_task(root, id, &swift, &[], None)?);
-            program = check.proposal.as_ref().and_then(standalone::program);
+            let copy = check.proposal.as_ref().ok_or(EXPIRED)?;
+            program = standalone::program(copy);
+            let companions = program
+                .as_deref()
+                .map(|test| standalone::companions(copy, test))
+                .transpose()
+                .map(Option::flatten);
+            if let Ok(Some(files)) = &companions {
+                test_sources = Some(files.join(", "));
+            }
             if execute {
                 let file = program
                     .as_deref()
                     .ok_or("No single standalone Swift test in the approved sources.")?;
-                let excluded =
-                    standalone::compile_only(check.proposal.as_ref().ok_or(EXPIRED)?, file);
+                let (link, with) = if let Some(files) = companions? {
+                    if !files.iter().all(|name| swift.contains(name)) {
+                        return Err(
+                            "The test requires a source outside the task. Review the file list."
+                                .into(),
+                        );
+                    }
+                    let names = files.join(", ");
+                    (
+                        standalone::Link::Named(files),
+                        format!("only {names} (unchanged or drafted). Other edits compile only"),
+                    )
+                } else {
+                    (
+                        standalone::Link::DraftsExcept(standalone::compile_only(copy, file)),
+                        "Swift drafts except app entry files".to_string(),
+                    )
+                };
                 add(check, swift, "swiftc -c · link and run test",
-                    &format!("Swift compilation, then link and run {file} with Swift drafts except app entry files. No test edit is needed. Preserve its @main entry and assertions"))?;
+                    &format!("Swift compilation, then link and run {file} with {with}. No test edit is needed. Preserve its @main entry and assertions"))?;
                 let grant = grants.last_mut().ok_or(EXPIRED)?;
                 grant.program.clone_from(&program);
-                if !excluded.is_empty() {
-                    inputs.push(format!("Compile only · {}", excluded.join(", ")));
-                    grant.compile_only = excluded;
+                match &link {
+                    standalone::Link::Named(names) => inputs.push(format!(
+                        "Link · {file}, {}\nAll other files compile only.",
+                        names.join(", ")
+                    )),
+                    standalone::Link::DraftsExcept(excluded) if !excluded.is_empty() => {
+                        inputs.push(format!("Compile only · {}", excluded.join(", ")))
+                    }
+                    _ => {}
                 }
+                grant.link = link;
             } else {
                 add(
                     check,
@@ -194,6 +227,9 @@ impl TaskTests {
             "rule":rule, "draftScope":scope, "rounds":ROUNDS.to_string(), "runs":(ROUNDS * grants.len()).to_string()});
         if let Some(file) = program {
             details["testProgram"] = json!(file);
+            if let Some(names) = test_sources {
+                details["testSources"] = json!(names);
+            }
             if execute {
                 details["runProgram"] = json!("yes");
             }
@@ -315,6 +351,10 @@ impl TaskTests {
                     "Standalone Swift test entry point changed. No program launched.".into(),
                 );
             }
+            let linked = program
+                .as_deref()
+                .map(|test| grant.link.files(copy, test))
+                .transpose()?;
             let digest = copy.digest();
             if let Some(last) = grant.last.as_ref().filter(|last| last.digest == digest) {
                 failed |= !last.success || grant.unresolved_test.is_some();
@@ -334,7 +374,7 @@ impl TaskTests {
             let mut run = Run::start(check, &approved)?;
             let mut completed = None;
             let mut result = wait(&mut run, tool, deadline, running)?;
-            if let Some(file) = &program {
+            if let Some(files) = &linked {
                 for next in [Stage::Link, Stage::Execute] {
                     if result["failed"] != "false" {
                         break;
@@ -343,7 +383,7 @@ impl TaskTests {
                     if Instant::now() >= deadline || !running(stage) {
                         return Err("Task stopped before standalone verification.".into());
                     }
-                    run.standalone(next, file, &grant.compile_only)?;
+                    run.standalone(next, files)?;
                     completed = Some(next);
                     result = wait(&mut run, stage, deadline, running)?;
                 }
@@ -385,9 +425,19 @@ impl TaskTests {
                 grant
                     .status
                     .push_str(&format!(" · {stage} · {source} · {file}"));
-                for path in &grant.compile_only {
-                    if edits.iter().any(|edit| edit.path == path) {
-                        grant.status.push_str(&format!(" · Compile only · {path}"));
+                if let standalone::Link::Named(names) = &grant.link {
+                    grant
+                        .status
+                        .push_str(&format!(" · Test sources · {}", names.join(", ")));
+                }
+                for edit in &edits {
+                    if !linked
+                        .as_ref()
+                        .is_some_and(|files| files.iter().any(|f| f == edit.path))
+                    {
+                        grant
+                            .status
+                            .push_str(&format!(" · Compile only · {}", edit.path));
                     }
                 }
             } else if !grant.swift.is_empty() {
@@ -539,6 +589,51 @@ fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_test_sources_are_pinned_even_if_the_draft_changes_its_dependencies() {
+        let test = "ui/tests/Title.swift";
+        let mut copy = Proposal {
+            id: "check".to_owned(),
+            targets: vec!["ui/Other.swift".into(), test.into()],
+            files: Default::default(),
+        };
+        for name in ["ui/TitleModel.swift", "ui/Other.swift", "ui/Count.swift"] {
+            copy.files.insert(name.into(), vec![]);
+        }
+        copy.files
+            .insert("ui/App.swift".into(), b"@main struct App {}".to_vec());
+        let set = |copy: &mut Proposal, names: &str| {
+            copy.files.insert(
+                test.into(),
+                format!("// Test sources: {names}\n@main\nstruct Tests {{}}").into_bytes(),
+            );
+        };
+        set(&mut copy, "TitleModel.swift Count.swift");
+        let link = standalone::Link::Named(standalone::companions(&copy, test).unwrap().unwrap());
+        assert_eq!(
+            link.files(&copy, test).unwrap(),
+            ["ui/TitleModel.swift", "ui/Count.swift", test]
+        );
+        set(&mut copy, "Other.swift");
+        assert!(link.files(&copy, test).is_err());
+        for bad in [
+            "App.swift",
+            "Other.swift Other.swift",
+            "Other.swift\n// Test sources: Count.swift",
+            "",
+            "Missing.swift",
+            "../Other.swift",
+            "Other.swift -o",
+            "/Other.swift",
+        ] {
+            set(&mut copy, bad);
+            assert!(standalone::companions(&copy, test).is_err(), "{bad}");
+        }
+        set(&mut copy, "Other.swift");
+        copy.files.insert("ui/title.swift".into(), vec![]);
+        assert!(standalone::companions(&copy, test).is_err());
+    }
 
     #[test]
     fn swift_program_selection_and_crash_excerpt_are_bounded() {
@@ -745,6 +840,52 @@ mod tests {
         assert!(tests.status().contains("Revised test"));
         assert!(tests.status().contains("Compile only · ui/App.swift"));
         assert!(!tests.available());
+
+        // An unrelated edit uses an app-only symbol. Compile it, but run
+        // the test with the unchanged dependency it actually needs.
+        let dependency = "ui/Expected.swift";
+        let shell = "ui/Screen.swift";
+        let named = format!(
+            "// Test sources: Expected.swift Order.swift\n{}",
+            entry.replace("order != 2", "order != expected")
+        );
+        std::fs::write(root.join(test), &named).unwrap();
+        std::fs::write(root.join(dependency), "let expected = 2").unwrap();
+        std::fs::write(root.join(shell), "let label = 1").unwrap();
+        let preview =
+            |sources| TaskTests::preview(root, &home, "task", "test", false, sources, true);
+        let mut paths = vec![src.into(), app.into(), test.into(), shell.into()];
+        assert!(preview(paths.clone()).is_err());
+        paths.push(dependency.into());
+        let (mut suite, info) = preview(paths).unwrap();
+        assert_eq!(info["testSources"], "ui/Expected.swift, ui/Order.swift");
+        suite
+            .approve("test", "task", &mut String::new(), None)
+            .unwrap();
+        let change = super::super::replacement(
+            shell,
+            "let label = 1",
+            "@MainActor func display() { App.main() }",
+        );
+        let run = |suite: &mut TaskTests, line: &str| {
+            suite.run(
+                &[
+                    super::super::replacement(src, "let order = 0", line),
+                    change,
+                ],
+                deadline,
+                |_| true,
+            )
+        };
+        let fail = run(&mut suite, "let order = 1").unwrap().unwrap();
+        assert!(fail.contains("wrong order"), "{fail}");
+        assert!(run(&mut suite, "let order = 2").unwrap().is_none());
+        assert!(
+            suite.status().contains("Exited successfully")
+                && suite.status().contains("Compile only · ui/Screen.swift")
+        );
+        std::fs::write(root.join(dependency), "let expected = 3").unwrap();
+        assert!(run(&mut suite, "let order = 3").is_err());
         assert_eq!(
             std::fs::read_to_string(root.join(src)).unwrap(),
             "let order = 0"
@@ -762,7 +903,7 @@ mod tests {
                 digest: String::new(),
                 swift: Vec::new(),
                 program: None,
-                compile_only: Vec::new(),
+                link: standalone::Link::DraftsExcept(Vec::new()),
                 unresolved_test: None,
                 last: None,
                 receipt: Value::Null,
@@ -844,7 +985,7 @@ mod tests {
             digest: String::new(),
             swift: vec![swift.path.into()],
             program: None,
-            compile_only: Vec::new(),
+            link: standalone::Link::DraftsExcept(Vec::new()),
             unresolved_test: None,
             last: None,
             receipt: Value::Null,

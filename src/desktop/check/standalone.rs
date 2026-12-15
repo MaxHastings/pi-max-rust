@@ -43,6 +43,76 @@ pub(super) fn compile_only(copy: &Proposal, test: &str) -> Vec<String> {
         .collect()
 }
 
+// The edit list isn't a dependency list. A standalone test can name the
+// module sources it runs with, independent of which files Qwen drafts.
+// Only resolve existing basenames in the captured module. No file access,
+// flags or commands come from the declaration.
+pub(super) fn companions(copy: &Proposal, test: &str) -> Result<Option<Vec<String>>, String> {
+    let invalid = "Check the Swift test sources. Use distinct Swift filenames from the approved module, without entry points.";
+    let text = std::str::from_utf8(copy.files.get(test).ok_or(invalid)?).map_err(|_| invalid)?;
+    let mut lines = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("// Test sources:"));
+    let Some(list) = lines.next() else {
+        return Ok(None);
+    };
+    if lines.next().is_some() || list.trim().is_empty() {
+        return Err(invalid.into());
+    }
+    let folder = Path::new(test)
+        .parent()
+        .and_then(Path::parent)
+        .ok_or(invalid)?;
+    let excluded = compile_only(copy, test);
+    let mut names = std::collections::BTreeSet::new();
+    for file in copy.files.keys().filter(|f| f.ends_with(".swift")) {
+        let leaf = file.rsplit('/').next().ok_or(invalid)?;
+        if !names.insert(leaf.to_lowercase()) {
+            return Err(invalid.into());
+        }
+    }
+    let mut sources = Vec::new();
+    for name in list.split_whitespace() {
+        if !name.ends_with(".swift")
+            || name.starts_with('.')
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return Err(invalid.into());
+        }
+        let path = folder.join(name).to_string_lossy().into_owned();
+        if !copy.files.contains_key(&path) || excluded.contains(&path) || sources.contains(&path) {
+            return Err(invalid.into());
+        }
+        sources.push(path);
+    }
+    Ok(Some(sources))
+}
+
+pub(super) enum Link {
+    DraftsExcept(Vec<String>),
+    Named(Vec<String>),
+}
+
+impl Link {
+    pub(super) fn files(&self, copy: &Proposal, test: &str) -> Result<Vec<String>, String> {
+        let names = companions(copy, test)?;
+        let mut linked = match self {
+            Self::Named(original) if Some(original) == names.as_ref() => original.clone(),
+            Self::DraftsExcept(skip) if names.is_none() => copy
+                .targets
+                .iter()
+                .filter(|file| file.as_str() != test && !skip.contains(file))
+                .cloned()
+                .collect(),
+            _ => return Err("Test sources changed. Review the check again.".into()),
+        };
+        linked.push(test.to_owned());
+        Ok(linked)
+    }
+}
+
 #[derive(Copy, Clone)]
 pub(super) enum Stage {
     Link,
@@ -77,17 +147,10 @@ pub(super) fn excerpt(output: &str) -> &str {
 impl Run {
     // The compiler emitted one object per source into its private
     // scratch folder. Neither a model nor a file supplies command text.
-    pub(super) fn standalone(
-        &mut self,
-        stage: Stage,
-        program: &str,
-        compile_only: &[String],
-    ) -> Result<(), String> {
-        let copy = self
-            .candidate
-            .as_ref()
-            .filter(|_| self.swift)
-            .ok_or("No Swift draft.")?;
+    pub(super) fn standalone(&mut self, stage: Stage, linked: &[String]) -> Result<(), String> {
+        if !self.swift || self.candidate.is_none() || linked.is_empty() {
+            return Err("No Swift draft.".into());
+        }
         let build = self.scratch.join("build");
         let binary = build.join("ReviewedTests");
         let project = self.scratch.join("proposal");
@@ -101,11 +164,7 @@ impl Run {
                     .arg(policy)
                     .arg(format!("{tools}/swiftc"))
                     .env("PATH", format!("{tools}:/usr/bin:/bin"));
-                let existing = (!copy.file.lines().any(|path| path == program)).then_some(program);
-                for file in copy.file.lines().chain(existing) {
-                    if compile_only.iter().any(|skip| skip == file) {
-                        continue;
-                    }
+                for file in linked {
                     let stem = Path::new(file).file_stem().ok_or(failed)?;
                     let mut object = stem.to_os_string();
                     object.push(".o");
