@@ -1975,7 +1975,7 @@ private struct Workspace: View {
         }
         if asking && !planText.isEmpty { Toggle("Include saved plan", isOn: $includePlan) }
         if !answer.isEmpty { Button("Clear") { answer = "" } }
-        if !composingTask {
+        if !composingTask && (!answer.isEmpty || !noObjective || dirty) {
             Button("Create task…", action: composeTask)
         }
         if directChat && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

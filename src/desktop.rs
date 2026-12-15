@@ -655,12 +655,31 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let mut names =
             investigation::catalog::Catalog::list(&root, field("folder")?, field("suffix")?)?;
         state.verify_project(&root)?;
-        let mut result = if input["local"] == "yes" {
-            names.local_choices()
+        let local = input["local"] == "yes";
+        let automatic = local && input["matchTask"] == "yes";
+        let selection = if automatic {
+            names.project_choices(field("answer")?)
+        } else {
+            local.then(|| names.local_choices())
+        };
+        let mut result = if let Some(rows) = selection {
+            rows
+        } else if state.review.is_some() {
+            // A replacement may only prepare a local selection here.
+            let mut rows = names.local_choices();
+            rows["narrow"] = json!("yes");
+            rows
         } else {
             let context = plan::Plan::selected(&profile, &root, input)?;
-            let prompt = names.prompt(field("answer")?, context)?;
-            state.preview(prompt)?
+            match names.prompt(field("answer")?, context) {
+                Ok(prompt) => state.preview(prompt)?,
+                Err(message) if automatic && message == investigation::catalog::NAMES_TOO_LONG => {
+                    let mut rows = names.local_choices();
+                    rows["narrow"] = json!("yes");
+                    rows
+                }
+                Err(message) => return Err(message),
+            }
         };
         result["scope"] = json!(names.id());
         state.catalog = Some(names);

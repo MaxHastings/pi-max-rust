@@ -319,9 +319,11 @@ struct InvestigationSheet: View {
     @State private var projectSources = false
     @State private var chosenPaths: Set<String>?
     @State private var askForPaths = false
+    @State private var matchedFrom: Int?
 
     private func listNames(local: Bool, expanding id: String? = nil) {
-        let input = ["op":id == nil ? "list_sources" : "expand_sources", "catalog":id ?? "", "replaceReview":replacement?.review ?? "", "local":local ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
+        let automatic = local && projectSources && previewProject && chosenPaths == nil && id == nil
+        let input = ["op":id == nil ? "list_sources" : "expand_sources", "catalog":id ?? "", "replaceReview":replacement?.review ?? "", "local":local ? "yes" : "no", "matchTask":automatic ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
         error = ""
         reading = true
         Task {
@@ -332,7 +334,10 @@ struct InvestigationSheet: View {
                 projectSources = false
                 error = problem
             } else {
-                if local {
+                if automatic && result["prompt"] != nil {
+                    askForPaths = true
+                    projectSources = false
+                } else if local {
                     guard let raw = result["choices"],
                           let rows = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)),
                           !rows.isEmpty, rows.allSatisfy({ $0.count == 3 && Int($0[2]) != nil }) else {
@@ -342,21 +347,13 @@ struct InvestigationSheet: View {
                     }
                     choices = rows
                     if projectSources {
-                        let fits = rows.count <= (Int(result["maxFiles"] ?? "") ?? 0) &&
-                            rows.reduce(0, { $0 + (Int($1[2]) ?? 0) }) <= (Int(result["maxBytes"] ?? "") ?? 0)
                         if let chosenPaths {
                             selected = Set(rows.filter { chosenPaths.contains($0[1]) }.map { $0[0] })
-                        } else if previewProject && fits {
+                        } else if automatic && result["narrow"] != "yes" {
+                            matchedFrom = result["matchedFrom"].flatMap(Int.init)
                             selected = Set(rows.map { $0[0] })
                             catalog = result
                             read()
-                            return
-                        } else if previewProject {
-                            // A larger project needs separate approval to share
-                            // names and sizes. No source content goes with it.
-                            forget()
-                            askForPaths = true
-                            listNames(local: false)
                             return
                         }
                     }
@@ -441,7 +438,18 @@ struct InvestigationSheet: View {
                         }
                         Divider()
                         Text(verbatim: root).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                        Text("Preview selected files locally. Nothing is shared until you approve the next screen.")
+                        if catalog["narrow"] == "yes" {
+                            HStack {
+                                Text("Too many paths for one request. Name a feature or folder above, or filter below.")
+                                Button("Match task") {
+                                    forget()
+                                    projectSources = true
+                                    listNames(local: true)
+                                }.disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        } else {
+                            Text("Preview selected files locally. Nothing is shared until you approve the next screen.")
+                        }
                     } else {
                         Text("Choose a source scope").font(.title2.bold())
                     }
@@ -480,7 +488,7 @@ struct InvestigationSheet: View {
                     Text("Select files to read locally. Review the snapshot before sharing any contents.")
                 }
                 ScrollView {
-                    VStack(alignment: .leading) {
+                    LazyVStack(alignment: .leading) {
                         if visible.isEmpty { Text("No matching paths.").foregroundStyle(.secondary) }
                         ForEach(visible, id: \.self) { i in
                             let row = choices[i]
@@ -580,6 +588,7 @@ struct InvestigationSheet: View {
     }
 
     private func forget() {
+        matchedFrom = nil
         clearCatalog()
         _ = call(["op":replacement == nil ? "cancel" : "back"])
         review = [:]
@@ -828,7 +837,11 @@ struct InvestigationSheet: View {
                 let eligible = review["targetNames"]?.split(separator: "\n").count ?? available
                 let limit = min(eligible, Int(review["draftLimit"] ?? "") ?? 1)
                 let targets = limit > 1 ? "up to \(limit) files" : "one file"
-                let reading = count == 1 ? "1 file" : "\(count) files"
+                let reading = matchedFrom.map { "\(count) of \($0) files" } ?? (count == 1 ? "1 file" : "\(count) files")
+                if matchedFrom != nil {
+                    Text("Selected locally by matching paths and nearby files. Use Change request to adjust.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if simplePreview {
                     Label(working ? "Read \(reading) and draft \(targets) in memory" : "Read \(reading) to \(task ? "suggest a task" : "answer your question")",
                           systemImage: working ? "pencil.line" : "magnifyingglass")

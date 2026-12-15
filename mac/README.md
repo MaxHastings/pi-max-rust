@@ -11,8 +11,8 @@ Expand **Direction** to edit it or manage objectives. Use **⌘⌥S** to hide
 or show the sidebar. The folder at the bottom switches projects.
 
 With a model configured, type a change and choose **Build** (⌘B) to
-review a task. On a blank project, **Build** before typing opens the same
-task editor as **Create task**. Press ⌘Return there to review, or **Back
+review a task. On a blank project, **Build** before typing opens the task
+editor. Press ⌘Return there to review, or **Back
 to chat** to keep the words in the conversation. Neither starts the agent.
 
 For conversation, type a message and press **Send** (⌘Return).
@@ -99,10 +99,18 @@ No model request runs on opening the preview. Use **Inspect request and
 files** to see the first request and snapshots. Use **Change request**
 to exclude private files, edit the focus or choose **More options**.
 
-When the source list is too large to read together, you can authorize
-Qwen to choose from names and sizes. Review that request first. Native
-previews the chosen files locally, then asks before sharing their contents.
-If the name list itself exceeds the limits, narrow the folder or extension.
+When the project exceeds the local preview limit, Native looks for
+distinctive words from your task in file and folder names. A partial
+preview shows the selected count and total. It can include nearby files
+one level above matching folders. It can miss relevant code. Inspect
+the paths and use **Change request** to adjust them before Start.
+The rest of the project stays outside this request.
+
+If a useful selection does not fit, you can authorize Qwen to choose
+from names and sizes. Review that request first. Native previews the
+chosen files locally before asking about their contents. For very large
+name lists, describe a feature or folder and use **Match task** to try
+again locally, or filter the paths yourself.
 
 For a specific objective, type it in the composer. Choose **Build** for
 a change or **Maintain** for an issue. Both use your message and any
@@ -427,7 +435,7 @@ any investigation. Back returns to manual selection with your draft intact.
 
 ## Investigating a question
 
-Type a new question with Include saved plan off and choose Investigate.
+Type a new question with Include saved plan off and choose **Ask project**.
 For a direct read, choose one project folder and one extension. Read locally takes a snapshot
 of the matching direct children. No network call happens at this stage.
 Use Add folder to include another folder or extension from this project.
@@ -712,7 +720,7 @@ lookups and permissions stay out. **Restart from disk** omits the drafts.
 
 Describe an outcome in Create task, or choose Use as task on a proposal
 with a recognized final task line. Edit the description and select folders
-as for Investigate. Read locally prepares a preview. Allow and propose
+as for Ask project. Read locally prepares a preview. Allow and propose
 authorizes the bounded investigation above. By default Qwen can suggest one file
 and focus line by number only after receiving that nonblank line. The suggestion
 may still be wrong. **Retry task** reopens the wording and original list
@@ -729,12 +737,13 @@ scope before starting. Change request lets you edit it. Use **Create task** to c
 different scope. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
-For work that crosses files, choose **Allow a related change** before
-reading the snapshot. **Allow coordinated draft** permits up to two
+For a non-iterative proposal across files, choose **Allow edits across
+files** before reading the snapshot. **Allow coordinated draft** permits up to two
 targets from the selected snapshot. Both must have an inspected line.
 Each draft has up to five requests within the same 180 seconds from
 task start. The second can include the first diff. If either draft fails,
 neither is offered. A single-file result uses the ordinary review.
+
 ### Reviewing changes across files
 
 The list shows the file count, additions and removals. Select any filename
