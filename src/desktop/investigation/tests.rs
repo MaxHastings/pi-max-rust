@@ -2811,6 +2811,36 @@ const STAGE: &str =
 const FINISH: &str = r#"{"finish":"Change both APIs. Check the project."}"#;
 
 #[test]
+fn repeated_lookups_prompt_a_change_of_approach_without_stopping_real_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n// next\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut calls = 0;
+    let (fields, _) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            calls += 1;
+            assert_eq!(sent.contains("Reconsider the approach"), calls == 4);
+            Ok(match calls {
+                1 | 2 => r#"{"lookup":["read",1,1,1]}"#.into(),
+                3 => r#"{"lookup":["find","absent"]}"#.into(),
+                4 => r#"{"lookups":[["find","absent"],["read",1,2]]}"#.into(),
+                5..=26 => json!({"edit":1,"version":calls-5,"spans":[{"first":1,"last":1,
+                "lines":[format!("fn step_{calls}() {{}}")]}]})
+                .to_string(),
+                27 => FINISH.into(),
+                _ => panic!("unexpected turn"),
+            })
+        })
+        .unwrap();
+    assert_eq!(fields["proposed"], "fn step_26() {}\n// next\n");
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n// next\n"
+    );
+}
+
+#[test]
 fn an_early_test_request_cannot_create_its_own_permission() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

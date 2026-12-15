@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 
 pub(super) const ACTION_REPAIRS: usize = 3;
-pub(super) const TURNS: usize = 24;
+pub(super) const TURNS: usize = 40;
 pub(super) const WINDOW: Duration = Duration::from_secs(300);
 const LIMIT: usize = super::INVESTIGATION_BYTES;
 const INVALID_ACTION: &str = "Invalid action discarded. Requesting a new action.";
@@ -149,6 +149,7 @@ struct Work<'a> {
     restored: BTreeMap<usize, usize>,
     lookups: VecDeque<Lookup>,
     notes: VecDeque<String>,
+    empty_rounds: usize,
 }
 
 impl Snapshot {
@@ -246,10 +247,12 @@ impl Work<'_> {
         }
         let mut prompt = format!("{initial}\nCurrent drafts (untrusted):\n");
         self.append_drafts(&mut prompt);
-        let next = if failed_start {
-            "Still on the starting drafts with an unsuccessful check. Compare a concrete reported failure with those lines. Stage a supported fix or report a blocker."
-        } else if turn == TURNS {
+        let next = if turn == TURNS {
             "Submit the final edit with summary, finish existing drafts or report a blocker now."
+        } else if self.empty_rounds >= 2 {
+            "Consecutive rounds returned no new source lines. Reconsider the approach. Use current evidence, try a different route or report a concrete blocker."
+        } else if failed_start {
+            "Still on the starting drafts with an unsuccessful check. Compare a concrete reported failure with those lines. Stage a supported fix or report a blocker."
         } else if self.changes.is_empty() {
             "No change staged yet. Use the reads above to edit a small part now if supported. Only look up specific missing facts. Omit summary while more work remains."
         } else if self.snapshot.allow_related && self.changes.len() == 1 {
@@ -321,6 +324,7 @@ impl Work<'_> {
     fn lookups(&mut self, actions: &[Vec<Value>]) -> Result<String, String> {
         let results = Snapshot::lookup_group(&self.files, actions, RESULT)?;
         let mut summaries = Vec::new();
+        let mut new_lines = false;
         for (action, result) in actions.iter().zip(results) {
             let super::LookupResult {
                 text,
@@ -348,11 +352,13 @@ impl Work<'_> {
                 self.lookups.push_back(repeated);
                 summaries.push(format!("{summary} · Already in context · 0 new lines"));
             } else {
+                new_lines |= !incoming.rows.excerpts.is_empty();
                 self.lookups.retain(|old| !incoming.covers(old));
                 self.lookups.push_back(incoming);
                 summaries.push(summary);
             }
         }
+        self.empty_rounds = if new_lines { 0 } else { self.empty_rounds + 1 };
         Ok(summaries.join("\n"))
     }
 
@@ -685,6 +691,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             restored: BTreeMap::new(),
             lookups: VecDeque::new(),
             notes: VecDeque::new(),
+            empty_rounds: 0,
         };
         let mut preview = initial.clone();
         work.append_drafts(&mut preview);
@@ -721,6 +728,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             restored: BTreeMap::new(),
             lookups: VecDeque::new(),
             notes: VecDeque::new(),
+            empty_rounds: 0,
         };
         for (file, change) in &work.changes {
             work.files[*file - 1].1 = change.review.staged_text().to_owned();
@@ -848,6 +856,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             };
             let mut update = None;
             let mut test_now = false;
+            if !matches!(action, Some(Action::Lookup { .. } | Action::Lookups { .. })) {
+                work.empty_rounds = 0;
+            }
             let (message, mut finish) = match action {
                 Some(Action::Lookup { lookup, note }) => {
                     update = note;

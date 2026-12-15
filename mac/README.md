@@ -484,7 +484,7 @@ A partial save can leave just the new file in place. Inspect any recovery
 notice before continuing. Checks on paths and directory identities are
 best effort against concurrent changes. Use a trusted working folder.
 
-Up to 24 requests of 40,000 bytes each can start in five minutes. Qwen
+Up to 40 requests of 40,000 bytes each can start in five minutes. Qwen
 can group up to four searches or reads per request. A short result leaves
 room for a longer one in the same group, regardless of request order.
 A read can request an inclusive range or continue from a starting line
@@ -495,7 +495,9 @@ object before acting on it.
 The current request repeats the approved task after the file excerpts.
 Nested reads of the same version share one excerpt. When a read adds
 no lines, activity says so. Partial overlaps and separate ranges stay
-distinct. Search results cannot replace a direct read.
+distinct. After two consecutive rounds of empty or repeated lookups,
+Native points this out to Qwen. Qwen decides how to proceed.
+Search results cannot replace a direct read.
 
 Each edit replaces one or more ranges of numbered lines from current
 reads of the same file version. Search hits cannot authorize edits.
