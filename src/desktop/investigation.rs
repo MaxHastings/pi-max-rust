@@ -1002,7 +1002,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 && !matches!(decision, Decision::Lookup { .. })
             {
                 if reminded || finish || round + 1 >= REQUESTS {
-                    return Err("No source lines were inspected. Maintenance could not be assessed. No change was proposed.".into());
+                    return Err("No source lines were inspected. The review was inconclusive. No change was proposed.".into());
                 }
                 reminded = true;
                 step = "No source lines inspected · Requesting a lookup".into();

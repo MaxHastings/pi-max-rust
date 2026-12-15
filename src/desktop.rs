@@ -1209,8 +1209,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     state.fresh = true;
     let mut review = state.preview(prompt)?;
-    let objective = "Find a useful next change toward this direction and how to verify it.";
-    review["scopedTask"] = json!(format!("{objective}\n\n{}", goal.text));
+    review["scopedTask"] = json!(direction::task(&goal, &goal.revision, "Build", "")?);
     if op == "resume" {
         review["scopedPlan"] = json!(field("planRevision")?);
     }

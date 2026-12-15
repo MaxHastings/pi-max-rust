@@ -18,10 +18,11 @@ checks stay with the previous version.
 
 1. Open a folder. With an empty composer, **Maintain** investigates your
    chosen files for a concrete problem, even without a direction. **Build**
-   suggests a next step using your saved direction and top-level names.
-   Type an objective first to go straight to an editable task instead.
-2. For a task, choose **Inspect sources** from that review, **Create
-   task**, or **Use as task**. To let Qwen investigate and revise a change
+   looks for a next step toward your direction in files you choose.
+   For an empty project, try **Direction and names only**. Type an
+   objective first to go straight to an editable task.
+2. Choose **Review task** on a source suggestion, **Create task** for
+   a new task or **Use as task** on a draft. To let Qwen investigate and revise a change
    in memory, select **Work iteratively**. A second target needs its own
    opt-in. You can specify one new Rust source path for a module or test.
    Choose source files, read them locally and review the snapshot

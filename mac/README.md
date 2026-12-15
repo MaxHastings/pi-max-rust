@@ -43,11 +43,11 @@ the suggestion request. **Include saved plan** carries the plan selection
 into the task. Cancel leaves the original message in the composer.
 **Review question** still prepares an ordinary question without Direction.
 
-With an empty composer, **Build** prepares a read-only suggestion request
-using the saved direction and immediate entry names. **Maintain** opens a
-read-only source investigation even with no saved direction. Edit the focus,
-choose files and review the exact prompt and destination. **Allow and
-propose** lets Qwen read and search those snapshots. It can suggest a fix
+With an empty composer, **Build** looks for a next step toward Direction.
+**Maintain** looks for a concrete problem even with no saved direction.
+Both start with a read-only source investigation. Edit the focus, choose
+files and review the exact prompt and destination. **Allow and propose**
+lets Qwen read and search those snapshots. It can suggest a change
 at a source line it inspected or explain why the evidence is insufficient.
 A name list or an empty search alone cannot support a conclusion. If Qwen
 tries to finish without inspecting a nonblank source line, Native can ask
@@ -170,12 +170,13 @@ The browser index is separate from task permissions.
 
 ## Inspecting sources before a proposal
 
-In the review for Build or Build from plan, choose **Inspect
-sources** to start from an editable task based on Direction. This closes
-the first request without sending it. List source names or choose source folders and
-extensions as for Create task. Review the task and scope, then choose
-**Allow and propose** for a suggestion or **Allow and draft edit** to
-continue to a diff. Neither option authorizes commands or writes.
+For a project without sources, open Build and choose **Direction and
+names only** before editing the focus. This previews one request with
+Direction and top-level names. A suggestion here can only use that context.
+Choose **Inspect sources** in that preview or in Build from plan to switch
+to read-only source investigation without sending the pending request.
+Review the selected files before **Allow and propose**. Choose **Review
+task** on a source suggestion to decide what to ask Qwen to implement.
 
 Build from plan includes the saved plan as untrusted background on each
 investigation request. Check the full first request before sharing.

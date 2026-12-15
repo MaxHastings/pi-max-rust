@@ -1,5 +1,10 @@
 import SwiftUI
 
+enum Discovery: String {
+    case build = "Build"
+    case maintain = "Maintain"
+}
+
 struct InvestigationDraft: Identifiable {
     let id = UUID()
     let text: String
@@ -8,7 +13,7 @@ struct InvestigationDraft: Identifiable {
     var reuse: String?
     var planRevision: String?
     var iterative = false
-    var discovery = false
+    var discovery: Discovery?
     var fromSuggestion = false
     var saved: InvestigationSheet.Saved?
     var fixingTask = false
@@ -116,8 +121,9 @@ struct InvestigationSheet: View {
     @State var question: String
     @State var output: String
     @State var iterative = false
-    var discovery = false
+    var discovery: Discovery?
     var fromSuggestion = false
+    var namesOnly: (focus: String, open: () -> Void)?
     struct Request {
         let prompt: String
         let scope: String
@@ -291,7 +297,7 @@ struct InvestigationSheet: View {
     private func read() {
         var input = ["op":"snapshot", "continueDraft":continuing && iterative && previousScope != nil ? "yes" : "no", "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
-                     "scope": review["scope"] ?? "", "purpose": discovery ? "discovery" : task ? "task" : "question"]
+                     "scope": review["scope"] ?? "", "purpose": discovery != nil ? "discovery" : task ? "task" : "question"]
         if let history {
             input.merge(history) { current, _ in current }
             input["iterative"] = "yes"
@@ -458,7 +464,7 @@ struct InvestigationSheet: View {
     private var title: String {
         if fixingTask { return "Request a fix" }
         if saved != nil { return "Retry task" }
-        if discovery { return "Maintain · Read-only investigation" }
+        if let discovery { return "\(discovery.rawValue) · Read-only investigation" }
         if replacement != nil { return "Reconsider task" }
         return task ? "Create task" : "Investigate"
     }
@@ -577,9 +583,9 @@ struct InvestigationSheet: View {
                     reviewFiles
                 }
             } else {
-                if discovery && !adding {
+                if let discovery, !adding {
                     Text("Choose files for a read-only review. Qwen can suggest a task or report no finding. No edits or commands.")
-                    TextEditor(text: $question).font(.body).frame(height: 142).accessibilityLabel("Maintenance focus")
+                    TextEditor(text: $question).font(.body).frame(height: 142).accessibilityLabel(discovery == .build ? "Build focus" : "Maintenance focus")
                 } else if task && !adding {
                     Text("Describe the outcome. After reviewing the source scope, choose a suggestion or a draft you can check before applying.")
                     taskFields
@@ -608,6 +614,11 @@ struct InvestigationSheet: View {
                             reviewFiles
                             Button(planRevision == nil ? "List source names" : "List names with plan") { listNames(local: false) }
                         }.disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let namesOnly, !adding {
+                        Button("Direction and names only…", action: namesOnly.open)
+                            .disabled(question != namesOnly.focus)
+                            .help("Preview a suggestion using the saved direction and top-level names. Restore the original focus to use this option.")
                     }
                     if reading { ProgressView().controlSize(.small) }
                     Spacer()

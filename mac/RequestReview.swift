@@ -35,7 +35,7 @@ struct RequestReview: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding()
             }.background(.background)
             if inspect != nil {
-                Text("Need project evidence? Inspect sources prepares a separate task for review without sending this request.").font(.callout)
+                Text("Inspect sources opens a read-only investigation without sending this request.").font(.callout)
             }
             HStack {
                 if let inspect { Button("Inspect sources…", action: inspect) }

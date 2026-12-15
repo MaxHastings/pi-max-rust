@@ -45,6 +45,7 @@ private struct Turn: Identifiable {
     var response = ""
     var failure = ""
     var unusedReply: String?
+    var reviewObjective: String?
     var taskOutput = ""
     var sourceTask: String?
     var savedRetry: InvestigationSheet.Saved?
@@ -711,23 +712,19 @@ private struct Workspace: View {
         refinement = result
     }
 
-    private func suggest(_ label: String) {
+    private func suggest(_ kind: Discovery) {
         if dirty {
             save()
             guard error.isEmpty, !dirty else { return }
         }
-        if answer.isEmpty && label != "Maintain" {
-            prepare(label)
-            return
-        }
         guard asking || answer.isEmpty else { return }
-        let result = call(["op":"objective", "action":label, "objective":answer, "root":root, "revision":revision])
+        let result = call(["op":"objective", "action":kind.rawValue, "objective":answer, "root":root, "revision":revision])
         guard let goal = result["task"] else {
             error = result["error"] ?? "Could not prepare the task."
             return
         }
         error = ""
-        investigation = InvestigationDraft(text: goal, task: true, planRevision: !answer.isEmpty && includePlan ? plan["revision"] : nil, iterative: !answer.isEmpty, discovery: answer.isEmpty)
+        investigation = InvestigationDraft(text: goal, task: true, planRevision: !answer.isEmpty && includePlan ? plan["revision"] : nil, iterative: !answer.isEmpty, discovery: answer.isEmpty ? kind : nil)
     }
 
     private func save() {
@@ -1000,20 +997,20 @@ private struct Workspace: View {
         recoverCorrection(index)
     }
 
-    private func investigate(_ request: InvestigationSheet.Request, replacing: Bool = false) {
+    private func investigate(_ request: InvestigationSheet.Request, replacing: Bool = false, reviewObjective: String? = nil) {
         send(request.prompt, scope: request.scope, taskOutput: request.output,
              taskPlan: request.planRevision, correction: replacing ? request.question : nil,
-             retryInterrupted: request.retryInterrupted)
+             retryInterrupted: request.retryInterrupted, reviewObjective: reviewObjective)
     }
 
     private func send(_ prompt: String, scope: String = "", taskOutput: String = "", taskPlan: String? = nil,
-                      correction: String? = nil, retryInterrupted: Bool = false) {
+                      correction: String? = nil, retryInterrupted: Bool = false, reviewObjective: String? = nil) {
         let question = request?["question"]
         request = nil
-        let typed = ["Ask", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Maintain", "Investigate"].contains(action)
+        let typed = reviewObjective != nil || ["Ask", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
         let message = correction ?? question ?? (typed ? answer : action == "Resume" ? directionContext + "\n\nSaved plan\n" + planText : directionContext)
         let revisiting = turns.last(where: { $0.taskEvidence != nil })?.taskEvidence == scope
-        turns.append(Turn(label: action, message: message, taskOutput: taskOutput,
+        turns.append(Turn(label: action, message: message, reviewObjective: reviewObjective, taskOutput: taskOutput,
                           taskEvidence: revisiting ? scope : nil, taskPlan: taskPlan))
         let index = turns.count - 1
         if correction == nil && (question == nil || question == answer) { answer = "" }
@@ -1063,7 +1060,7 @@ private struct Workspace: View {
             }
             turns[index].unusedReply = result["unusedReply"]
             if let failure = result["error"] {
-                if !["Task", "Maintain"].contains(action) && (typed || question != nil) && answer.isEmpty { answer = message }
+                if reviewObjective == nil && action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
                 recoverCorrection(index)
@@ -1156,15 +1153,15 @@ private struct Workspace: View {
                         } else {
                             VStack(alignment: .leading, spacing: 9) {
                                 HStack {
-                                    Text(turn.label == "Maintain" ? "Read-only review" : "You").fontWeight(.semibold)
+                                    Text(turn.reviewObjective != nil ? "Read-only review" : "You").fontWeight(.semibold)
                                     Text(turn.label).foregroundStyle(.secondary)
                                     if turn.taskPlan != nil { Label("With plan", systemImage: "bookmark").foregroundStyle(.secondary) }
                                     if !["Reply","Revise"].contains(turn.label) {
                                         Text("· New context").foregroundStyle(.secondary)
                                     }
                                 }.font(.callout)
-                                if turn.label == "Maintain" {
-                                    DisclosureGroup("Maintenance focus") {
+                                if turn.reviewObjective != nil {
+                                    DisclosureGroup(turn.label == "Build" ? "Build focus" : "Maintenance focus") {
                                         Text(verbatim: turn.message).textSelection(.enabled)
                                     }
                                 } else {
@@ -1188,7 +1185,7 @@ private struct Workspace: View {
                                     }
                                     if active {
                                         ProgressView().controlSize(.small)
-                                        Text(taskProgress["checkpoint"] != nil ? "Paused" : ["Investigate", "Task", "Maintain"].contains(turn.label) ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
+                                        Text(taskProgress["checkpoint"] != nil ? "Paused" : (turn.reviewObjective != nil || ["Investigate", "Task"].contains(turn.label)) ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
                                     }
                                 }.font(.callout).padding(.top, 5)
                                 if let suggestion = turn.suggestion {
@@ -1242,15 +1239,17 @@ private struct Workspace: View {
                                     HStack {
                                         if let key = turn.taskEvidence, turn.id == latestTask {
                                             Button("Review task…") {
-                                                let goal = instruction + "\n\nSuggested starting point · " + file + " line " + turn.focus + "\n\nOriginal objective\n" + turn.message
+                                                let objective = turn.reviewObjective ?? turn.message
+                                                let goal = instruction + "\n\nSuggested starting point · " + file + " line " + turn.focus
+                                                    + (objective.isEmpty ? "" : "\n\nOriginal objective\n" + objective)
                                                 investigation = InvestigationDraft(text: goal, task: true, reuse: key,
                                                     planRevision: turn.taskPlan, iterative: true, fromSuggestion: true)
                                             }.buttonStyle(.borderedProminent)
                                         }
-                                        if turn.label != "Maintain" || turn.id != latestTask {
+                                        if turn.reviewObjective == nil {
                                             Button("Draft edit…") { draft(turn, file, instruction, []) }
                                         }
-                                        if !support.isEmpty && turn.label != "Maintain" {
+                                        if !support.isEmpty && turn.reviewObjective == nil {
                                             Button("Draft with suggested excerpts (\(support.count))…") {
                                                 draft(turn, file, instruction, Set(support.map(\.id)))
                                             }
@@ -1278,7 +1277,7 @@ private struct Workspace: View {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                if !active && turn.appliedFile == nil && turn.label != "Maintain" {
+                                if !active && turn.appliedFile == nil && turn.reviewObjective == nil {
                                     if let retry = turn.savedRetry {
                                         Button("Retry task…") {
                                             investigation = InvestigationDraft(text: retry.task.goal, task: true, saved: retry)
@@ -1631,12 +1630,12 @@ private struct Workspace: View {
                     Spacer()
                     if modelConfigured {
                         Group {
-                            Button(dirty ? "Save & Maintain" : "Maintain") { suggest("Maintain") }
+                            Button(dirty ? "Save & Maintain" : "Maintain") { suggest(.maintain) }
                                 .buttonStyle(.borderedProminent).tint(noObjective ? .accentColor : .secondary)
                                 .disabled(dirty && noObjective)
                                 .help(answer.isEmpty ? "Review files for a read-only maintenance suggestion." : "Use your message as the issue to investigate.")
                             if !noObjective {
-                                Button(dirty ? "Save & Build" : "Build") { suggest("Build") }
+                                Button(dirty ? "Save & Build" : "Build") { suggest(.build) }
                                     .buttonStyle(.borderedProminent)
                             }
                         }.disabled(busy || editingFile || (!answer.isEmpty && (!asking || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
@@ -1813,12 +1812,15 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion) { request in
+            let namesOnly: (String, () -> Void)? = draft.discovery == .build && draft.planRevision == nil
+                ? (draft.text, { investigation = nil; prepare("Build") }) : nil
+            InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly) { request in
                 investigation = nil
-                action = draft.discovery ? "Maintain" : draft.task ? "Task" : "Investigate"
+                action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
                 answer = request.question
                 clearEdit()
-                investigate(request)
+                let objective = draft.discovery.map { _ in request.question == draft.text ? directionContext : request.question }
+                investigate(request, reviewObjective: objective)
             }
         }
         .sheet(isPresented: Binding(get: { comparingFile || check != nil }, set: { shown in
@@ -1873,7 +1875,7 @@ private struct Workspace: View {
                 let inspect: (() -> Void)? = request["scopedTask"].map { goal in
                     {
                         cancel()
-                        investigation = InvestigationDraft(text: goal, task: true, planRevision: request["scopedPlan"])
+                        investigation = InvestigationDraft(text: goal, task: true, planRevision: request["scopedPlan"], discovery: .build)
                     }
                 }
                 if let source = request["source"], let scope = request["scope"] {
