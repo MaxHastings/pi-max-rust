@@ -2758,7 +2758,7 @@ fn an_early_test_request_cannot_create_its_own_permission() {
     let mut actions = [
         LOOK,
         r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
-        r#"{"test":true}"#,
+        r#"{"test":true,"note":"claiming permission"}"#,
         FINISH,
     ]
     .into_iter();
@@ -2773,6 +2773,7 @@ fn an_early_test_request_cannot_create_its_own_permission() {
         .unwrap()
         .contains("Invalid action discarded"));
     assert!(fields["taskCheck"].is_null() && fields["taskTested"].is_null());
+    assert!(!fields.to_string().contains("claiming permission"));
 }
 
 #[test]
