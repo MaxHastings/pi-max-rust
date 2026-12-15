@@ -22,6 +22,7 @@ pub(in crate::desktop) struct Pending {
     pub snapshot: Snapshot,
     pub rows: Evidence,
     pub retry_interrupted: bool,
+    pub previous: Option<std::collections::BTreeMap<String, String>>,
     pub rechecks: std::collections::BTreeSet<&'static str>,
     pub(super) draft: Option<Draft>,
     pub(super) iterative: bool,
@@ -69,6 +70,7 @@ impl Pending {
         Self {
             snapshot,
             rows,
+            previous: None,
             rechecks: Default::default(),
             retry_interrupted: false,
             steering: None,
@@ -215,6 +217,15 @@ impl Pending {
         self.draft.as_ref().is_some_and(|d| d.scope == scope)
     }
 
+    pub(super) fn prepare_review(&mut self, review: &mut Review) -> Value {
+        review.unchanged = self
+            .previous
+            .as_ref()
+            .is_some_and(|hashes| *hashes == review.proposed_hashes());
+        review.prior_failures = std::mem::take(&mut self.rechecks);
+        review.fields()
+    }
+
     pub fn run(
         &mut self,
         prompt: &str,
@@ -281,8 +292,7 @@ impl Pending {
             Ok(mut review) => {
                 // A suggestion without a usable draft leaves the reminder
                 // with this task for the next explicitly scoped retry.
-                review.prior_failures = std::mem::take(&mut self.rechecks);
-                let mut fields = review.fields();
+                let mut fields = self.prepare_review(&mut review);
                 for key in ["activity", "evidence", "excerpts", "reply"] {
                     fields[key] = result[key].take();
                 }

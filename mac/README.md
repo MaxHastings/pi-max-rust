@@ -832,6 +832,12 @@ first draft allowed edits on lines returned by reads. Back to change
 drops the lookup request. A retry needs a new review and grant.
 Applying a change still requires review of the exact replacement.
 
+After a correction or reconsideration, **No revision made** means the
+proposed contents match the preceding draft for every path, even if the
+explanation changed. The comparison is local. The notice stays with a
+paused review and in the transcript. Review the result before applying.
+Previous checks and approvals do not carry over.
+
 When a proposal focused on the wrong place, enter feedback in
 the review and choose **Reconsider task…**. The draft combines the
 request, the previous proposal label and your new feedback. Edit it

@@ -634,8 +634,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         }
         let mut review = work.finish(finish.as_deref(), &guidance)?;
         review.interrupted = interruption.is_some();
-        review.prior_failures = std::mem::take(&mut self.rechecks);
-        let mut fields = review.fields();
+        let mut fields = self.prepare_review(&mut review);
         if let Some(reason) = interruption {
             activity.push_str(&format!("Task interrupted · {reason}\n"));
             fields["interruption"] = json!(reason);

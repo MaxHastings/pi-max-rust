@@ -2825,12 +2825,28 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
     assert!(partial["explanation"].is_null());
     let staged = staged.unwrap();
     let drafts = staged.seeds();
+    let (mut same, initial, grant) = iterative_task(&root, false);
+    let mut original = json!({"prompt":initial});
+    same.resume(&drafts, &mut original).unwrap();
+    let previous = staged.proposed_hashes();
+    same.previous = Some(previous.clone());
+    let (identical, review) = same
+        .run(original["prompt"].as_str().unwrap(), &grant, |_, _, _| {
+            Ok(FINISH.into())
+        })
+        .unwrap();
+    assert_eq!(identical["unchanged"], "yes");
+    assert_eq!(identical["proposed"], partial["proposed"]);
+    let mut incomplete = identical.clone();
+    incomplete["unchanged"] = Value::Null;
+    assert!(review.unwrap().apply(&incomplete).is_err());
     let mut missing = partial.clone();
     missing["checkWarning"] = Value::Null;
     assert!(staged.apply(&missing).is_err());
     let (mut next, initial, grant) = iterative_task(&root, false);
     let mut details = json!({"prompt":initial});
     next.resume(&drafts, &mut details).unwrap();
+    next.previous = Some(previous);
     let prompt = details["prompt"].as_str().unwrap();
     assert!(prompt.contains("File 1 version 1") && prompt.contains("added()"));
     assert!(details["files"].as_str().unwrap().contains("Draft · a.rs"));
@@ -2858,6 +2874,7 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
     assert!(review.is_some());
     assert!(fields["interrupted"].is_null());
     assert_eq!(fields["proposed"], "fn fixed() {}\n");
+    assert!(fields["unchanged"].is_null());
     assert!(next.rows.excerpts.is_empty());
     assert_eq!(
         fs::read_to_string(root.join("a.rs")).unwrap(),

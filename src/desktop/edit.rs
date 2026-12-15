@@ -164,6 +164,7 @@ pub(super) struct Review {
     related: Option<Box<Review>>,
     retired: bool,
     pub(super) interrupted: bool,
+    pub(super) unchanged: bool,
     local: bool,
     pub(super) diff_only: bool,
     pub(super) include_feedback: bool,
@@ -768,6 +769,7 @@ impl Edit {
             related: None,
             retired: false,
             interrupted: false,
+            unchanged: false,
             local: false,
             diff_only: false,
             include_feedback: false,
@@ -846,6 +848,20 @@ impl Review {
         second.target.check()?;
         self.related = Some(Box::new(second));
         Ok(self)
+    }
+
+    // Compare the whole proposed result, independent of the order Qwen
+    // chose for its edits. No previous draft or approval needs to survive.
+    pub(super) fn proposed_hashes(&self) -> std::collections::BTreeMap<String, String> {
+        std::iter::once(self)
+            .chain(self.related.as_deref())
+            .map(|review| {
+                (
+                    review.target.file.clone(),
+                    crate::sha256_hex(review.proposed.text.as_bytes()),
+                )
+            })
+            .collect()
     }
 
     pub(super) fn seeds(&self) -> Vec<Seed> {
@@ -1080,6 +1096,7 @@ impl Review {
         revised.target.check()?;
         let rechecks = self.unresolved_checks();
         revised.interrupted = self.interrupted;
+        let unchanged = self.selected().proposed.text == revised.proposed.text;
         if self.selected().id != self.id {
             self.related = Some(Box::new(revised));
             // The first file still owns the joint approval and check.
@@ -1092,6 +1109,7 @@ impl Review {
             revised.related = self.related.take();
             *self = revised;
         }
+        self.unchanged = unchanged;
         self.prior_failures = rechecks;
         Ok(())
     }
@@ -1211,6 +1229,9 @@ impl Review {
         if self.local {
             fields["local"] = json!("yes");
         }
+        if self.unchanged {
+            fields["unchanged"] = json!("yes");
+        }
         if self.interrupted {
             fields["interrupted"] = json!("yes");
         }
@@ -1268,6 +1289,7 @@ impl Review {
             "diagnostic",
             "checkWarning",
             "interrupted",
+            "unchanged",
             "local",
         ] {
             if input[key] != fields[key] {
@@ -1508,6 +1530,33 @@ mod tests {
             assert!(applied.verify(&root).is_err());
             assert!(!open().matches(&root, revision, label).unwrap());
         }
+    }
+
+    #[test]
+    fn unchanged_proposals_compare_both_paths_and_contents_in_any_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for name in ["a", "b"] {
+            fs::write(root.join(name), "old\n").unwrap();
+        }
+        let draft = |name: &str, text: &str| Edit::local_file(&root, name, "old\n", text).unwrap();
+        let pair = |a: &str, b: &str| draft(a, "one\n").with_related(draft(b, "two\n")).unwrap();
+        let before = pair("a", "b").proposed_hashes();
+        let mut after = draft("b", "two\n")
+            .with_related(draft("a", "one\n"))
+            .unwrap();
+        assert_eq!(before, after.proposed_hashes());
+        assert_ne!(before, pair("b", "a").proposed_hashes());
+        assert_ne!(before, draft("a", "one\n").proposed_hashes());
+        after.unchanged = true;
+        let fields = after.fields();
+        let updated = after
+            .revise_locally(
+                &json!({"review":fields["review"], "member":fields["review"], "text":"two \n"}),
+            )
+            .unwrap();
+        assert!(updated["unchanged"].is_null());
+        assert_ne!(before, after.proposed_hashes());
     }
 
     #[test]

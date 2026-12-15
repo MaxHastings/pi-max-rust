@@ -274,8 +274,9 @@ private struct ReviewEditor: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
+                Text(fields["unchanged"] == "yes" ? "No revision made" : paired ? "Review both changes" : "Review file change")
+                    .font(.title2.bold())
                 if paired {
-                    Text("Review both changes").font(.title2.bold())
                     Picker("File", selection: $second) {
                         Text("File 1").tag(false)
                         Text("File 2").tag(true)
@@ -287,8 +288,6 @@ private struct ReviewEditor: View {
                             includeRemoved = false
                             problem = ""
                         }
-                } else {
-                    Text("Review file change").font(.title2.bold())
                 }
                 Spacer()
                 if failure == nil && note.isEmpty && checkExcerpt.isEmpty {
@@ -300,6 +299,10 @@ private struct ReviewEditor: View {
             if local {
                 Text(modelConfigured ? "Local revision · Review and check again. Use Reconsider task for further model changes." : "Local revision · Review and check again.")
                     .font(.callout.bold())
+            }
+            if fields["unchanged"] == "yes" {
+                Text("The proposed files match the previous draft byte for byte. Check the feedback before applying.")
+                    .font(.callout.bold()).foregroundStyle(.orange)
             }
             if let interruption = fields["interruption"] {
                 Text(verbatim: interruption).foregroundStyle(.orange).font(.callout)
@@ -1072,7 +1075,8 @@ private struct Workspace: View {
                 let description = result["explanation"].map { "Qwen’s explanation · " + $0 + "\n\n" } ?? ""
                 let syntax = result["syntax"].map { "\nLocal syntax · " + $0 } ?? ""
                 let suggestion = result["reply"].map { "Qwen’s suggestion · " + $0 + "\n\n" } ?? ""
-                turns[index].response = (result["interrupted"] == "yes" ? "Unfinished task · Review staged edits.\n" : "") + suggestion + description + (result["path"] ?? "") + "\n" + diff + syntax
+                let revision = result["unchanged"] == "yes" ? "No revision made · Proposed contents match the previous draft.\n" : ""
+                turns[index].response = revision + (result["interrupted"] == "yes" ? "Unfinished task · Review staged edits.\n" : "") + suggestion + description + (result["path"] ?? "") + "\n" + diff + syntax
                 if let other = companion(result) {
                     let explanation = other["explanation"] == result["explanation"] ? "" : other["explanation"].map { "Qwen’s explanation · " + $0 + "\n" } ?? ""
                     turns[index].response += "\n\n" + explanation + (other["path"] ?? "") + "\n" + (other["diff"] ?? "")

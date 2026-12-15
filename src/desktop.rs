@@ -728,6 +728,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             pending.limit_retry(&mut details, targets)?;
         }
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
+        pending.previous = state.review.as_ref().map(edit::Review::proposed_hashes);
         pending.rechecks = rechecks.unwrap_or_default();
         state.investigation = Some(pending);
         return Ok(details);
@@ -1505,14 +1506,15 @@ mod tests {
         assert!(!preview.to_string().contains("private"));
         let prompt = preview["prompt"].as_str().unwrap();
         assert!(prompt.contains("goal and feedback") && prompt.contains("selected error"));
-        assert!(SESSION
-            .lock()
-            .unwrap()
-            .investigation
-            .as_ref()
-            .unwrap()
-            .rechecks
-            .contains("Project tests"));
+        {
+            let session = SESSION.lock().unwrap();
+            let pending = session.investigation.as_ref().unwrap();
+            assert!(pending.rechecks.contains("Project tests"));
+            assert_eq!(
+                pending.previous.as_ref().unwrap(),
+                &session.review.as_ref().unwrap().proposed_hashes()
+            );
+        }
         assert!(dispatch(&json!({"op":"apply"})).is_err());
         dispatch(&json!({"op":"back"})).unwrap();
         assert_eq!(
