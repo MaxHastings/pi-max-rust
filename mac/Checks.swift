@@ -140,8 +140,9 @@ struct CheckSheet: View {
         Task {
             while running {
                 try? await Task.sleep(for: .milliseconds(350))
-                let update = call(["op": stop ? "check_stop" : "check_poll"])
+                let op = stop ? "check_stop" : "check_poll"
                 stop = false
+                let update = await Task.detached { call(["op": op]) }.value
                 if let error = update["error"] {
                     current = ["status": "Check started, then status was lost. It may still be running. " + error]
                     running = false
@@ -186,9 +187,9 @@ struct CheckSheet: View {
     }
 
     private var startLabel: String {
-        if paired { return "Keep copies and run both" }
-        if swiftCheck { return "Keep copy and compile" }
-        if proposal { return "Keep copy and run tests" }
+        if paired { return "Run both checks" }
+        if swiftCheck { return "Compile copy" }
+        if proposal { return "Test copy" }
         return details["suite"] == "project" ? "Run project tests" : "Run library tests"
     }
 
@@ -236,7 +237,6 @@ struct CheckSheet: View {
                             inputs(swiftDetails)
                         }.frame(minHeight: 72)
                         Text("Only run trusted code. Build scripts, dependencies, tests and Xcode macro helpers can execute. Each sandbox can read its copy, system tools and Xcode. Cargo also reads stable Rust and cached packages. Swift runs without a nested plugin sandbox. Network and writes to either copy or the project are blocked.")
-                        Text("Both copies and build files stay in private temporary storage, even on failure. Nothing goes to Qwen.").bold()
                     } else {
                         Text("Missing Swift inputs. Cancel and review both checks again.").foregroundStyle(.red)
                     }
@@ -247,15 +247,14 @@ struct CheckSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(minHeight: 72).background(.background)
                     Text(swiftCheck ? "Use trusted inputs only. Xcode tools and macro helpers run together inside one sandbox, with no nested plugin sandbox. They can read this copy, system tools and Xcode. Network and writes to the copy or working project are blocked. No app launch or tests." : "Run only trusted code. The proposal, build scripts, dependencies and tests can execute. The sandbox can read the copy, system tools, Xcode, stable Rust and cached packages. Network and writes to the copy or working project are blocked.")
-                    Text("The source copy and build files remain in private temporary storage, even on failure. No automatic cleanup. Nothing goes to Qwen.").bold()
                 } else {
                     Text("Only run trusted projects. Cargo can execute build scripts, dependencies and tests from the current project, including changes since review.").bold()
                     Text("The macOS sandbox allows reading the whole project including hidden files, system tools, Xcode, stable Rust and cached crates.io packages. It blocks network access and project writes.")
                     Text(verbatim: [details["toolchain"], details["registry"]].compactMap { $0 }.joined(separator: "\n"))
                         .font(.caption).textSelection(.enabled)
-                    Text("Each run leaves a private temporary folder with build files that may contain source or other project data and use substantial space. No automatic cleanup. Nothing goes to Qwen.")
                 }
-                Text("Stopping a check or quitting may leave helper processes running.").foregroundStyle(.secondary)
+                Text(proposal ? "Source copies and test output stay on this Mac. Nothing goes to Qwen." : "Test output stays on this Mac. Nothing goes to Qwen.").bold()
+                Text("Build files are temporary. Stopping can leave files and helpers behind.").foregroundStyle(.secondary)
                 Spacer()
                 HStack {
                     Spacer()
@@ -279,7 +278,8 @@ struct CheckSheet: View {
                     Text(verbatim: link).font(.callout.bold()).textSelection(.enabled)
                 }
                 if let folder = result["scratch"] {
-                    Text(verbatim: "Build folder · " + folder).font(.caption).textSelection(.enabled)
+                    Text(verbatim: (result["storage"] ?? "Check folder") + " · " + folder)
+                        .font(.caption).textSelection(.enabled)
                 }
                 Text(result["partial"] == "true" ? "Partial output · untrusted" : "Local output · untrusted").foregroundStyle(.secondary)
                 ScrollView {

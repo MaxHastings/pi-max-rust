@@ -214,6 +214,7 @@ struct TaskCheck: Decodable {
     let partial: Bool
     let repair: String
     var suite: String?
+    var storage: String?
 
     // A fresh local preview can offer the same check. Don't silently
     // turn library tests into project tests or a program into a compile.
@@ -240,7 +241,7 @@ struct TaskCheck: Decodable {
         }
         return TaskCheck(swift: swift, program: nil, command: record, status: swift ? "Swift on a copy" : "Cargo on a copy",
                          output: result["output"] ?? "", scratch: result["scratch"] ?? "",
-                         partial: result["partial"] == "true", repair: repair, suite: suite)
+                         partial: result["partial"] == "true", repair: repair, suite: suite, storage: result["storage"])
     }
 
     // Only offer a direct repair when the user doesn't have to choose

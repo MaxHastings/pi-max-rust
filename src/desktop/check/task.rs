@@ -348,6 +348,7 @@ impl TaskTests {
                     result = wait(&mut run, stage, deadline, running)?;
                 }
             }
+            run.finish(&mut result);
             let stage = completed.map(Stage::label).unwrap_or(tool);
             let success = result["failed"] == "false";
             if let Some(file) = &program {
@@ -410,7 +411,7 @@ impl TaskTests {
             grant.receipt = json!({
                 "swift": !grant.swift.is_empty(), "suite":approved["suite"], "command": command, "program":program,
                 "status": grant.status, "output": result["output"], "scratch":result["scratch"],
-                "partial": result["partial"] == "true",
+                "storage": result["storage"], "partial": result["partial"] == "true",
                 "repair": if success || repair.is_empty() { String::new() } else {
                     format!("{command}\n{stage} failed or was interrupted.\n{repair}")
                 }
@@ -644,6 +645,16 @@ mod tests {
             "{failure}"
         );
         assert!(existing.status().contains("Existing test"));
+        let receipt = &existing.grants[0].receipt;
+        let folder = Path::new(receipt["scratch"].as_str().unwrap());
+        assert_eq!(receipt["storage"], "Build files removed");
+        assert!(!folder.join("build").exists());
+        assert!(folder.join("test-output").is_dir());
+        assert_eq!(
+            std::fs::read(folder.join("proposal").join(test)).unwrap(),
+            entry.as_bytes()
+        );
+        assert!(receipt["output"].as_str().unwrap().contains("wrong order"));
         assert!(production(&mut existing, "let order = 2").is_none());
         assert!(
             existing.status().contains("Swift test")
@@ -1043,6 +1054,13 @@ mod tests {
             .with_related(make(swift, "struct Title { let key: Int; init() {} }"))
             .unwrap();
         let evidence = run(&mut checks, &broken).unwrap();
+        for grant in &checks.grants {
+            let receipt = &grant.receipt;
+            assert_eq!(receipt["storage"], "Build files removed");
+            let folder = Path::new(receipt["scratch"].as_str().unwrap());
+            assert!(!folder.join("build").exists());
+            assert!(folder.join("proposal").is_dir());
+        }
         assert!(
             evidence.contains("bounds")
                 && evidence.contains("key")

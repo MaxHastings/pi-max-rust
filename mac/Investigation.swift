@@ -277,7 +277,7 @@ struct InvestigationSheet: View {
                 if namingSource || review["newSource"] != nil {
                     Text("Checks can compile the new code. Cargo or a Swift test can run it on a copy.").bold()
                 }
-                Text("Checks skip the whole draft if a file is unsupported. Up to \(tests["rounds"] ?? "0") rounds, including automatic checks near the limit. Keeps up to \(tests["runs"] ?? "0") sandboxed copies. Only use trusted projects. Until the last round, Qwen can receive 2,160 bytes per failed command, including data outside the read list. Only Apply changes your project.")
+                Text("Checks skip the whole draft if a file is unsupported. Up to \(tests["rounds"] ?? "0") rounds, including automatic checks near the limit. Keeps up to \(tests["runs"] ?? "0") source copies and local test output. Only use trusted projects. Until the last round, Qwen can receive 2,160 bytes per failed command, including data outside the read list. Only Apply changes your project.")
                     .fixedSize(horizontal: false, vertical: true)
             }.font(.callout)
         }
@@ -940,7 +940,7 @@ struct InvestigationSheet: View {
                                 Text("No Swift linking or test execution.")
                             }
                         }
-                        Text("The listed tools run only on matching drafts. Copies can take substantial space. Stopping may leave helpers running.")
+                        Text("The listed tools run only on matching drafts. Build files are temporary. Stopping can leave files and helpers behind.")
                         Text(verbatim: inputs).font(.callout.monospaced())
                             .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }

@@ -529,6 +529,7 @@ private struct ReviewEditor: View {
                                 }
                             }
                             DisclosureGroup(check.partial ? "Partial local output" : "Local output") {
+                                if let storage = check.storage { Text(verbatim: storage).font(.caption) }
                                 Text(verbatim: check.scratch + "\n" + check.output)
                                     .font(.callout.monospaced()).textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -344,7 +344,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         let (done, mut progress) = run.poll(op == "check_stop", review.as_mut())?;
         if done {
-            *check = None;
+            check.take().unwrap().finish(&mut progress);
             if let Some(approved) = queued {
                 let next = review
                     .as_ref()

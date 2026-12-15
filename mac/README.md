@@ -171,8 +171,9 @@ for the time the previous check took. Neither extends the budget or marks
 unfinished work complete. In each of three rounds, each matching tool can
 run once on changed inputs. Cargo runs `cargo test --offline --locked --all-features` and Swift
 runs `swiftc -c` on separate sandboxed copies. Rust build scripts,
-dependencies and tests can execute. Only use trusted projects. Copies and
-builds stay on this Mac. Stopping may leave helpers running.
+dependencies and tests can execute. Only use trusted projects. Native keeps
+source copies and local test output. [Compiler files are temporary](#check-storage).
+Stopping can leave files and helpers behind.
 
 By default Swift compiles the module and proposed tests. If the module
 has one listed test under `tests` or `Tests` with `@main` on its own line,
@@ -902,7 +903,7 @@ in the current review only. A successful exit cannot establish coverage.
 ### Mixed Rust and Swift proposals
 
 **Check both** shows the Cargo suite and the Swift command with both
-input lists. **Keep copies and run both** approves one Cargo run followed
+input lists. **Run both checks** approves one Cargo run followed
 by one Swift compilation of the same proposal, even if tests fail. Each
 uses its own retained copy and sandbox as described below. Native checks
 both input sets again before each launch. Stop, a change in either set
@@ -925,7 +926,7 @@ Native reads up to 512 entries and 8 MiB of inputs. It skips hidden
 entries, avoids recursive scans and rejects linked inputs. No package
 resolution, custom build flags, linking or app launch are included.
 
-Review the file list. **Keep copy and compile** rechecks the proposal
+Review the file list. **Compile copy** rechecks the proposal
 and input digest before running Xcode’s Swift compiler. It compiles to
 object files in scratch storage so it can also catch missing initializers.
 Old saved Swift checks may cover type checking alone. Use trusted inputs
@@ -934,7 +935,8 @@ macOS sandbox. Native turns off Swift’s nested subprocess sandbox inside
 that boundary because the two cannot nest. The tools can read the staged
 copy, system files and Xcode, execute Xcode tools and write to separate
 scratch storage. The working project and network are outside that scope.
-The private source copy and scratch files remain after the run.
+The private source copy stays on this Mac. Native keeps the objects through
+linking when a standalone test is authorized.
 
 Compiler output may include source and paths. Native keeps the first
 32 KiB locally. When a model task fails a check, Native prepares an
@@ -962,9 +964,8 @@ Choose **Project tests** to include integration tests. If that suite failed
 or was interrupted, it is preselected for another attempt. Corrections and
 reconsidered drafts keep a reminder until the same check finishes again.
 A replacement does not inherit the previous result. Cancel returns to
-the proposal without copying or running anything. **Keep copy and run
-tests** explicitly authorizes both. Native checks the proposal and input
-digest again before launch. Changed inputs require another review.
+the proposal without copying or running anything. **Test copy** authorizes
+both. Native checks the proposal and input digest again before launch. Changed inputs require another review.
 
 The run uses a private temporary folder with a read-only proposal copy
 and a separate writable build directory. Each proposal builds once.
@@ -973,8 +974,7 @@ info for the dev and test profiles on these copies. This leaves assertions
 enabled under Cargo’s default test profile. Build scripts that depend on
 debug info can behave differently. The sandbox grants Cargo access
 to the copy instead of the working project, with the same system tools
-and cached packages as a regular check. The source copy and build output
-stay on this Mac after exit, cancellation or failure. No automatic cleanup.
+and cached packages as a regular check. Native keeps the source copy.
 Only run code you trust, including the new proposal.
 
 Close returns to the same diff. A successful exit cannot establish that
@@ -996,6 +996,24 @@ still apply.
 Nothing is sent by restoring the note. Each new proposal needs its own
 check and separate approval to write. **Test project** after applying
 checks the actual working project.
+
+### Check storage
+
+Each check gets a new private folder on this Mac. Proposal sources and
+test output can contain private data. They stay in the check folder under
+`proposal` and `test-output` when present. Cargo uses the latter as its
+home and temporary directory. The standalone Swift test runs there too.
+The conversation and review show check results independently of the build
+directory. Saving a thread keeps the displayed summary.
+
+The `build` directory is temporary. It contains the private Cargo home,
+unpacked dependencies, targets, Swift module cache and any files a tool
+writes there. Native removes that directory after the last stage exits,
+including an ordinary test failure. Stopping, losing status, an open
+output pipe, a remaining process in a tool's group or a filesystem error
+can leave build files behind. The result reports whether the directory
+was removed. Helpers that detach can outlive a check. Native never searches
+for old runs or reuses a build directory across checks.
 
 ## Local Cargo tests
 
@@ -1035,9 +1053,9 @@ packages, Xcode at its default location and macOS sandbox-exec. There is no
 unsandboxed fallback. The profile permits reading the whole project including
 hidden data, system files and tools, the toolchain and the crates.io index
 and package cache. It blocks network access and confines ordinary file writes
-to a new private temporary directory. Expect substantial disk use per run.
-The displayed directory remains after the run and may contain sensitive
-build artifacts. Project code can consume resources and start processes.
+to the current check's private directories. Builds can temporarily take
+substantial space. See [Check storage](#check-storage) for what remains.
+Project code can consume resources and start processes.
 Stop Cargo targets the Cargo child only. Helpers may outlive Cargo or Native.
 Use a disposable copy without secrets.
 

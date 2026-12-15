@@ -11,7 +11,8 @@ use super::{
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{self, Read};
-use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -266,18 +267,18 @@ impl Check {
             .tempdir()?
             .keep()
             .canonicalize()?;
-        // The proposal copy is a read-only sibling of the writable scratch
-        // directory. The original project is absent from the sandbox grants.
-        let (project, scratch) = if let Some(copy) = &self.proposal {
+        // Only this run's compiler workspace is disposable. Neither the
+        // source copy nor test output is under it, even for direct Cargo.
+        let project = if let Some(copy) = &self.proposal {
             let project = folder.join("proposal");
-            let scratch = folder.join("build");
             copy.stage(&project)?;
-            std::fs::create_dir(&scratch)?;
-            (project, scratch)
+            project
         } else {
-            (self.root.clone(), folder.clone())
+            self.root.clone()
         };
-        let (mut cmd, mut policy) = sandbox(&project, &scratch);
+        let build = BuildDirectory::create(&folder)?;
+        let scratch = &build.path;
+        let (mut cmd, mut policy) = sandbox(&project, scratch);
         let tools = swift_tools();
         let swift = matches!(self.runner, Runner::Swift);
         match &self.runner {
@@ -287,6 +288,12 @@ impl Check {
                 registry,
             } => {
                 policy.push_str(include_str!("cargo.sb"));
+                let output = folder.join("test-output");
+                std::fs::create_dir(&output)?;
+                cmd.arg("-D")
+                    .arg(format!("OUTPUT={}", output.display()))
+                    .env("HOME", &output)
+                    .env("TMPDIR", &output);
                 cmd.arg("-D").arg(format!("RUST={}", toolchain.display()));
                 for kind in ["cache", "index"] {
                     let target = registry.join(kind).join(REGISTRY);
@@ -308,7 +315,7 @@ impl Check {
                     .arg(policy)
                     .arg(bin.join("cargo"))
                     .args(suite.args())
-                    .env("CARGO_HOME", &scratch)
+                    .env("CARGO_HOME", scratch)
                     .env("CARGO_TARGET_DIR", scratch.join("target"))
                     .env(
                         "PATH",
@@ -361,13 +368,14 @@ impl Check {
                 }
             }
         }
-        let (child, output) = spawn_check(cmd, if swift { &scratch } else { &project }, swift)?;
+        let (child, output) = spawn_check(cmd, if swift { scratch } else { &project }, swift)?;
         Ok(Run {
             child,
             queued: None,
             swift,
             output,
             scratch: folder,
+            build,
             candidate: self.proposal.map(|copy| Candidate {
                 digest: copy.digest(),
                 file: copy.targets.join("\n"),
@@ -423,6 +431,7 @@ fn spawn_check(
     // The Swift driver writes one object per primary file in its
     // working directory. Keep all outputs away from the proposal.
     let child = cmd
+        .process_group(0)
         .current_dir(directory)
         .env("MACOSX_DEPLOYMENT_TARGET", "26.0")
         .env(
@@ -589,6 +598,60 @@ impl CheckedInputs {
     }
 }
 
+// A child can still be using the workspace when a check is abandoned.
+// Release it only on an explicit, confirmed end of the entire check.
+struct BuildDirectory {
+    path: PathBuf,
+    original: std::fs::File,
+    may_release: bool,
+}
+
+impl BuildDirectory {
+    fn open(path: &Path) -> io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+            .open(path)
+    }
+
+    fn create(folder: &Path) -> io::Result<Self> {
+        let path = folder.join("build");
+        std::fs::create_dir(&path)?;
+        Ok(Self {
+            original: Self::open(&path)?,
+            path,
+            may_release: true,
+        })
+    }
+
+    fn observe_exit(&mut self, pid: u32, closed: bool) {
+        // Each stage starts a fresh process group. A helper can close both
+        // pipes and continue to use files. Any uncertain result keeps them.
+        // SAFETY: signal 0 only checks for group existence. The PID comes
+        // from our reaped child and is never supplied by a caller.
+        let gone = pid > 1
+            && pid <= i32::MAX as u32
+            && unsafe { libc::kill(-(pid as i32), 0) } == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        self.may_release &= closed && gone;
+    }
+
+    fn release(self) -> io::Result<bool> {
+        if !self.may_release {
+            return Ok(false);
+        }
+        let before = self.original.metadata()?;
+        let current = Self::open(&self.path)?.metadata()?;
+        if (before.dev(), before.ino()) != (current.dev(), current.ino()) {
+            return Ok(false);
+        }
+        // The enclosing run folder is outside every command's write grant.
+        // remove_dir_all unlinks the registry symlinks without following them.
+        std::fs::remove_dir_all(self.path)?;
+        Ok(true)
+    }
+}
+
 pub(super) struct Run {
     child: Child,
     // The first child owns the one-shot approval. Stop, lost status
@@ -597,6 +660,7 @@ pub(super) struct Run {
     swift: bool,
     output: Arc<Mutex<Output>>,
     scratch: PathBuf,
+    build: BuildDirectory,
     candidate: Option<Candidate>,
     root: PathBuf,
     reference: Option<Reference>,
@@ -649,11 +713,20 @@ impl Run {
             .map_err(|e| format!("Could not start the local check. {e}"))
     }
 
+    pub(super) fn finish(self, result: &mut Value) {
+        result["storage"] = json!(if matches!(self.build.release(), Ok(true)) {
+            "Build files removed"
+        } else {
+            "Build files may remain in the check folder"
+        });
+    }
+
     pub(super) fn poll(
         &mut self,
         stop: bool,
         review: Option<&mut Review>,
     ) -> Result<(bool, Value), String> {
+        self.build.may_release &= !stop;
         let stop_error = stop.then(|| self.child.kill().err()).flatten();
         let exit = self.child.try_wait().map_err(|e| e.to_string())?;
         if exit.is_some() {
@@ -666,6 +739,10 @@ impl Run {
             }
         }
         let mut output = self.output.lock().unwrap();
+        if let Some(status) = exit {
+            self.build
+                .observe_exit(self.child.id(), output.closed && status.code().is_some());
+        }
         let tool = if self.swift {
             "Swift compilation"
         } else {
@@ -749,6 +826,61 @@ fn replacement<'a>(path: &'a str, original: &'a str, proposed: &'a str) -> Repla
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn build_storage_never_follows_links_or_revisits_a_previous_run() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let first = BuildDirectory::create(&root).unwrap();
+        std::fs::write(first.path.join("old"), "untouched").unwrap();
+        let check = tempfile::tempdir_in(&root).unwrap();
+        let current = BuildDirectory::create(check.path()).unwrap();
+        let copy = check.path().join("proposal");
+        std::fs::write(&copy, "proposed").unwrap();
+        symlink(&first.path, current.path.join("registry")).unwrap();
+        assert!(current.release().unwrap());
+        assert!(!check.path().join("build").exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"proposed");
+        assert_eq!(std::fs::read(first.path.join("old")).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn a_different_build_directory_or_link_cannot_be_removed() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let build = BuildDirectory::create(&root).unwrap();
+        let original = root.join("original");
+        std::fs::rename(&build.path, &original).unwrap();
+        let next = BuildDirectory::create(&root).unwrap();
+        std::fs::write(next.path.join("changed"), "other").unwrap();
+        assert!(!build.release().unwrap());
+        assert_eq!(std::fs::read(next.path.join("changed")).unwrap(), b"other");
+        std::fs::rename(&next.path, root.join("other")).unwrap();
+        symlink(&original, &next.path).unwrap();
+        assert!(next.release().is_err());
+        assert!(original.is_dir() && root.join("build").is_symlink());
+    }
+
+    #[test]
+    fn a_live_group_or_uncertain_stage_keeps_the_build_folder() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let mut build = BuildDirectory::create(&root).unwrap();
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        build.observe_exit(child.id(), true);
+        child.wait().unwrap();
+        // Finishing another stage never clears a reason to retain.
+        build.observe_exit(child.id(), true);
+        assert!(!build.release().unwrap());
+        assert!(root.join("build").is_dir());
+        let mut second = BuildDirectory::create(&root.join("build")).unwrap();
+        second.observe_exit(child.id(), false);
+        assert!(!second.release().unwrap());
+    }
+
     #[test]
     fn repair_excerpt_keeps_adjacent_failures_instead_of_passing_noise() {
         let failures = "failures:\n---- a stdout ----\nprimary\n---- b stdout ----\nsecondary\n";
