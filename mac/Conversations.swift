@@ -10,6 +10,11 @@ struct SavedTask: Codable {
     }
 }
 
+private struct SearchHit: Decodable {
+    let entry: Int
+    let title: String
+}
+
 private struct LocalConversation: Encodable {
     let title: String
     let turns: [String]
@@ -32,6 +37,8 @@ struct ConversationLibrary: View {
     @State private var titles: [String] = []
     @State private var revision = ""
     @State private var location = ""
+    @State private var phrase = ""
+    @State private var matches: [SearchHit]?
     @State private var entry: Int?
     @State private var title = ""
     @State private var turns: [String] = []
@@ -67,6 +74,20 @@ struct ConversationLibrary: View {
         revision = version
         location = result["location"] ?? ""
         titles = names
+        phrase = ""
+        matches = nil
+    }
+
+    private func search() {
+        let result = call(["op":"conversations", "root":root,
+                           "historyRevision":revision, "phrase":phrase])
+        guard result["historyRevision"] == revision, let raw = result["matches"],
+              let hits = try? JSONDecoder().decode([SearchHit].self, from: Data(raw.utf8)) else {
+            error = result["error"] ?? "Could not search saved conversations."
+            return
+        }
+        error = ""
+        matches = hits
     }
 
     private func choose(_ index: Int?) {
@@ -136,11 +157,25 @@ struct ConversationLibrary: View {
                 Text("Open threads stay in memory until you change projects or quit.").font(.caption).foregroundStyle(.secondary)
                 Divider()
                 Text("Saved on this Mac").font(.headline)
-                ForEach(titles.indices.reversed(), id: \.self) { i in
-                    Button { choose(i) } label: {
-                        Text(verbatim: titles[i]).multilineTextAlignment(.leading)
+                TextField("Title, draft or turn", text: $phrase)
+                    .onSubmit(search).accessibilityLabel("Search saved conversations")
+                    .onChange(of: phrase) { matches = nil }
+                HStack {
+                    Button("Search", action: search)
+                        .disabled(phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if !phrase.isEmpty { Button("Clear") { phrase = "" } }
+                }
+                if matches?.isEmpty == true {
+                    Text("No matches").foregroundStyle(.secondary)
+                }
+                let entries = matches ?? titles.enumerated().map { SearchHit(entry: $0.offset, title: $0.element) }
+                ForEach(entries.reversed(), id: \.entry) { hit in
+                    Button { choose(hit.entry) } label: {
+                        Text(verbatim: hit.title).multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.plain).foregroundStyle(entry == i ? Color.accentColor : Color.primary)
+                    }.buttonStyle(.plain)
+                        .foregroundStyle(entry == hit.entry ? Color.accentColor : Color.primary)
+                        .accessibilityLabel("Open \(hit.title)")
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.frame(width: 176)

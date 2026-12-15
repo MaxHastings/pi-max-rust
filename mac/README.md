@@ -55,6 +55,11 @@ goal and list of existing source paths to this snapshot. Review both
 before saving. It does not add file contents. The turn itself may still
 include code, output and paths.
 
+In **Project conversations**, enter a phrase under **Saved on this Mac** and
+press Return or **Search**. Native checks titles, saved drafts and turns on
+this Mac, ignoring case. Results open the original snapshot. **Clear**
+restores the full list. Searching grants no model access.
+
 After reopening, choose the saved conversation and **Retry saved task**.
 Edit the goal and inspect the saved list. **Read saved paths locally**
 reads fresh versions of exactly those files. Check them and the new

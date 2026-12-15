@@ -154,11 +154,35 @@ impl History {
 pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value, String> {
     let mut history = History::open(profile, root)?;
     match input["op"].as_str() {
-        Some("conversations") => {
+        Some("conversations") if input.get("phrase").is_none() => {
             let names: Vec<_> = history.archive.entries.iter().map(|e| &e.title).collect();
             Ok(
                 json!({"titles":json!(names).to_string(),"historyRevision":history.revision,"location":history.path}),
             )
+        }
+        Some("conversations") => {
+            history.check(input)?;
+            let phrase = input["phrase"].as_str().ok_or(STALE)?;
+            let needle = phrase.trim().to_lowercase();
+            if needle.is_empty() {
+                return Err("Type a phrase from the title, draft or a turn.".into());
+            }
+            let matches: Vec<_> = history
+                .archive
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    entry.title.to_lowercase().contains(&needle)
+                        || entry.draft.to_lowercase().contains(&needle)
+                        || entry
+                            .turns
+                            .iter()
+                            .any(|turn| turn.to_lowercase().contains(&needle))
+                })
+                .map(|(index, entry)| json!({"entry": index, "title": entry.title}))
+                .collect();
+            Ok(json!({"matches":json!(matches).to_string(),"historyRevision":history.revision}))
         }
         Some("open_conversation") => {
             let entry = history.entry(input)?;
@@ -286,6 +310,81 @@ mod tests {
         std::fs::write(&current.path, b"bad").unwrap();
         assert!(History::open(&profile, &root).is_err());
         assert_eq!(std::fs::read(&current.path).unwrap(), b"bad");
+    }
+
+    #[test]
+    fn search_matches_title_draft_and_turns_case_insensitively() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let profile = base.join("profile");
+        let list = handle(&profile, &root, &json!({"op":"conversations"})).unwrap();
+        let save = json!({"op":"save_conversation","historyRevision":list["historyRevision"],
+            "selection":json!({"title":"Deploy Notes","turns":["Rebuild the cache"],"draft":""}).to_string()});
+        let saved = handle(&profile, &root, &save).unwrap();
+        let save_draft = json!({"op":"save_conversation","historyRevision":saved["historyRevision"],
+            "selection":json!({"title":"Rollback Plan","turns":["Confirm the backup"],"draft":"Flush the cache later"}).to_string()});
+        let draft_saved = handle(&profile, &root, &save_draft).unwrap();
+        let search = |phrase: &str| {
+            handle(
+                &profile,
+                &root,
+                &json!({"op":"conversations","historyRevision":draft_saved["historyRevision"],"phrase":phrase}),
+            )
+        };
+        let matches = |phrase: &str| -> Vec<Value> {
+            let result = search(phrase).unwrap();
+            serde_json::from_str(result["matches"].as_str().unwrap()).unwrap()
+        };
+        assert_eq!(
+            matches("deploy"),
+            vec![json!({"entry":0,"title":"Deploy Notes"})]
+        );
+        assert_eq!(
+            matches("DEPLOY notes"),
+            vec![json!({"entry":0,"title":"Deploy Notes"})]
+        );
+        assert_eq!(
+            matches("rebuild"),
+            vec![json!({"entry":0,"title":"Deploy Notes"})]
+        );
+        // A phrase in the draft matches too, at a nonzero index.
+        assert_eq!(
+            matches("FLUSH"),
+            vec![json!({"entry":1,"title":"Rollback Plan"})]
+        );
+        assert_eq!(
+            matches("cache"),
+            vec![
+                json!({"entry":0,"title":"Deploy Notes"}),
+                json!({"entry":1,"title":"Rollback Plan"})
+            ]
+        );
+        assert!(search("  ").is_err());
+        assert_eq!(
+            search("nothing").unwrap()["matches"].as_str().unwrap(),
+            "[]"
+        );
+        assert!(handle(
+            &profile,
+            &root,
+            &json!({"op":"conversations","historyRevision":"old","phrase":"deploy"})
+        )
+        .is_err());
+        // Opening a result by its original entry index keeps the same snapshot.
+        let result = search("cache").unwrap();
+        let found: Vec<Value> = serde_json::from_str(result["matches"].as_str().unwrap()).unwrap();
+        let index = found.last().unwrap()["entry"].as_i64().unwrap().to_string();
+        assert_eq!(index, "1");
+        let open = json!({"op":"open_conversation","historyRevision":result["historyRevision"],"entry":index});
+        let restored = handle(&profile, &root, &open).unwrap();
+        assert_eq!(restored["title"], "Rollback Plan");
+        assert_eq!(restored["draft"], "Flush the cache later");
+        assert_eq!(
+            restored["turns"].as_str().unwrap(),
+            json!(["Confirm the backup"]).to_string()
+        );
     }
 
     #[test]
