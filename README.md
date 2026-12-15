@@ -34,9 +34,26 @@ With a model configured, start in the conversation.
 - To let Qwen check and repair its work, choose **Check and fix** before
   starting. Review the commands, inputs and permission to share failure
   excerpts. **Start & check** allows up to two rounds on isolated copies.
-  Cargo tests can execute project code. Swift compilation does not run tests.
+  Cargo tests can execute project code. Swift compiles by default. If a
+  standalone test is available, you can also approve linking and running
+  it with the other proposed Swift files when that test changes.
 - Review the diff and check results. You can request a fix, pause the
   review, discard it or **Apply** the changes to your working files.
+
+### What still needs review
+
+A task can inspect up to 192 listed sources and draft up to six files.
+It works within a time and request budget. With an additional choice
+it can name one new Rust file beside a listed Rust source. Qwen has no
+general shell. A failed request can leave an unfinished proposal.
+**Continue task** starts from those drafts with fresh permissions.
+After a pause, verify the current checks again before applying.
+
+The Mac app keeps conversation history locally when you choose to save it.
+Opening a saved thread displays its text. It never restores tool permissions.
+Multi-file saves are sequential and can stop partway. Use the recovery
+view to see which files reached disk. See the [Mac guide](mac/README.md)
+for the limits of migration, checks and recovery.
 
 The sections below describe the underlying library and its optional
 standalone review window. Their approval controls differ from the Mac app.
