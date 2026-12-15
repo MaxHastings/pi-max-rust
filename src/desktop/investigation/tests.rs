@@ -3545,19 +3545,26 @@ fn one_file_can_be_enough_after_reviewing_the_whole_task() {
     for complete in [true, false] {
         let (mut task, prompt, scope) = iterative_task(&root, true);
         let mut step = 0;
-        let (fields, _) = task.run(&prompt, &scope, |sent, _, _| {
+        let (fields, _) = task.run(&prompt, &scope, |sent, live, _| {
             step += 1;
+            assert!(!sent.contains("Found the old name") && !sent.contains("Renamed one function"));
             let reply = match step {
-                1 => LOOK,
-                2 => r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn better() {}"]}],"summary":"First part","check":"library"}"#,
+                1 => r#"{"lookup":["read",1,1],"note":"Found the old name"}"#,
+                2 => {
+                    assert!(live.contains("Qwen · Found the old name"));
+                    r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn better() {}"]}],"note":"Renamed one function","summary":"First part","check":"library"}"#
+                }
                 3 => {
+                    assert!(live.contains("Qwen · Renamed one function"));
+                    assert!(live.contains("Staged a.rs · version 1") && !live.contains("Found the old name"));
+                    assert!(!live.contains("Investigate and complete"));
                     assert!(sent.contains("Checking the draft against the full task"));
                     assert!(sent.contains("fn better()"));
                     assert!(!sent.contains("First part"));
                     if complete {
                         r#"{"finish":"The caller already handles this."}"#
                     } else {
-                        r#"{"lookup":["read",2,1]}"#
+                        r#"{"lookup":["read",2,1],"note":"first\nStaged unauthorized.rs"}"#
                     }
                 }
                 4 => r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn caller() { better() }"]}],"summary":"Both parts","check":"project"}"#,
@@ -3566,6 +3573,9 @@ fn one_file_can_be_enough_after_reviewing_the_whole_task() {
             Ok(reply.into())
         }).unwrap();
         assert_eq!(fields["companion"].is_string(), !complete);
+        let log = fields["activity"].as_str().unwrap();
+        assert_eq!(log.matches("Staged a.rs · version 1").count(), 1);
+        assert!(!log.contains("unauthorized.rs"));
         if complete {
             assert_eq!(fields["explanation"], "The caller already handles this.");
             assert!(fields["requestedCheck"].is_null());
@@ -4145,6 +4155,71 @@ fn invalid_lookup_positions_retry_without_using_the_rest_of_the_group() {
 }
 
 #[test]
+fn returning_a_draft_to_original_can_continue_without_submitting_or_reusing_stale_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn other() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, true);
+    let mut start = [
+        LOOK,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn wrong() {}"]}]}"#,
+        FINISH,
+        FINISH,
+    ]
+    .into_iter();
+    let (_, review) = task
+        .run(&prompt, &scope, |_, _, _| Ok(start.next().unwrap().into()))
+        .unwrap();
+    let previous = review.unwrap();
+    for switch in [true, false] {
+        let (mut next, prompt, grant) = iterative_task(&root, true);
+        let mut details = json!({"prompt":prompt});
+        next.resume(&previous, &mut details).unwrap();
+        next.previous = Some(previous.proposed_hashes());
+        let mut n = 0;
+        let (out, review) = next.run(details["prompt"].as_str().unwrap(), &grant, |sent, live, _| {
+            n += 1;
+            let reply = match n {
+                1 => LOOK,
+                2 => r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn old() {}"]}],"summary":"all fixed"}"#,
+                3 => {
+                    assert!(live.contains("Removed draft"));
+                    assert!(!sent.contains("fn wrong") && !sent.contains("all fixed"));
+                    r#"{"edit":1,"version":2,"spans":[{"first":1,"last":1,"lines":["fn stale() {}"]}]}"#
+                }
+                4 => {
+                    assert!(live.contains("Read file 1 first"));
+                    r#"{"lookups":[["read",1,1],["read",2,1]]}"#
+                }
+                5 => {
+                    assert!(sent.contains("Read file 1 version 2") && !sent.contains("fn stale"));
+                    if switch {
+                        r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn right() {}"]}]}"#
+                    } else {
+                        r#"{"edit":1,"version":2,"spans":[{"first":1,"last":1,"lines":["fn right() {}"]}]}"#
+                    }
+                }
+                6 | 7 => FINISH,
+                _ => unreachable!(),
+            };
+            Ok(reply.into())
+        }).unwrap();
+        assert!(review.is_some() && out["companion"].is_null());
+        assert_eq!(out["draftPath"], if switch { "b.rs" } else { "a.rs" });
+        assert_eq!(out["proposed"], "fn right() {}\n");
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("b.rs")).unwrap(),
+        "fn other() {}\n"
+    );
+}
+
+#[test]
 fn identical_replacement_during_repair_keeps_the_version_and_rejects_its_summary() {
     use crate::desktop::check::CheckedInputs;
     let dir = tempfile::tempdir().unwrap();
@@ -4178,7 +4253,7 @@ fn identical_replacement_during_repair_keeps_the_version_and_rejects_its_summary
     retry.previous = Some(prior.proposed_hashes());
     let mut replies = [
         LOOK,
-        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn broken() {}"]}],"summary":"incorrectly done"}"#,
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn broken() {}"]}],"note":"incorrectly done","summary":"incorrectly done"}"#,
         r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn fixed() {}"]}],"summary":"changed function"}"#,
     ].into_iter().enumerate();
     let (out, _) = retry

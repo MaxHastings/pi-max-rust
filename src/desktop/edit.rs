@@ -731,12 +731,18 @@ impl Edit {
         Ok(review)
     }
 
-    pub(super) fn review_spans(self, spans: &[Span]) -> Result<Review, PatchError> {
+    pub(super) fn review_spans(self, spans: &[Span]) -> Result<Option<Review>, PatchError> {
         if spans.is_empty() {
             return Err(PatchError::Format("Include a replacement range."));
         }
         let (proposed, _) = apply_spans(self.base(), spans, None, |n| self.editable(n))?;
-        Ok(self.finish_review(proposed, None)?)
+        // Undoing a staged edit is a valid step inside an iterative
+        // task. There is nothing to approve for this file now.
+        if self.candidate.is_some() && proposed.text == self.original {
+            self.check()?;
+            return Ok(None);
+        }
+        Ok(Some(self.finish_review(proposed, None)?))
     }
 
     pub(super) fn review(self, reply: &str) -> Result<Review, String> {

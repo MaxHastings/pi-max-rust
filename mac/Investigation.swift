@@ -552,7 +552,7 @@ struct InvestigationSheet: View {
                 if let problem = prior["error"] { error = problem; return }
                 related = fromSuggestion || replacement?.paired == true || prior["allowRelated"] == "yes"
                 read()
-            } else if (!task || discovery != nil || iterative) && saved == nil && replacement == nil &&
+            } else if (!task || discovery != nil || iterative) && saved == nil && (replacement == nil || previewProject) &&
                         history == nil && reuse == nil && output.isEmpty && !fixingTask {
                 // The composer describes the local preview. Manual selection
                 // always lists names only until the engineer chooses files.

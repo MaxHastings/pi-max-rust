@@ -131,6 +131,7 @@ private func companion(_ fields: Fields) -> Fields? {
 
 private struct ReviewEditor: View {
     let root: String
+    let chooseSources: Bool
     let priorPlan: String?
     let reconsider: (InvestigationSheet.Request, String) -> Void
     @State private var replacing = false
@@ -197,6 +198,9 @@ private struct ReviewEditor: View {
     private var paired: Bool { fields["companion"] != nil }
     private var fixingCheck: Bool { !checkExcerpt.isEmpty && !local }
     private var continuingTask: Bool { fields["taskFiles"] != nil && !local }
+    private var restartFromProject: Bool {
+        failure != nil && !continuingTask && !fixingCheck && fields["newSource"] == nil && !chooseSources
+    }
     private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
     @State private var includeFeedback = false
     @State private var includeRemoved = false
@@ -292,8 +296,9 @@ private struct ReviewEditor: View {
                                    replacing = false
                                }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
-                               question: request, output: checkExcerpt, iterative: fixingCheck || continuingTask,
+                               question: request, output: checkExcerpt, iterative: fixingCheck || continuingTask || restartFromProject,
                                previewSameFiles: continuingTask || fixingCheck,
+                               previewProject: restartFromProject,
                                begin: { reconsider($0, note) }, related: fixingCheck && paired,
                                newSource: fields["newSource"] ?? "", continuing: fixingCheck || continuingTask)
         } else if reviewingTaskFiles {
@@ -399,7 +404,7 @@ private struct ReviewEditor: View {
     private var header: some View {
         VStack(spacing: 6) {
             HStack(spacing: 12) {
-                Text(paired ? "2 proposed files" : "1 proposed file").font(.headline)
+                Text(failure != nil ? "Previous draft · Not applied" : paired ? "2 proposed files" : "1 proposed file").font(.headline)
                 if paired, let next = companion(fields),
                    let a = Int(fields["added"] ?? ""), let b = Int(next["added"] ?? ""),
                    let c = Int(fields["removed"] ?? ""), let d = Int(next["removed"] ?? "") {
@@ -407,8 +412,8 @@ private struct ReviewEditor: View {
                 }
                 Spacer()
                 Picker("Show", selection: $section) {
-                    Text("Diff").tag("diff")
-                    Text("Proposed file").tag("proposed")
+                    Text(failure == nil ? "Diff" : "Earlier diff").tag("diff")
+                    Text(failure == nil ? "Proposed file" : "Earlier draft").tag("proposed")
                     Text("Task details").tag("details")
                     if hasCheckDetails { Text("Check results").tag("checks") }
                 }.labelsHidden().frame(width: 138)
@@ -489,7 +494,7 @@ private struct ReviewEditor: View {
         }
         if shown["diagnostic"] != nil { syntaxCheck }
         if let failure {
-            Text(verbatim: "Previous draft retired. " + failure).foregroundStyle(.orange).textSelection(.enabled)
+            Text(verbatim: "No new draft. " + failure).foregroundStyle(.orange).textSelection(.enabled)
             if let unusedReply {
                 DisclosureGroup("Unused reply", isExpanded: $showingReply) {
                     ScrollView { Text(verbatim: unusedReply).textSelection(.enabled) }.frame(height: 62)
@@ -513,9 +518,9 @@ private struct ReviewEditor: View {
                     Button("Cancel") { requestingFix = false }
                 }
                 if modelConfigured {
-                    Button(continuingTask || fixingCheck ? "Review task fix…" : "Reconsider task…") { replacing = true }
+                    Button(restartFromProject ? "Retry from project…" : continuingTask || fixingCheck ? "Review task fix…" : "Reconsider task…") { replacing = true }
                         .disabled(!canSend).buttonStyle(.borderedProminent)
-                        .help("Preview a new task with this feedback. Nothing is sent yet.")
+                        .help(restartFromProject ? "Preview project sources locally with the original task and your feedback. Draft edits are excluded. Review before sending." : "Preview a new task with this feedback. Nothing is sent yet.")
                 }
             }
             if !checkExcerpt.isEmpty {
@@ -2164,7 +2169,7 @@ private struct Workspace: View {
         let plan = review.fields["taskFiles"].flatMap { key in
             turns.last(where: { $0.taskEvidence == key })?.taskPlan
         }
-        return ReviewEditor(root: root, priorPlan: plan, reconsider: { request, note in
+        return ReviewEditor(root: root, chooseSources: chooseSources, priorPlan: plan, reconsider: { request, note in
             guard change?.id == review.id else { return }
             change = nil
             revising = review

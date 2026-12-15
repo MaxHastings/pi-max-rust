@@ -32,6 +32,9 @@ Use **Maintain** for a read-only project review or **Tools** for project
 files, investigation and individual edits. Tasks, progress, diffs and
 proposal checks appear in the thread. Each read, search and draft edit
 appears as the task proceeds. Scroll up to stop following new activity.
+Qwen can add brief, labeled notes about a finding or an edit. These are
+model statements. They never authorize a change or prove a check passed.
+Repeated lookups with identical summaries share a row and a count.
 Draft line counts compare the current version with the original file.
 A draft edit is in memory.
 Only Apply writes a proposal to the project.
@@ -482,6 +485,13 @@ Test a copy, inspect both the diff and full proposal, pause for later,
 discard, or approve the exact changes. An unfinished task stays labeled
 even after a successful check. A check does not establish completeness.
 Pausing stores a review locally only with your permission.
+
+Qwen can undo a draft by restoring the exact original lines and continue
+within the existing task. Old reads and versions expire. The file still
+counts toward the approved file limit. An undone draft cannot be applied.
+When a correction stops without a new draft, the earlier diff is reference
+only. **Retry from project** can preview a fresh task after reopening with
+your feedback, without carrying the rejected edits into the new attempt.
 
 If a proposal check fails, inspect the suggested excerpt or choose
 **Prepare correction**. For a live task, **Review task fix** opens the original task

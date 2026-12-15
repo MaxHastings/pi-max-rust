@@ -68,8 +68,10 @@ struct AgentActivity: View {
             } else { detail = status }
             if warning { icon = "exclamationmark.triangle" }
             else if draft { icon = "pencil.line" }
+            else if status.hasPrefix("Removed draft · ") { icon = "arrow.uturn.backward" }
             else if status.hasPrefix("Read ") { icon = "doc.text" }
             else if status.hasPrefix("Search") { icon = "magnifyingglass" }
+            else if status.hasPrefix("Qwen · ") { icon = "text.bubble" }
             else { icon = running ? "circle.dotted" : "list.bullet" }
         }
     }
@@ -95,7 +97,8 @@ struct AgentActivity: View {
         let color = step.warning ? Color.orange : step.draft ? Color.accentColor : Color.secondary
         let title = Text(verbatim: label).fontWeight(step.draft ? .semibold : .regular)
             .foregroundColor(step.warning || step.draft ? color : .primary)
-        let tail = Text(verbatim: detail.isEmpty ? "" : "  " + detail).foregroundColor(.secondary)
+        let tail = Text(verbatim: detail.isEmpty ? "" : "  " + detail)
+            .foregroundColor(step.icon == "text.bubble" ? .primary : .secondary)
         return HStack(alignment: .firstTextBaseline, spacing: 9) {
             Image(systemName: step.icon).frame(width: 16).foregroundStyle(color)
                 .accessibilityHidden(true)
