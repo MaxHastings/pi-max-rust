@@ -687,6 +687,11 @@ A local syntax parse does not count. Errors starting a check or losing
 its status cannot clear an earlier result. Warnings about a failed check
 or a syntax error take priority on the button.
 
+When the requested proposal checks exit successfully with no outstanding
+warnings, the diff returns automatically. Select the result beside the
+check button for commands, summaries and local output. These logs stay
+in the current review only. A successful exit cannot establish coverage.
+
 ### Paired Rust and Swift proposals
 
 **Check both** shows the Cargo suite and the Swift command with both
@@ -702,7 +707,7 @@ individual preview. Neither check links or launches the app.
 
 ### Swift proposals
 
-Choose **Read Swift inputs** to inspect
+Choose **Check Swift** to inspect
 the proposed file’s folder. This supports a single flat module of visible
 .swift files with at most one visible .h file as the bridging header.
 Native reads up to 512 entries and 8 MiB of inputs. It skips hidden
@@ -731,7 +736,7 @@ runtime behavior. After applying, verify the built app independently.
 
 ### Cargo proposals
 
-For a trusted, single-package Cargo project, choose **Read Cargo inputs**
+For a trusted, single-package Cargo project, choose **Check Cargo**
 in the change review. Native collects Cargo.toml, Cargo.lock,
 optional build.rs and visible .rs and .sb files under src, tests, examples
 and benches into memory. The working file stays untouched. Hidden entries

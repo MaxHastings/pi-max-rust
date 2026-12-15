@@ -11,6 +11,10 @@ struct CheckReceipt {
     let record: String
     let swift: Bool
     let progress: String?
+    // Kept only in the current review. Never add the log to the transcript,
+    // paused review, or model context when returning to the diff.
+    let output: String
+    let succeeded: Bool
     // No completion leaves prior warnings in place. A completed check
     // returns the full set of remaining failures, possibly empty.
     let warning: String?
@@ -110,8 +114,12 @@ struct CheckSheet: View {
             progress = nil
         }
         let record = completed == nil ? status : (details["command"] ?? "") + "\n" + status
+        let label = result["partial"] == "true" ? "Partial output" : "Local output"
+        let log = [result["scratch"], result["output"]].compactMap { $0 }.joined(separator: "\n")
         return CheckReceipt(record: record, swift: details["suite"] == "swift",
-                            progress: progress, warning: result["checkWarning"])
+                            progress: progress, output: label + " · untrusted\n" + log,
+                            succeeded: completed != nil && result["done"] == "true" && result["failed"] == "false",
+                            warning: result["checkWarning"])
     }
 
     private func close(attach: Bool = false, reviewTaskFix: Bool = false) {
@@ -154,6 +162,14 @@ struct CheckSheet: View {
                     completed = .now
                     if paired && cargo == nil {
                         current["link"] = (update["link"] ?? "") + "\nSwift skipped. Review the checks again."
+                    }
+                    // A clean exit can go straight back to the proposed
+                    // files. Stay on the evidence if either check failed,
+                    // was skipped or an earlier failure is still unresolved.
+                    if proposal && update["failed"] == "false" && update["checkWarning"] == ""
+                        && (!paired || firstReceipt?.succeeded == true) {
+                        close()
+                        return
                     }
                     viewingCargo = cargo?["failed"] == "true" && update["failed"] != "true"
                     excerpt = suggestedExcerpt

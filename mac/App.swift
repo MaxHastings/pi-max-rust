@@ -150,14 +150,14 @@ private struct ReviewEditor: View {
     private var swiftFile: Bool { shown["path"]?.hasSuffix(".swift") == true }
     private var requestedCheck: String? {
         guard let suite = fields["requestedCheck"],
-              (suite == "swift" ? swiftResult : cargoResult).isEmpty else { return nil }
+              (suite == "swift" ? swiftResult : cargoResult) == nil else { return nil }
         return suite
     }
 
     private func checkButton(swift: Bool) -> some View {
         let requested = requestedCheck.flatMap { ($0 == "swift") == swift ? $0 : nil }
         let suite = requested ?? (swift ? "swift" : "recommended")
-        return Button(swift ? "Read Swift inputs…" : "Read Cargo inputs…") {
+        return Button(swift ? "Check Swift…" : "Check Cargo…") {
             let result = call(["op":"check_preview", "proposalId":fields["review"] ?? "", "suite":suite])
             if let error = result["error"] { checkProblem = error }
             else { testing = CheckRequest(details: result, file: nil, originalRequest: nil) }
@@ -178,10 +178,15 @@ private struct ReviewEditor: View {
         parts.append("Local preview only, up to 8 MiB per check.")
         return parts.joined(separator: " ")
     }
-    @State private var cargoResult = ""
-    @State private var swiftResult = ""
-    private var completedCheck: String {
-        [cargoResult, swiftResult].filter { !$0.isEmpty }.joined(separator: "\n")
+    @State private var cargoResult: CheckReceipt?
+    @State private var swiftResult: CheckReceipt?
+    private var receipts: [CheckReceipt] { [cargoResult, swiftResult].compactMap { $0 } }
+    private var checkTitle: String {
+        if section == "checks" { return "Back to diff" }
+        if receipts.isEmpty { return "Earlier checks" }
+        if !checkProblem.isEmpty || !receipts.allSatisfy(\.succeeded) { return "Check results" }
+        if receipts.count == 2 { return "Both exited 0" }
+        return swiftResult != nil ? "Type-check passed" : "Cargo exited 0"
     }
     @State private var checkProblem = ""
     @State var checkWarning: String?
@@ -221,20 +226,22 @@ private struct ReviewEditor: View {
         if paired {
             if checkWarning != nil { return "Apply both with check warning" }
             if fields["diagnostic"] != nil || companion(fields)?["diagnostic"] != nil { return "Apply both despite syntax error" }
-            if completedCheck.isEmpty { return "Apply both without a check" }
-            if separateChecks && (cargoResult.isEmpty || swiftResult.isEmpty) { return "Apply both with one check" }
+            if receipts.isEmpty { return "Apply both without a check" }
+            if separateChecks && receipts.count < 2 { return "Apply both with one check" }
             return "Apply both reviewed files"
         }
         if checkWarning != nil { return "Apply with check warning" }
         if fields["diagnostic"] != nil { return "Apply despite syntax error" }
-        if completedCheck.isEmpty {
+        if receipts.isEmpty {
             return swiftFile ? "Apply without type-check result" : "Apply without test result"
         }
         return "Apply reviewed change"
     }
 
     var body: some View {
-        content.onChange(of: quit.request) {
+        content.onAppear {
+            if failure != nil { section = "details" }
+        }.onChange(of: quit.request) {
             if pausing != nil { return }
             if testing != nil || replacing || editingLocally || reviewingTaskFiles || outbound != nil {
                 quit.requireReview()
@@ -251,8 +258,8 @@ private struct ReviewEditor: View {
                     if let warning = receipt.warning { checkWarning = warning.isEmpty ? nil : warning }
                     // A launch or polling problem cannot erase an earlier result.
                     if receipt.progress != nil {
-                        if receipt.swift { swiftResult = receipt.record }
-                        else { cargoResult = receipt.record }
+                        if receipt.swift { swiftResult = receipt }
+                        else { cargoResult = receipt }
                         checkProblem = ""
                     } else {
                         checkProblem = receipt.record
@@ -265,6 +272,7 @@ private struct ReviewEditor: View {
                     problem = ""
                     replacing = outcome.reviewTaskFix
                 }
+                if outcome.latest.succeeded { section = "diff" }
                 testing = nil
             }
         } else if editingLocally, let review = fields["review"], let member = shown["review"] {
@@ -351,7 +359,7 @@ private struct ReviewEditor: View {
     @State private var requestingFix = false
     @State private var advancedFix = false
     private var correcting: Bool { requestingFix || failure != nil || !note.isEmpty || !checkExcerpt.isEmpty }
-    private var hasCheckDetails: Bool { !completedCheck.isEmpty || !checkProblem.isEmpty || fields["history"] != nil }
+    private var hasCheckDetails: Bool { !receipts.isEmpty || !checkProblem.isEmpty || fields["history"] != nil }
     private var canSend: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var fileName: String { shown["draftPath"] ?? shown["path"] ?? "" }
 
@@ -443,8 +451,14 @@ private struct ReviewEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     if section == "checks" {
-                        detail("Latest checks on copies", completedCheck)
                         detail("Check problem", checkProblem)
+                        ForEach(receipts, id: \.swift) { check in
+                            detail(check.swift ? "Swift on a copy" : "Cargo on a copy", check.record)
+                            DisclosureGroup(check.swift ? "Swift output" : "Cargo output") {
+                                Text(verbatim: check.output).font(.callout.monospaced()).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(.bottom, 8)
+                        }
                         detail("Before pause · inputs not rechecked", fields["history"])
                     } else {
                         detail("Location", shown["path"])
@@ -561,7 +575,7 @@ private struct ReviewEditor: View {
                 checkButton(swift: swiftFile).help(checkInputs)
             }
             if hasCheckDetails {
-                Button(section == "checks" ? "Back to diff" : completedCheck.isEmpty ? "Earlier checks" : "Check results") {
+                Button(checkTitle) {
                     section = section == "checks" ? "diff" : "checks"
                 }.buttonStyle(.link)
             }
