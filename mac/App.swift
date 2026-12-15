@@ -1935,14 +1935,14 @@ private struct Workspace: View {
                 openSavedThread
             } else if !modelConfigured {
                 Text("Local workspace").font(.title.bold())
-                Text("No model configured. Browse files, edit locally or run checks.").foregroundStyle(.secondary)
-                Button("Find files") { browsing = true }
+                Text("Browse and edit files here. Chat and agent tasks need a build configured for Qwen.").foregroundStyle(.secondary).frame(maxWidth: 380)
+                Button("Find files") { browsing = true }.buttonStyle(.borderedProminent)
             } else {
-                Text("What’s next?").font(.system(size: 25, weight: .semibold))
+                Text("What are you working on?").font(.system(size: 25, weight: .semibold))
                 if !noObjective {
                     Text(verbatim: dirty ? text : directionContext).lineLimit(3).foregroundStyle(.secondary)
                 } else {
-                    Text("Ask a question, describe a change or let Maintain find an issue.")
+                    Text("Build a change, ask a question or let Maintain find an issue.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1960,7 +1960,7 @@ private struct Workspace: View {
         if asking && !planText.isEmpty { Toggle("Include saved plan", isOn: $includePlan) }
         if !answer.isEmpty { Button("Clear") { answer = "" } }
         if !composingTask {
-            Button("Create task…") { composingTask = true; includePlan = false; composerFocused = true }
+            Button("Create task…", action: composeTask)
         }
         if directChat && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Button("Preview message…") { prepare(asking ? "Ask" : "Reply") }
@@ -1979,23 +1979,32 @@ private struct Workspace: View {
         return "Qwen · Review context"
     }
 
+    private func composeTask() {
+        composingTask = true
+        includePlan = false
+        composerFocused = true
+    }
+
     private var workButtons: some View {
         let empty = answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(spacing: 6) {
+            Button(dirty ? "Save & Build" : "Build", systemImage: "hammer") {
+                if answer.isEmpty && noObjective { composeTask() }
+                else { suggest(.build) }
+            }.disabled(dirty && noObjective)
+                .keyboardShortcut("b")
+                .help(answer.isEmpty
+                      ? noObjective ? "Describe a task (⌘B)" : "Suggest a step toward Direction (⌘B)"
+                      : "Review this message as a task (⌘B). Earlier chat stays here.")
+            Button(dirty ? "Save & Maintain" : "Maintain", systemImage: "wrench.and.screwdriver") { suggest(.maintain) }
+                .disabled(dirty && noObjective)
+                .help(answer.isEmpty ? "Look for a concrete issue." : "Investigate this message as an issue. Earlier chat stays here.")
             if !answer.isEmpty {
                 Button("Ask project", systemImage: "magnifyingglass") {
                     investigation = InvestigationDraft(text: answer, task: false, previewProject: !chooseSources)
                 }.disabled(includePlan)
                     .help(includePlan ? "Remove the saved plan to ask about current files." : "Investigate this question in project sources. Earlier chat stays here.")
             }
-            if !noObjective || !answer.isEmpty {
-                Button(dirty ? "Save & Build" : "Build", systemImage: "hammer") { suggest(.build) }
-                    .disabled(dirty && noObjective)
-                    .help(answer.isEmpty ? "Suggest a step toward Direction." : "Use this message as a task. Earlier chat stays here.")
-            }
-            Button(dirty ? "Save & Maintain" : "Maintain", systemImage: "wrench.and.screwdriver") { suggest(.maintain) }
-                .disabled(dirty && noObjective)
-                .help(answer.isEmpty ? "Look for a concrete issue." : "Investigate this message as an issue. Earlier chat stays here.")
         }.buttonStyle(ComposerAction()).disabled(!answer.isEmpty && empty)
     }
 
@@ -2071,7 +2080,7 @@ private struct Workspace: View {
                     Text("Task").fontWeight(.semibold)
                     Spacer()
                     Text("\(taskDraft.utf8.count) / 1,600 bytes").foregroundStyle(taskDraft.utf8.count > 1600 ? Color.orange : .secondary)
-                    Button("Back to chat") { composingTask = false; discussing = nil }
+                    Button("Back to chat") { composingTask = false; discussing = nil; composerFocused = true }
                 }
             }
             if let backgroundTurn, !busy {
@@ -2101,6 +2110,7 @@ private struct Workspace: View {
                     if answer.isEmpty {
                         Text(busy ? "Draft a follow-up while Qwen writes…" :
                                 editingFile ? "Describe the change…" : composingTask ? "What should the agent do?" : asking ? "Ask Qwen or describe a change…" : "Reply to Qwen…")
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .foregroundStyle(.secondary).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }.font(.system(size: 14))
@@ -2124,6 +2134,7 @@ private struct Workspace: View {
                     Button("Review task") {
                         investigation = InvestigationDraft(text: taskDraft, task: true, iterative: true, previewProject: !chooseSources, recentWrite: lastWriteID)
                     }.disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || taskDraft.utf8.count > 1600)
+                        .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(.borderedProminent)
                 } else if discussing == nil {
                     Menu { composerTools } label: {
@@ -2162,9 +2173,13 @@ private struct Workspace: View {
             HStack(spacing: 8) {
                 Text(contextLabel).lineLimit(1).help([configuration["model"], configuration["url"]].compactMap { $0 }.joined(separator: " · "))
                 Spacer(minLength: 0)
-                if discussing == nil || composingTask {
-                    Text(chooseSources ? "Choose files first" : composingTask ? "Review reads locally · 192 files, 8 MiB max" : "Project actions read locally · 192 files, 8 MiB max")
-                        .help("Use Tools to choose files first. Review before sharing sources with Qwen.")
+                if chooseSources {
+                    Text("Choose files first")
+                } else if composingTask {
+                    Text("⌘↩ Review task")
+                } else if directChat {
+                    Text("⌘B Build     ⌘↩ Send")
+                        .help("Build previews sources locally. Review before sharing files with Qwen.")
                 }
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 7)
         }
@@ -2529,7 +2544,9 @@ private struct Workspace: View {
                     checkpoint.padding(16)
                 } else if modelConfigured && !reviewing {
                     VStack(spacing: 9) {
-                        composer
+                        composer.onChange(of: threadID, initial: true) {
+                            if !busy && !showPaused && !unfinishedSave { composerFocused = true }
+                        }
                         composerNote
                     }.frame(maxWidth: 710).padding(.horizontal, 24).padding(.bottom, 16)
                         .padding(.top, turns.isEmpty ? 22 : 10)

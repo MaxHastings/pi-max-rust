@@ -10,7 +10,12 @@ a thread to switch. Open a saved thread directly under **Saved**.
 Expand **Direction** to edit it or manage objectives. Use **⌘⌥S** to hide
 or show the sidebar. The folder at the bottom switches projects.
 
-With a model configured, type a message and press **Send** (⌘Return).
+With a model configured, type a change and choose **Build** (⌘B) to
+review a task. On a blank project, **Build** before typing opens the same
+task editor as **Create task**. Press ⌘Return there to review, or **Back
+to chat** to keep the words in the conversation. Neither starts the agent.
+
+For conversation, type a message and press **Send** (⌘Return).
 Qwen gets your message, including any text you pasted or added to it.
 This asks for a read-only answer without opening files or including
 Direction. The next message continues the exchange. **Tools (+) → New
