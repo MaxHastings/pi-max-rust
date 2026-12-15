@@ -66,7 +66,26 @@ struct ChangeTranscriptTests {
         let search = AgentActivity.Step("Request 2 of 11 · Search · Staged notes.md · 3 lines")
         precondition(!search.draft && search.detail == "Search · Staged notes.md · 3 lines")
         let read = AgentActivity.Step("Task 4 of 24 · Read mac/App.swift from line 32")
-        precondition(!read.draft && read.icon == "doc.text")
+        precondition(!read.draft && read.icon == "doc.text" && read.readPath == nil)
+        let reads = [
+            "Task 1 of 40 · Read src/part · one.rs from line 96 · 35 lines · Result truncated",
+            "Read src/part · one.rs from line 120 · 1 line · Already in context · 0 new lines",
+            "Read src/part · two.rs from line 5 · 2 lines",
+            "Qwen · Found a caller",
+            "Read src/part · two.rs from line 7 · 2 lines",
+            "Read src/part · two.rs from line 9 · No lines returned"
+        ]
+        for running in [false, true] {
+            let steps = AgentActivity.steps(reads.joined(separator: "\n"), running: running)
+            precondition(steps.count == 5 && steps[0].repeats == 2)
+            precondition(steps[0].readPath == "src/part · one.rs")
+            precondition(steps[0].ranges == ["96–130 partial", "120 repeated"])
+            precondition(steps[1].ranges == ["5–6"] && steps[3].ranges == ["7–8"])
+            precondition(steps[2].visibleWhenCollapsed(current: false))
+            precondition(steps[4].ranges.isEmpty)
+        }
+        precondition(AgentActivity.Step("Removed draft · A.swift").visibleWhenCollapsed(current: false))
+        precondition(AgentActivity.Step("Read x from line 9223372036854775807 · 2 lines").readPath == nil)
         precondition(!AgentActivity.Step("Edit rejected · Read the latest version.").draft)
         precondition(AgentActivity.Step("Edit rejected · Read the latest version.").warning)
         precondition(AgentActivity.Step("Task interrupted · Provider error").warning)

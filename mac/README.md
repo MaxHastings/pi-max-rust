@@ -38,7 +38,9 @@ Within a task, Qwen can see its last three updates again when there is
 room after current evidence. This helps it track unfinished work without
 losing source lines. These reminders expire with the task.
 During iterative tasks the thread also shows what Qwen searched for.
-Consecutive empty searches share a row showing the latest phrase.
+Consecutive reads of the same file share a row. Each range lists the
+lines returned. A partial read stopped at the result limit. A repeated
+read added no new lines. Consecutive empty searches share a row showing the latest phrase.
 Hover over the count for the other phrases. Expand a long search to
 see its full list of paths and counts. These labels stay in memory
 and are omitted from saved activity. The same text can still appear
@@ -51,7 +53,7 @@ the current diff while work continues. Opening it keeps that file in
 view as other files change. Select **New edit** to follow the latest
 file, choose a file from the menu or collapse the diff to follow again.
 Collapse Activity to hide older routine searches and reads. The latest
-live step, draft versions, check results and warnings remain visible. The live view is in memory
+live step, Qwen updates, draft changes, check results and warnings remain visible. The live view is in memory
 only and disappears when the task stops or enters review.
 Only Apply writes a proposal to the project.
 

@@ -70,8 +70,10 @@ struct AgentActivity: View {
         let draft: Bool
         let warning: Bool
         func visibleWhenCollapsed(current: Bool) -> Bool {
-            current || draft || warning || icon == "testtube.2"
+            current || draft || warning || icon == "testtube.2" || icon == "text.bubble" || icon == "arrow.uturn.backward"
         }
+        var readPath: String?
+        var ranges: [String] = []
         var repeats = 1
         var terms: [String] = []
         var longSearch: Bool { icon == "magnifyingglass" && detail.count > 100 }
@@ -100,7 +102,18 @@ struct AgentActivity: View {
             if warning { icon = "exclamationmark.triangle" }
             else if draft { icon = "pencil.line" }
             else if status.hasPrefix("Removed draft · ") { icon = "arrow.uturn.backward" }
-            else if status.hasPrefix("Read ") { icon = "doc.text" }
+            else if status.hasPrefix("Read ") {
+                icon = "doc.text"
+                // Only shorten complete, contiguous read receipts. Leave
+                // older messages and empty results in their original form.
+                if let match = status.wholeMatch(of: #/Read (.+) from line ([0-9]+) · ([0-9]+) lines?( · Result truncated)?( · Already in context · 0 new lines)?/#),
+                   let first = Int(match.2), let count = Int(match.3),
+                   first > 0, count > 0, count - 1 <= Int.max - first {
+                    readPath = String(match.1)
+                    let range = count == 1 ? String(first) : "\(first)–\(first + (count - 1))"
+                    ranges = [range + (match.4 == nil ? "" : " partial") + (match.5 == nil ? "" : " repeated")]
+                }
+            }
             else if status.hasPrefix("Search") { icon = "magnifyingglass" }
             else if status.hasPrefix("Cargo on draft copy") || status.hasPrefix("Swift on draft copy") { icon = "testtube.2" }
             else if status.hasPrefix("Qwen · ") { icon = "text.bubble" }
@@ -116,7 +129,11 @@ struct AgentActivity: View {
             if step.detail.hasPrefix("Search · "), let term = terms.next(), !term.isEmpty {
                 step.terms = [term]
             }
-            if let previous = result.last,
+            if let path = step.readPath, let previous = result.last,
+               let earlier = previous.readPath, earlier.utf8.elementsEqual(path.utf8) {
+                result[result.count - 1].ranges += step.ranges
+                result[result.count - 1].repeats += 1
+            } else if let previous = result.last,
                step.icon == "magnifyingglass" || step.icon == "doc.text",
                (step.emptySearch && previous.emptySearch) ||
                (previous.terms.last == step.terms.last && previous.detail.utf8.elementsEqual(step.detail.utf8)) {
@@ -131,8 +148,9 @@ struct AgentActivity: View {
 
     private func row(_ step: Step, at index: Int) -> some View {
         let pieces = step.detail.components(separatedBy: " · ")
-        let label = step.terms.last.map { "Search “\($0)”" } ?? pieces.first ?? step.detail
-        let detail = pieces.dropFirst().joined(separator: " · ")
+        let label = step.readPath.map { "Read " + $0 }
+            ?? step.terms.last.map { "Search “\($0)”" } ?? pieces.first ?? step.detail
+        let detail = step.ranges.isEmpty ? pieces.dropFirst().joined(separator: " · ") : step.ranges.joined(separator: ", ")
         let color = step.warning ? Color.orange : step.draft ? Color.accentColor : Color.secondary
         let title = Text(verbatim: label).fontWeight(step.draft ? .semibold : .regular)
             .foregroundColor(step.warning || step.draft ? color : .primary)
@@ -144,7 +162,7 @@ struct AgentActivity: View {
             Text("\(title)\(tail)")
                 .lineLimit(step.longSearch && !expandedSearches.contains(index) ? 2 : nil)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if step.repeats > 1 {
+            if step.repeats > 1 && step.ranges.isEmpty {
                 Text("×\(step.repeats)").monospacedDigit().foregroundStyle(.secondary)
                     .help(step.terms.isEmpty ? "Consecutive lookups with the same visible result." : step.terms.joined(separator: "\n"))
             }
