@@ -4102,6 +4102,68 @@ fn invalid_lookup_positions_retry_without_using_the_rest_of_the_group() {
 }
 
 #[test]
+fn identical_replacement_during_repair_keeps_the_version_and_rejects_its_summary() {
+    use crate::desktop::check::CheckedInputs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut replies = [
+        LOOK,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn broken() {}"]}]}"#,
+        FINISH,
+    ]
+    .into_iter();
+    let (_, review) = task
+        .run(&prompt, &scope, |_, _, _| {
+            Ok(replies.next().unwrap().into())
+        })
+        .unwrap();
+    let mut prior = review.unwrap();
+    prior.record_check(
+        prior.fields()["review"].as_str().unwrap(),
+        CheckedInputs {
+            digest: "a".repeat(64),
+            library_only: true,
+            success: false,
+            swift: false,
+        },
+    );
+    let (mut retry, prompt, grant) = iterative_task_with_output(&root, false, "test failed");
+    let mut details = json!({"prompt":prompt});
+    retry.resume(&prior, &mut details).unwrap();
+    retry.previous = Some(prior.proposed_hashes());
+    let mut replies = [
+        LOOK,
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn broken() {}"]}],"summary":"incorrectly done"}"#,
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn fixed() {}"]}],"summary":"changed function"}"#,
+    ].into_iter().enumerate();
+    let (out, _) = retry
+        .run(
+            details["prompt"].as_str().unwrap(),
+            &grant,
+            |sent, update, _| {
+                let (index, reply) = replies.next().unwrap();
+                if index == 2 {
+                    assert!(update.contains("Edit rejected") && update.contains("no change"));
+                    assert!(sent.contains("version 1") && !sent.contains("incorrectly done"));
+                }
+                Ok(reply.into())
+            },
+        )
+        .unwrap();
+    assert_eq!(out["proposed"], "fn fixed() {}\n");
+    assert!(!out["activity"]
+        .as_str()
+        .unwrap()
+        .contains("incorrectly done"));
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+}
+
+#[test]
 fn a_failed_draft_retry_distinguishes_actual_checks_from_pasted_or_inherited_claims() {
     use crate::desktop::check::CheckedInputs;
     let dir = tempfile::tempdir().unwrap();

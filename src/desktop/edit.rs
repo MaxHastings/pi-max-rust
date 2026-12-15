@@ -302,7 +302,9 @@ fn apply_spans(
         result.push('\n');
     }
     if result == original {
-        return Err("The proposal made no change.".into());
+        return Err(PatchError::Retry(
+            "The proposal made no change. The draft and version are unchanged. Compare the replacement to the current lines and correct the difference or report what prevents it.".into(),
+        ));
     }
     if result.trim().is_empty() || result.ends_with('\n') != original.ends_with('\n') {
         return Err("The change would empty the file or alter its final newline.".into());
