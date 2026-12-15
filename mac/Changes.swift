@@ -431,6 +431,7 @@ struct SavedTurnTranscript: View {
         let outcome: String
         let notices: String
         let count: Int
+        let retries: Int
 
         init?(_ text: String) {
             guard text.hasPrefix("Task · "),
@@ -441,8 +442,13 @@ struct SavedTurnTranscript: View {
             let lines = block.split(separator: "\n")
             guard lines.count > 5, lines.count < 512,
                   block.contains("\nTask 2 of "), !block.contains("\n@@ -") else { return nil }
+            var retryCount = 0
             let important = lines.filter { line in
                 let step = AgentActivity.Step(line)
+                if step.formatRetry {
+                    retryCount += 1
+                    return false
+                }
                 if step.warning { return true }
                 if step.draft || step.readPath != nil || step.detail.hasPrefix("Search · ") { return false }
                 return !step.detail.hasPrefix("Reviewing the draft · ") &&
@@ -454,13 +460,15 @@ struct SavedTurnTranscript: View {
             outcome = String(text[end.lowerBound...])
             notices = important.joined(separator: "\n")
             count = lines.count
+            retries = retryCount
         }
     }
 
     var body: some View {
         if let work = Work(text) {
             ChangeTranscript(text: work.request)
-            DisclosureGroup("Saved activity · \(work.count) steps", isExpanded: $expanded) {
+            let retries = work.retries == 1 ? " · 1 retry" : work.retries > 1 ? " · \(work.retries) retries" : ""
+            DisclosureGroup("Saved activity · \(work.count) steps\(retries)", isExpanded: $expanded) {
                 Text(verbatim: work.log).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

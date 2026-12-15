@@ -197,6 +197,12 @@ struct ChangeTranscriptTests {
         precondition(history.notices.contains("Exited successfully") && history.notices.contains("Network error"))
         precondition(history.notices.hasSuffix("Unrecognized notice") && !history.notices.contains("Found the label"))
         precondition(history.outcome.hasSuffix(pair))
+        precondition(history.retries == 0)
+        let retryLog = receipt + "\nTask 5 of 40 · Invalid action discarded · Bad JSON · Retrying"
+        let retried = SavedTurnTranscript.Work(request + retryLog + "\n\n" + pair)!
+        precondition(retried.retries == 1 && retried.count == history.count + 1)
+        precondition(retried.log == retryLog && retried.notices == history.notices)
+        precondition(retried.outcome == history.outcome)
         precondition(SavedTurnTranscript.Work(request + receipt) == nil)
         precondition(SavedTurnTranscript.Work("Chat · " + saved) == nil)
         precondition(SavedTurnTranscript.Work(request + receipt + "\n" + second + "\n\n" + pair) == nil)
