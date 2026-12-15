@@ -57,8 +57,9 @@ live step, Qwen updates, draft changes, check results and warnings remain visibl
 only and disappears when the task stops or enters review.
 Only Apply writes a proposal to the project.
 
-After Apply, the next typed Build or Maintain in that thread can point
-Qwen to the files just changed. The preview shows this hint only when
+After Apply, a typed Build or Maintain, a task from chat or a retry of
+the latest live task can point Qwen to the last verified save in that
+thread, even after a question or failure. The preview shows this hint only when
 the new file list already includes every changed file and the bytes
 match the verified save. No earlier chat or authority carries over.
 

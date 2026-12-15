@@ -1034,6 +1034,10 @@ private struct Workspace: View {
         refinement = result
     }
 
+    // A question, failed attempt or check can sit between a save and
+    // its follow-up. Rust verifies every changed file in the new scope.
+    private var lastWriteID: String? { turns.last(where: \.isWrite)?.changeId }
+
     private func suggest(_ kind: Discovery) {
         if dirty {
             save()
@@ -1041,7 +1045,7 @@ private struct Workspace: View {
         }
         if kind == .build && noObjective && !answer.isEmpty {
             investigation = InvestigationDraft(text: answer, task: true, planRevision: includePlan ? plan["revision"] : nil,
-                                              iterative: true, previewProject: !chooseSources, recentWrite: turns.last?.changeId)
+                                              iterative: true, previewProject: !chooseSources, recentWrite: lastWriteID)
             return
         }
         let result = call(["op":"objective", "action":kind.rawValue, "objective":answer, "root":root, "revision":revision])
@@ -1052,7 +1056,7 @@ private struct Workspace: View {
         error = ""
         investigation = InvestigationDraft(text: goal, task: true, planRevision: !answer.isEmpty && includePlan ? plan["revision"] : nil,
                                           iterative: !answer.isEmpty, discovery: answer.isEmpty ? kind : nil,
-                                          previewProject: !chooseSources, recentWrite: answer.isEmpty ? nil : turns.last?.changeId)
+                                          previewProject: !chooseSources, recentWrite: answer.isEmpty ? nil : lastWriteID)
     }
 
     private func save() {
@@ -1752,7 +1756,8 @@ private struct Workspace: View {
                                             let count = retry.task.paths.count
                                             Button(refresh ? "Review retry · read \(count) local \(count == 1 ? "file" : "files")" : "Retry task…") {
                                                 investigation = InvestigationDraft(text: retry.task.goal, task: true,
-                                                    iterative: true, previewSameFiles: refresh, saved: retry)
+                                                    iterative: true, previewSameFiles: refresh,
+                                                    recentWrite: refresh && turn.id == turns.last?.id ? lastWriteID : nil, saved: retry)
                                             }.disabled(busy || editingFile || !answer.isEmpty)
                                         }
                                         if let key = turn.taskEvidence, turn.id == latestTask {
@@ -2100,7 +2105,7 @@ private struct Workspace: View {
                     }
                 } else if composingTask {
                     Button("Review task") {
-                        investigation = InvestigationDraft(text: taskDraft, task: true, iterative: true, previewProject: !chooseSources)
+                        investigation = InvestigationDraft(text: taskDraft, task: true, iterative: true, previewProject: !chooseSources, recentWrite: lastWriteID)
                     }.disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || taskDraft.utf8.count > 1600)
                         .buttonStyle(.borderedProminent)
                 } else if discussing == nil {
