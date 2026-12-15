@@ -3283,6 +3283,43 @@ fn rejected_action_never_submits_new_bytes_or_marks_a_task_complete() {
 }
 
 #[test]
+fn an_invalid_edit_keeps_draft_space_and_can_recover_from_a_cutoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut calls = 0;
+    let (fields, _) = task
+        .run(&prompt, &scope, |prompt, _, kind| {
+            calls += 1;
+            assert!(!prompt.contains("discarded text"));
+            match calls {
+                1 => Ok(LOOK.into()),
+                2 => Ok(r#"{"edit":1,"spans":"discarded text"}"#.into()),
+                3 => {
+                    assert!(prompt.contains("Invalid edit format"));
+                    assert_eq!(kind, Reply::Draft);
+                    Err(Failure::OutputLimit)
+                }
+                4 => {
+                    assert_eq!(kind, Reply::DraftAfterCutoff);
+                    assert!(prompt.contains("Incomplete reply discarded"));
+                    Ok(STAGE.into())
+                }
+                5 => {
+                    assert_eq!(kind, Reply::Draft);
+                    Ok(FINISH.into())
+                }
+                _ => panic!(),
+            }
+        })
+        .unwrap();
+    assert_eq!(calls, 5);
+    assert_eq!(fields["proposed"], "fn added() {");
+    assert!(fields["interrupted"].is_null());
+}
+
+#[test]
 fn a_second_truncation_after_progress_can_recover_without_another_start() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -4107,7 +4144,7 @@ fn a_bad_file_number_or_malformed_reply_does_not_erase_valid_drafts() {
             .run(&prompt, &scope, |sent, _, kind| {
                 let (step, action) = script.next().unwrap();
                 if step == 3 {
-                    assert_eq!(kind, Reply::Json);
+                    assert_eq!(kind, Reply::Draft);
                     assert!(sent.contains("Invalid action discarded"));
                     assert!(sent.contains(hint));
                     assert!(

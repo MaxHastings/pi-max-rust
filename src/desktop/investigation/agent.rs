@@ -906,22 +906,19 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 self.retrying_failure && work.matches(&self.previous),
                 WINDOW.saturating_sub(started.elapsed()),
             )?;
-            // Recover malformed replies with the provider's short JSON
-            // mode. Regular source edits keep the large response budget.
-            // Both still have to pass the same local decoder.
-            let kind = if repair_hint.is_none()
-                && work
-                    .lookups
-                    .iter()
-                    .any(|lookup| lookup.rows.excerpts.iter().any(|row| row.direct_read))
+            // A corrected edit needs the same space as the first attempt.
+            // Never switch back to short lookup replies just because a
+            // previous action was malformed. All replies are decoded locally.
+            let kind = if !work
+                .lookups
+                .iter()
+                .any(|lookup| lookup.rows.excerpts.iter().any(|row| row.direct_read))
             {
-                if after_cutoff {
-                    Reply::DraftAfterCutoff
-                } else {
-                    Reply::Draft
-                }
-            } else {
                 Reply::Json
+            } else if after_cutoff {
+                Reply::DraftAfterCutoff
+            } else {
+                Reply::Draft
             };
             let reply = loop {
                 if attempt >= TURNS || started.elapsed() >= WINDOW || prompt.len() > LIMIT {
