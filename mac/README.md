@@ -517,8 +517,10 @@ can group up to four searches or reads per request. A short result leaves
 room for a longer one in the same group, regardless of request order.
 A read can request an inclusive range or continue from a starting line
 until the result limit. Each response is requested as JSON. The limit
-is 1,800 tokens, or 3,600 with a current read. Native validates the complete
-object before acting on it.
+is 1,800 tokens, or 3,600 with a current read. If the provider cuts off
+a reply at its output limit, the next draft requests with a current read
+allow up to 6,000 tokens until the next accepted edit. Native discards the
+incomplete reply and validates each complete object before acting on it.
 
 The current request repeats the approved task after the file excerpts.
 Nested reads of the same version share one excerpt. When a read adds

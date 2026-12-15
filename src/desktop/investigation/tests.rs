@@ -3276,16 +3276,21 @@ fn a_second_truncation_after_progress_can_recover_without_another_start() {
     let (mut task, prompt, scope) = iterative_task(&root, false);
     let mut calls = 0;
     let (fields, _) = task
-        .run(&prompt, &scope, |prompt, _, _| {
+        .run(&prompt, &scope, |prompt, _, kind| {
             calls += 1;
             match calls {
                 1 => Ok(LOOK.into()),
-                2 | 4 => Err(Failure::OutputLimit),
+                2 | 4 => {
+                    assert_eq!(kind, Reply::Draft);
+                    Err(Failure::OutputLimit)
+                },
                 3 => {
+                    assert_eq!(kind, Reply::DraftAfterCutoff);
                     assert!(prompt.contains("Incomplete reply discarded"));
                     Ok(STAGE.into())
                 }
                 5 => {
+                    assert_eq!(kind, Reply::DraftAfterCutoff);
                     assert!(prompt.contains("Incomplete reply discarded"));
                     assert!(prompt.contains("Read file 1 version 1"));
                     assert!(prompt.contains(r#"[1,"fn added() {"]"#));

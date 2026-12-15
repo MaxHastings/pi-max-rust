@@ -859,7 +859,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut retry = std::mem::take(&mut self.retry_interrupted);
         let mut attempt = 0;
         let mut truncations = 0;
-        let mut can_shorten = true;
+        let mut after_cutoff = false;
         let mut repairs = 0;
         let mut repair_hint = None;
         let mut challenge_unchanged = self.retrying_failure;
@@ -895,7 +895,11 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     .iter()
                     .any(|lookup| lookup.rows.excerpts.iter().any(|row| row.direct_read))
             {
-                Reply::Draft
+                if after_cutoff {
+                    Reply::DraftAfterCutoff
+                } else {
+                    Reply::Draft
+                }
             } else {
                 Reply::Json
             };
@@ -922,10 +926,10 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                         status = "Retrying interrupted request".into();
                     }
                     Err(Failure::OutputLimit)
-                        if can_shorten && truncations < 2 && attempt < TURNS =>
+                        if !after_cutoff && truncations < 2 && attempt < TURNS =>
                     {
                         truncations += 1;
-                        can_shorten = false;
+                        after_cutoff = true;
                         status = "Output limit · Incomplete reply discarded. Send one small complete action. Split a large change across turns using small replacement spans.".into();
                         continue 'task;
                     }
@@ -1008,7 +1012,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                         work.publish(&self.steering, edit);
                     }
                     if matches!(stage, Stage::Accepted(_)) {
-                        can_shorten = true;
+                        after_cutoff = false;
                         update = note;
                     }
                     work.submission(stage, summary)
@@ -1023,7 +1027,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     let stage = work.create(create, destination)?;
                     if matches!(stage, Stage::Accepted(_)) {
                         work.publish(&self.steering, work.files.len());
-                        can_shorten = true;
+                        after_cutoff = false;
                         update = note;
                     }
                     work.submission(stage, summary)

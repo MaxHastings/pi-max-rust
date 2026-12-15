@@ -51,6 +51,7 @@ pub(crate) enum Reply {
     Text,
     Json,
     Draft,
+    DraftAfterCutoff,
 }
 
 fn streaming_request(model: &str, prompt: &str, reply: Reply) -> Value {
@@ -60,6 +61,9 @@ fn streaming_request(model: &str, prompt: &str, reply: Reply) -> Value {
         Reply::Json => request["response_format"] = json!({"type":"json_object"}),
         // A draft can include several replacements and regression tests.
         Reply::Draft => request["max_tokens"] = json!(3600),
+        // Only an explicit length finish in an iterative task can raise
+        // the ceiling. Byte, request and timeout limits stay unchanged.
+        Reply::DraftAfterCutoff => request["max_tokens"] = json!(6000),
         Reply::Text => {}
     }
     request
@@ -223,12 +227,14 @@ mod tests {
     use super::*;
     #[test]
     fn draft_requests_reserve_space_for_larger_edits() {
-        for reply in [Reply::Text, Reply::Json, Reply::Draft] {
+        for (reply, limit) in [
+            (Reply::Text, 1800),
+            (Reply::Json, 1800),
+            (Reply::Draft, 3600),
+            (Reply::DraftAfterCutoff, 6000),
+        ] {
             let request = streaming_request("model", "question", reply);
-            assert_eq!(
-                request["max_tokens"],
-                if reply == Reply::Draft { 3600 } else { 1800 }
-            );
+            assert_eq!(request["max_tokens"], limit);
             assert_eq!(
                 request.get("response_format").is_some(),
                 reply == Reply::Json
