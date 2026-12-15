@@ -3101,6 +3101,9 @@ fn an_edit_to_a_later_read_stays_visible_and_editable_after_lines_shift() {
             4 => {
                 assert!(sent.contains(r#"[12,"// last"]"#));
                 assert_eq!(sent.matches("Read file 1 version 1").count(), GROUP_SIZE);
+                assert!(!sent.contains("edit 1, version 0"));
+                assert!(sent.contains("edit 1, version 1, ranges [[1,2],"));
+                assert!(sent.contains("[12,12]]"));
                 r#"{"edit":1,"version":1,"spans":[{"first":11,"last":12,"lines":["// over gap"]}]}"#.into()
             }
             5 => {
@@ -3181,6 +3184,7 @@ fn iterative_task_drops_expired_reads_and_bounds_retries() {
                     assert!(!sent.contains("fn old()"));
                     assert!(sent.contains("Check the original function."));
                     assert!(sent.contains("Earlier reads now out of context"));
+                    assert!(!sent.contains("edit 1, version 0, ranges [[1,"));
                     assert!(sent.contains("[1,1,"));
                     Ok(STAGE.into())
                 }
@@ -4570,6 +4574,8 @@ fn narrowed_task_can_read_both_files_but_only_draft_in_the_grant() {
         .run(&prompt, narrowed, |sent, _, _| {
             let (i, reply) = replies.next().unwrap();
             assert!(sent.contains("ONLY file numbers [2]") && !sent.contains("forbidden"));
+            assert!(!sent.contains("edit 1, version"));
+            assert_eq!(i > 0, sent.contains("edit 2, version 0, ranges [[1,1]]"));
             if i == 2 {
                 assert!(sent.contains("fn context()") && sent.contains("read-only context"));
             }

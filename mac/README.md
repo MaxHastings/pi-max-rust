@@ -572,7 +572,10 @@ also expire to make room for new evidence. When space runs low, Native
 favors current reads over older search results already shown to Qwen.
 With spare space it can list up to twelve earlier reads of unchanged
 original files from this task by file number and line range. These
-locations neither restore expired text nor allow edits.
+locations neither restore expired text nor allow edits. With room left,
+Native also lists current file numbers, versions and line ranges eligible
+for edits beside the next decision. The list excludes search hits,
+read-only files and expired reads.
 An identical lookup already
 in context moves to the end without duplicating the result. Each follow-up
 indicates how many turns have been used and whether any changes are staged.
