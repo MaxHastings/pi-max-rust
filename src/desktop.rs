@@ -697,9 +697,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let project = state.verify_project(&root)?;
         let replacing = field("replaceReview").unwrap_or_default();
         let originals_only = input["continueDraft"] == "originals";
+        let saved_list = input["continueDraft"] == "saved";
         let resume_selected = originals_only || input["continueDraft"] == "selected";
-        if resume_selected
-            && (catalog.is_none() != originals_only
+        if (resume_selected || saved_list)
+            && (catalog.is_none() != (originals_only || saved_list)
                 || state.review.is_none()
                 || input["scope"] != ""
                 || input["refresh"] != ""
@@ -720,7 +721,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             }
             match (catalog.is_some(), task) {
                 (true, "") => (),
-                (false, "") if originals_only && !review.has_task_files() => (),
+                (false, "") if (originals_only || saved_list) && !review.has_task_files() => (),
                 (false, "") | (true, _) => return Err("Choose one source list.".into()),
                 (false, id) => {
                     review.task_root(id)?;
@@ -750,7 +751,24 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let mut targets = None;
         let mut rechecks = state.review.as_ref().map(edit::Review::unresolved_checks);
         let reopening = input.get("retryPaths").is_some() || input.get("liveRetry").is_some();
-        let mut snapshot = if reopening {
+        let mut snapshot = if saved_list {
+            if previous.is_some()
+                || state.preview.is_some()
+                || input.get("liveRetry").is_some()
+                || input.get("historyRevision").is_some()
+                || input.get("entry").is_some()
+            {
+                return Err("Review the saved input list separately.".into());
+            }
+            let sources = state
+                .review
+                .as_ref()
+                .and_then(|r| r.resume_sources.as_ref())
+                .ok_or("No source list saved with this review.")?;
+            let (files, limit) = sources.read(&root, project, input)?;
+            targets = limit;
+            files
+        } else if reopening {
             if previous.is_some()
                 || catalog.is_some()
                 || state.review.is_some()
@@ -877,7 +895,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if let Some(file) = input["newSource"].as_str().filter(|file| !file.is_empty()) {
             pending.reserve_source(file, &mut details)?;
         }
-        if resume_selected {
+        if saved_list {
+            let review = state.review.as_ref().ok_or("No draft to continue.")?;
+            pending.resume_reopened(review, &mut details)?;
+        } else if resume_selected {
             let review = state.review.as_ref().ok_or("No draft to continue.")?;
             pending.resume_selected(review, &mut details)?;
         } else if input["continueDraft"] == "yes" {
@@ -1144,6 +1165,17 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 {
                     reply["retryTask"] = json!(json!(retry).to_string());
                     reply["retryId"] = json!(id);
+                    // Only multi-file tasks with an exact list can offer the
+                    // same selection for an optional local pause. A failed
+                    // replacement must not attach its list to an old review.
+                    if reply["review"].is_string() && pending.snapshot.draft_set && retry.valid() {
+                        if let Some(review) =
+                            state.review.as_mut().filter(|r| r.task_root(id).is_ok())
+                        {
+                            reply["resumeSources"] = reply["retryTask"].clone();
+                            review.resume_sources = Some(retry.clone());
+                        }
+                    }
                     state.thread.retries.insert(id.to_owned(), retry);
                 }
                 pending.rows.retain_completed();

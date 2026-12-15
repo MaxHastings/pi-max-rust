@@ -97,6 +97,7 @@ struct PauseReview: View {
     @State private var status: Fields = [:]
     @State private var includeEarlier = false
     @State private var keepExcerpt = false
+    @State private var keepSources = true
     @State private var error = ""
 
     private var transcript: String { includeEarlier ? conversation : turn }
@@ -119,6 +120,10 @@ struct PauseReview: View {
             Text(action == .quit ? "Save this review on this Mac before quitting?" : "Pause this review on this Mac?").font(.title2.bold())
             Text("Keep the full proposed file contents, file identities and hashes, request, feedback, explanations, check summaries and the text below in a local, unencrypted file. This may include private source. No project changes or model requests.")
             Text(verbatim: status["location"] ?? "").font(.caption).textSelection(.enabled)
+            if let task = SavedTask.decode(fields["resumeSources"]) {
+                Toggle("Save the task’s \(task.paths.count) source paths and edit limits for next time", isOn: $keepSources)
+                    .help("No additional file contents are saved. Continuing requires a fresh preview and Start.")
+            }
             if conversation != turn {
                 Toggle("Include earlier conversation turns", isOn: $includeEarlier)
             }
@@ -144,9 +149,10 @@ struct PauseReview: View {
                 Spacer()
                 Button(action == .quit ? "Keep reviewing" : "Back") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(saveTitle) {
-                    let input = ["op":"pause_review", "root":root, "review":fields["review"] ?? "",
+                    var input = ["op":"pause_review", "root":root, "review":fields["review"] ?? "",
                                  "revision":status["revision"] ?? "", "replace":occupied ? "yes" : "no",
                                  "transcript":transcript, "history":history]
+                    if keepSources { input["keepSources"] = fields["resumeSources"] }
                     let result = call(input.merging(selectedCorrection) { original, _ in original })
                     if let issue = result["error"] { error = issue }
                     else { finish(true, includeEarlier) }

@@ -534,9 +534,15 @@ request, accepted guidance and the unapproved drafts. No extra message is
 needed. Inspect or change the request, then choose **Start from drafts**.
 Choose **Request fix** in **Change options** to give more feedback.
 You can still review, check or apply the unfinished draft instead.
-After reopening a paused review, the initial preview covers only draft
-files. Use **Change request** to add read-only context. Earlier permissions
-and test access expire.
+When pausing a multi-file task, you can save the source paths and edit
+limits with the request. Clear the source list checkbox to omit them.
+On return, **Continue** shows how many local files it will read. Choosing
+it prepares a fresh preview of those exact paths, including the original
+read-only restrictions. New files elsewhere in the project stay out.
+You can go back to the change without sending. If a source moved,
+use **Change request** to continue with just the drafts or choose other
+read-only context. Without a saved list, the initial preview covers only
+draft files. Earlier permissions and test access expire.
 
 Qwen can undo a draft by restoring the exact original lines and continue
 within the existing task. Old reads and versions expire. The file still
@@ -571,7 +577,7 @@ Other files may have changed. No editable ranges, check logs or prior
 approvals carry over. Sending retires the old review. A replacement needs
 its own checks and approval.
 
-When a review has no task list, including after reopening a paused pair,
+When a review has no task list, including older paused reviews,
 **Use unapproved drafts** requires a fresh source review. **Review draft
 files locally** reads only the listed originals, including deeply nested
 paths. A new file needs no other source. **Include other sources** lets

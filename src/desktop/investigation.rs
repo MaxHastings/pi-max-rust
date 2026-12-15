@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 pub(super) use steering::Steering;
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
+pub(super) const MAX_SELECTED_FILES: usize = 192;
 // Folder reads happen before the engineer sees the matching file list.
 // A larger snapshot requires an explicit selection from a local catalog.
 #[derive(Clone, Copy, Default)]
@@ -34,7 +35,7 @@ impl Scope {
     fn limits(self) -> (usize, usize) {
         match self {
             Self::Narrow => (12, MAX_BYTES),
-            Self::Selected => (192, 8 * 1024 * 1024),
+            Self::Selected => (MAX_SELECTED_FILES, 8 * 1024 * 1024),
         }
     }
 }

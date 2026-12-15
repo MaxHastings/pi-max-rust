@@ -162,6 +162,8 @@ static NEXT_REVIEW: std::sync::LazyLock<AtomicU64> = std::sync::LazyLock::new(||
 });
 
 pub(super) struct Review {
+    // Names and edit restrictions for a fresh preview, never a lookup grant.
+    pub(super) resume_sources: Option<super::history::SavedTask>,
     correction_target: Option<u64>,
     related: Vec<Review>,
     retired: bool,
@@ -775,6 +777,7 @@ impl Edit {
                 .unwrap_or_else(|error| json!({"status":error}))
         });
         Ok(Review {
+            resume_sources: None,
             correction_target: None,
             related: Vec::new(),
             retired: false,
@@ -1279,6 +1282,9 @@ impl Review {
         }
         if let Some(task) = &self.target.task_files {
             fields["taskFiles"] = json!(task);
+        }
+        if let Some(sources) = &self.resume_sources {
+            fields["resumeSources"] = json!(json!(sources).to_string());
         }
         if !self.target.feedback.is_empty() {
             let notes = self

@@ -202,7 +202,11 @@ private struct ReviewEditor: View {
     private var unfinishedTask: Bool {
         modelConfigured && !local && fields["interrupted"] == "yes"
     }
-    private var useDrafts: Bool { continuingTask || fixingCheck || unfinishedTask }
+    private var savedPaths: [String]? {
+        guard !local, !chooseSources, fields["taskFiles"] == nil else { return nil }
+        return SavedTask.decode(fields["resumeSources"])?.paths
+    }
+    private var useDrafts: Bool { continuingTask || fixingCheck || unfinishedTask || savedPaths != nil }
     private var restartFromProject: Bool {
         failure != nil && !useDrafts && fields["newSource"] == nil && !chooseSources
     }
@@ -297,7 +301,7 @@ private struct ReviewEditor: View {
             let request = note.isEmpty || goal.hasSuffix(feedback) ? goal : goal + feedback
             let originals = files.compactMap { $0["draftPath"] }
             InvestigationSheet(replacement: .init(review: review, paired: paired, originals: originals,
-                                                   newSource: fields["newSource"] ?? "", back: { output in
+                                                   newSource: fields["newSource"] ?? "", savedPaths: savedPaths, back: { output in
                                    checkExcerpt = output
                                    replacing = false
                                }),
@@ -524,6 +528,7 @@ private struct ReviewEditor: View {
     }
 
     private var fixActionTitle: String {
+        if let savedPaths { return "Continue · read \(savedPaths.count) local files…" }
         if restartFromProject { return "Retry from project…" }
         if unfinishedTask && note.isEmpty { return "Continue task…" }
         return useDrafts ? "Review task fix…" : "Reconsider task…"
@@ -607,7 +612,7 @@ private struct ReviewEditor: View {
             Spacer(minLength: 0)
             if unfinishedTask {
                 applyButton
-                Button("Continue task…") { replacing = true }.buttonStyle(.borderedProminent)
+                Button(fixActionTitle) { replacing = true }.buttonStyle(.borderedProminent)
                     .help("Review the current task and drafts for another attempt. No permission carries over.")
             } else {
                 if modelConfigured { Button("Request fix") { requestingFix = true } }

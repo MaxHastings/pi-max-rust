@@ -88,6 +88,8 @@ impl FileDraft {
 struct Paused {
     project: (u64, u64),
     files: Vec<FileDraft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sources: Option<crate::desktop::history::SavedTask>,
     transcript: String,
     history: String,
     unresolved: Vec<String>,
@@ -259,6 +261,15 @@ pub(in crate::desktop) fn handle(
             );
         }
         let paused = Paused {
+            sources: if let Some(list) = input.get("keepSources") {
+                let sources = review.resume_sources.as_ref().ok_or(INVALID)?;
+                if list.as_str() != Some(&json!(sources).to_string()) {
+                    return Err("Review the source list again before saving.".into());
+                }
+                Some(sources.clone())
+            } else {
+                None
+            },
             correction: Correction::capture(review, input)?,
             project: project(root)?,
             files: review.members().map(FileDraft::capture).collect(),
@@ -355,6 +366,7 @@ pub(in crate::desktop) fn handle(
         review = review.with_related(next)?;
     }
     review.interrupted = paused.interrupted;
+    review.resume_sources = paused.sources.filter(|s| s.valid() && !s.suggested);
     review.unchanged = paused.unchanged;
     review.local = paused.local;
     review.prior_failures = paused
@@ -389,6 +401,90 @@ mod tests {
             .review(r#"{"first":1,"last":1,"lines":["after"]}"#)
             .unwrap()
     }
+    #[test]
+    fn a_saved_list_previews_fresh_files_with_the_original_exclusions_only_after_a_new_request() {
+        use crate::desktop::{
+            dispatch, history::SavedTask, tests::DISPATCH_TEST, Session, SESSION,
+        };
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("local");
+        for include in [false, true] {
+            let mut review = draft(&root, "a.rs");
+            review.target.task_files = Some("expired grant".into());
+            review.interrupted = true;
+            review.resume_sources = Some(SavedTask {
+                goal: "update title".into(),
+                suggested: false,
+                paths: vec!["a.rs".into(), "context.rs".into(), "caller.rs".into()],
+                targets: Some(vec![1, 3]),
+            });
+            fs::write(root.join("context.rs"), "old context").unwrap();
+            fs::write(root.join("secret.rs"), "never selected").unwrap();
+            fs::write(root.join("caller.rs"), "caller").unwrap();
+            let fields = review.fields();
+            let mut active = Some(review);
+            let call = |a: &mut Option<Review>, v: Value| handle(&profile, &root, a, &v);
+            let status = call(&mut active, json!({"op":"paused_status"})).unwrap();
+            let mut save = json!({"op":"pause_review", "review":fields["review"],
+                "revision":status["revision"], "transcript":"update title", "history":""});
+            if include {
+                save["keepSources"] = json!("changed");
+                assert!(call(&mut active, save.clone()).is_err());
+                save["keepSources"] = fields["resumeSources"].clone();
+            }
+            call(&mut active, save).unwrap();
+            let stored = fs::read_to_string(status["location"].as_str().unwrap()).unwrap();
+            assert_eq!(stored.contains("context.rs"), include);
+            for absent in [
+                "expired grant",
+                "old context",
+                "never selected",
+                "secret.rs",
+            ] {
+                assert!(!stored.contains(absent));
+            }
+            let mut summary =
+                call(&mut active, json!({"op":"inspect_paused","summary":"yes"})).unwrap();
+            assert_eq!(summary["status"], "Task interrupted");
+            assert_eq!(summary["files"], "a.rs");
+            summary["op"] = json!("resume_paused");
+            // Opening the review does not read any extra file.
+            fs::rename(root.join("context.rs"), root.join("away")).unwrap();
+            let restored = call(&mut active, summary).unwrap();
+            assert_eq!(restored["resumeSources"].is_string(), include);
+            assert!(restored["taskFiles"].is_null());
+            if !include {
+                continue;
+            }
+            let mut session = Session::default();
+            session.open_threads(&root).unwrap();
+            session.review = active;
+            *SESSION.lock().unwrap() = session;
+            let mut input = json!({"op":"snapshot","root":root,"scope":"","purpose":"task",
+                "continueDraft":"saved","refresh":"","carry":"","iterative":"yes","related":"yes",
+                "draftSet":"yes","newSource":"","answer":"update title","output":"",
+                "replaceReview":restored["review"],"retryPaths":r#"["a.rs","context.rs","caller.rs"]"#});
+            assert!(dispatch(&input).is_err());
+            fs::write(root.join("context.rs"), "current text").unwrap();
+            let mut wrong = input.clone();
+            wrong["retryPaths"] = json!(r#"["a.rs","secret.rs","caller.rs"]"#);
+            assert!(dispatch(&wrong).is_err());
+            let preview = dispatch(&input).unwrap();
+            assert!(preview["files"].as_str().unwrap().contains("current text"));
+            assert!(!preview.to_string().contains("never selected"));
+            assert_eq!(preview["targetNames"], "a.rs\ncaller.rs");
+            assert_eq!(preview["resuming"], "yes");
+            assert!(preview["testGrant"].is_null());
+            input["op"] = json!("back");
+            dispatch(&input).unwrap();
+            let mut state = SESSION.lock().unwrap();
+            assert!(state.review.is_some() && state.preview.is_none() && state.running.is_none());
+            *state = Session::default();
+        }
+    }
+
     #[test]
     fn reopened_new_file_can_continue_without_disclosing_other_source() {
         use crate::desktop::{dispatch, tests::DISPATCH_TEST, Session, SESSION};

@@ -622,9 +622,8 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         files
     }
 
-    // A reopened review carries no source list. The engineer selects
-    // current inputs again. Only the reviewed drafts may be edited.
-    pub(in crate::desktop) fn resume_selected(
+    // Reopening never restores the old scope, plan, read ranges or grants.
+    pub(in crate::desktop) fn resume_reopened(
         &mut self,
         prior: &Review,
         details: &mut Value,
@@ -637,6 +636,17 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         if details["newSource"].is_string() && !self.staged.contains_key(&(existing + 1)) {
             return Err("Continue only the original drafts.".into());
         }
+        Ok(())
+    }
+
+    // Manually added context after a pause is always read-only.
+    pub(in crate::desktop) fn resume_selected(
+        &mut self,
+        prior: &Review,
+        details: &mut Value,
+    ) -> Result<(), String> {
+        self.resume_reopened(prior, details)?;
+        let existing = self.snapshot.files.len();
         let targets = self.staged.range(..=existing).map(|(&n, _)| n).collect();
         self.limit_retry(details, targets)
     }

@@ -25,7 +25,7 @@ struct Conversation {
     retry_turn: Option<usize>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SavedTask {
     pub(super) goal: String,
@@ -55,14 +55,14 @@ impl SavedTask {
         Ok((snapshot, self.targets.clone()))
     }
 
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         let mut seen = std::collections::HashSet::new();
         !self.goal.trim().is_empty()
             && displayable(&self.goal)
             && self.goal.len() <= 1600
             && (!self.suggested || self.targets.is_none())
             && !self.paths.is_empty()
-            && self.paths.len() <= 96
+            && self.paths.len() <= super::investigation::MAX_SELECTED_FILES
             && self.targets.as_ref().is_none_or(|targets| {
                 targets.windows(2).all(|w| w[0] < w[1])
                     && targets.iter().all(|n| (1..=self.paths.len()).contains(n))

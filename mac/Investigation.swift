@@ -132,6 +132,7 @@ struct InvestigationSheet: View {
         let paired: Bool
         let originals: [String]
         let newSource: String
+        let savedPaths: [String]?
         let back: (String) -> Void
     }
 
@@ -463,15 +464,21 @@ struct InvestigationSheet: View {
         }.padding(22).frame(width: 735, height: projectSources ? 595 : 510).disabled(reading).interactiveDismissDisabled()
     }
 
-    private func read() {
+    private func read() { read(savedPaths: nil) }
+
+    private func read(savedPaths: [String]?) {
         if projectSources || askForPaths {
             chosenPaths = Set(choices.filter { selected.contains($0[0]) }.map { $0[1] })
         }
-        let fresh = catalog["scope"] == nil ? "originals" : "selected"
+        let fresh = savedPaths != nil ? "saved" : catalog["scope"] == nil ? "originals" : "selected"
         let resume = continuing ? (previousScope == nil ? fresh : "yes") : "no"
         var input = ["op":"snapshot", "continueDraft":resume, "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": discovery != nil ? "discovery" : task ? "task" : "question"]
+        if let savedPaths {
+            guard let encoded = try? JSONEncoder().encode(savedPaths) else { return }
+            input["retryPaths"] = String(decoding: encoded, as: UTF8.self)
+        }
         if let history {
             input.merge(history) { current, _ in current }
             input["iterative"] = "yes"
@@ -592,9 +599,9 @@ struct InvestigationSheet: View {
             if previewSameFiles, let saved, let paired = saved.previewPair, saved.source["liveRetry"] != nil {
                 related = paired
                 read()
-            } else if previewSameFiles && continuing && previousScope == nil && replacement != nil {
-                related = replacement?.paired == true
-                read()
+            } else if previewSameFiles && continuing && previousScope == nil, let replacement {
+                related = replacement.paired || replacement.savedPaths != nil
+                read(savedPaths: replacement.savedPaths)
             } else if previewSameFiles, let scope = previousScope {
                 let prior = call(["op":"task_files", "scope":scope])
                 if let problem = prior["error"] { error = problem; return }
