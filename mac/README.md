@@ -456,7 +456,9 @@ Direction, plan, other turns and subsequent changes on disk are excluded.
 On mixed-language projects, Native can point Qwen to matches for words
 from your goal across the approved files. The first request shows up to
 eight file numbers with matching words and their first line numbers.
-These hints give Qwen a place to look. It must still inspect the code.
+Only Rust files in this shortlist are parsed for matching declaration
+names. Qwen can search and read all approved files. It must still inspect
+the code.
 
 Qwen can search literal text, request numbered lines or end the search.
 Rust answers from memory without command or write access. At most ten

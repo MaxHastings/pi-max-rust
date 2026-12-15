@@ -729,13 +729,16 @@ impl Snapshot {
 
     // Give the model a way to start with names actually present in the
     // snapshot. An index hit says nothing about a declaration's behavior.
-    fn anchors(&self, question: &str) -> Vec<(usize, String)> {
+    fn anchors(&self, question: &str, locations: &[search::Locations]) -> Vec<(usize, String)> {
         let terms: HashSet<_> = search::words(question)
             .filter(|s| s.len() >= 4)
             .map(str::to_ascii_lowercase)
             .collect();
         let mut hits = Vec::new();
-        for (i, (name, text)) in self.files.iter().enumerate() {
+        // Only parse files already identified by the language-independent
+        // search. Unranked sources remain available through normal reads.
+        for (number, _) in locations {
+            let (name, text) = &self.files[number - 1];
             if !name.ends_with(".rs") {
                 continue;
             }
@@ -754,10 +757,9 @@ impl Snapshot {
                 let words: HashSet<_> = search::words(ident).map(str::to_ascii_lowercase).collect();
                 let matched = words.intersection(&terms).count();
                 if matched > 0 {
-                    // Favor names covered by the question, then more terms
-                    // in common. File and line order break ties only.
+                    // Favor close names, then use the file ranking and line order.
                     let rank = (words.len() - matched, std::cmp::Reverse(matched));
-                    hits.push((rank, (i + 1, entry)));
+                    hits.push((rank, (*number, entry)));
                 }
             }
         }
@@ -891,8 +893,14 @@ Start by reading or searching for the behavior the user describes. Follow it thr
             }
             locations.pop();
         }
+        if !locations
+            .iter()
+            .any(|(id, _)| self.files[id - 1].0.ends_with(".rs"))
+        {
+            return;
+        }
         let mut anchors =
-            super::syntax::on_parser_stack(|| self.anchors(query)).unwrap_or_default();
+            super::syntax::on_parser_stack(|| self.anchors(query, &locations)).unwrap_or_default();
         while !anchors.is_empty() {
             let hints = format!("\nSelected Rust declaration names matching question or check output words [file number, line and name only]: {}",json!(anchors));
             if prompt.len() + hints.len() <= limit {

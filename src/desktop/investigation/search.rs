@@ -26,7 +26,7 @@ pub(super) fn words(text: &str) -> impl Iterator<Item = &str> {
 
 // A common word in one large file must not crowd out a caller in a
 // different language. Count distinct files, not repeated occurrences.
-type Locations = (usize, Vec<(String, usize)>);
+pub(super) type Locations = (usize, Vec<(String, usize)>);
 
 pub(super) fn locations(files: &[(String, String)], question: &str) -> Vec<Locations> {
     let mut terms = HashMap::new();

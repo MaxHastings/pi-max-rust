@@ -1954,9 +1954,10 @@ fn method_search_matches_qualified_and_unqualified_names_without_signatures() {
     let snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
     let first = (1, "1: fn First::summarize".into());
     let second = (1, "2: fn Second::summarize".into());
-    assert_eq!(snapshot.anchors("summarize"), [first, second.clone()]);
-    assert_eq!(snapshot.anchors("Second::summarize")[0], second);
-    assert!(snapshot.anchors("hidden secret").is_empty());
+    let anchors = |query| snapshot.anchors(query, &search::locations(&snapshot.files, query));
+    assert_eq!(anchors("summarize"), [first, second.clone()]);
+    assert_eq!(anchors("Second::summarize")[0], second);
+    assert!(anchors("hidden secret").is_empty());
 }
 
 #[test]
@@ -1975,11 +1976,14 @@ fn declarations_favor_close_matches_across_the_snapshot_over_early_partial_hits(
     let snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
     fs::write(root.join("z.rs"), "struct Later;").unwrap();
     let query = "When do we render the report for a receipt or later?";
-    let hits = snapshot.anchors(query);
+    let ranked = search::locations(&snapshot.files, query);
+    let hits = snapshot.anchors(query, &ranked);
     assert_eq!(hits.len(), 12);
     assert!(hits[..2].contains(&(2, "1: struct Receipt".into())));
     assert!(hits[..2].contains(&(2, "2: fn render_report".into())));
-    assert_eq!(snapshot.anchors(query), hits);
+    assert_eq!(snapshot.anchors(query, &ranked), hits);
+    let first = snapshot.anchors(query, &ranked[..1]);
+    assert!(first.iter().all(|(id, _)| *id == ranked[0].0));
     let preview = snapshot.preview(query, "").unwrap();
     let prompt = preview["prompt"].as_str().unwrap();
     assert!(prompt.contains("struct Receipt"));
