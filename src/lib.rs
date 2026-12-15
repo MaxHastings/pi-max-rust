@@ -805,11 +805,16 @@ fn search_files(
             ) else {
                 continue;
             };
-            let relative = path
+            // A lossy name or a literal Unix backslash treated as a separator
+            // can point the next read at an entirely different file.
+            let Some(relative) = path
                 .strip_prefix(&root)
                 .map_err(|_| io::Error::other("path is not under the root"))?
-                .to_string_lossy()
-                .replace('\\', "/");
+                .to_str()
+            else {
+                continue;
+            };
+            let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
             for (index, line) in text.lines().enumerate() {
                 if matches_line(line) {
                     matches.push(SearchMatch {

@@ -155,3 +155,21 @@ fn search_is_read_only_no_file_created_or_modified() {
     assert_eq!(matches.len(), 2);
     assert_eq!(before, after);
 }
+
+#[cfg(unix)]
+#[test]
+fn each_backslash_match_opens_the_file_it_came_from() {
+    let parent = fixture_parent();
+    let root = parent.path().join("workspace");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join(r"docs\title.rs"), "literal needle").unwrap();
+    fs::write(root.join("docs/title.rs"), "nested needle").unwrap();
+
+    let hits = search_workspace_text(&root, "needle").unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_ne!(hits[0].relative_path, hits[1].relative_path);
+    for hit in hits {
+        let text = pi_max::read_workspace_file(&root, Path::new(&hit.relative_path)).unwrap();
+        assert_eq!(text, hit.line);
+    }
+}
