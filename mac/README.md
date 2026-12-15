@@ -265,6 +265,10 @@ and turns on this Mac. Results update as you type and ignore case. Choose
 a turn to open the snapshot at that position. Clear the phrase to see
 all saved threads. Searching grants no model access.
 
+On reopening a long task, expand **Saved activity** to see the original
+steps. Check results, warnings, diffs and write receipts stay in the
+thread when routine activity is folded. These are historical records.
+
 If you saved retry details, use **Retry saved task** on the reopened turn.
 Opening the thread reads no task files.
 Edit the goal and inspect the saved list. **Read saved paths locally**

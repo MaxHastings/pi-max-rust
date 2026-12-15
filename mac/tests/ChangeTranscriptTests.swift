@@ -159,6 +159,30 @@ struct ChangeTranscriptTests {
         precondition(PatchNavigation([:]).destination(from: 0, forward: true) == nil)
         let check = "Proposal check · Failed\n  1 failed\n+ Keep this receipt visible"
         let pair = "First file\n" + old + second + "Second file\n" + second + check
+        let request = "Task · Fix the count 🦀\n\nProject direction\nStay fast\n\n"
+        let receipt = """
+        Task 1 of 40 · Investigating the selected files
+        Task 2 of 40 · Search · App.swift · 2 lines
+        Read App.swift from line 1 · 5 lines
+        Qwen · Found the label
+        Task 3 of 40 · Staged App.swift · version 1 · +1 −1 · Syntax error
+        Swift on draft copy · Failed or interrupted
+        Task 4 of 40 · Staged App.swift · version 2 · +1 −1
+        Swift on draft copy · Exited successfully
+        Task interrupted · Network error
+        Unrecognized notice
+        """
+        let saved = request + receipt + "\n\n" + pair
+        let history = SavedTurnTranscript.Work(saved)!
+        precondition(history.request + history.log + history.outcome == saved)
+        precondition(history.log == receipt && history.count == 10)
+        precondition(history.notices.contains("Syntax error") && history.notices.contains("Failed or interrupted"))
+        precondition(history.notices.contains("Exited successfully") && history.notices.contains("Network error"))
+        precondition(history.notices.hasSuffix("Unrecognized notice") && !history.notices.contains("Found the label"))
+        precondition(history.outcome.hasSuffix(pair))
+        precondition(SavedTurnTranscript.Work(request + receipt) == nil)
+        precondition(SavedTurnTranscript.Work("Chat · " + saved) == nil)
+        precondition(SavedTurnTranscript.Work(request + receipt + "\n" + second + "\n\n" + pair) == nil)
         let parts = ChangeTranscript.parts(pair)
         precondition(parts.count == 5 && parts.map(\.text).joined() == pair)
         precondition(parts[1].text == old + second && parts[1].added == 2 && parts[1].removed == 1)

@@ -1589,7 +1589,7 @@ private struct Workspace: View {
                                 ChangeTranscript(text: turn.response)
                             } else if turn.label == "Saved turn" {
                                 Label("Saved turn · historical only", systemImage: "clock").font(.callout.bold()).foregroundStyle(.secondary)
-                                ChangeTranscript(text: turn.message)
+                                SavedTurnTranscript(text: turn.message)
                                 if modelConfigured, let saved = turn.savedRetry {
                                     Button(saved.task.reviewLabel) {
                                         investigation = InvestigationDraft(text: saved.task.goal, task: true, saved: saved)

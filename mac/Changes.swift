@@ -364,6 +364,63 @@ struct LiveChanges: View {
     }
 }
 
+// A saved turn is still one verbatim string. Fold only the routine
+// portion of a complete historical activity block. Nothing parsed here
+// can supply a check result, a task or an action to the runtime.
+struct SavedTurnTranscript: View {
+    let text: String
+    @State private var expanded = false
+
+    struct Work {
+        let request: String
+        let log: String
+        let outcome: String
+        let notices: String
+        let count: Int
+
+        init?(_ text: String) {
+            guard text.hasPrefix("Task · "),
+                  let first = text.firstMatch(of: #/\n\nTask 1 of [0-9]+ · Investigating the selected files\n/#),
+                  let end = text.range(of: "\n\n", range: first.range.upperBound..<text.endIndex) else { return nil }
+            let start = text.index(first.range.lowerBound, offsetBy: 2)
+            let block = text[start..<end.lowerBound]
+            let lines = block.split(separator: "\n")
+            guard lines.count > 5, lines.count < 512,
+                  block.contains("\nTask 2 of "), !block.contains("\n@@ -") else { return nil }
+            let important = lines.filter { line in
+                let step = AgentActivity.Step(line)
+                if step.warning { return true }
+                if step.draft || step.readPath != nil || step.detail.hasPrefix("Search · ") { return false }
+                return !step.detail.hasPrefix("Reviewing the draft · ") &&
+                    step.detail != "Started investigation" && !step.detail.hasPrefix("Qwen · ")
+            }
+            guard lines.count - important.count >= 5 else { return nil }
+            request = String(text[..<start])
+            log = String(block)
+            outcome = String(text[end.lowerBound...])
+            notices = important.joined(separator: "\n")
+            count = lines.count
+        }
+    }
+
+    var body: some View {
+        if let work = Work(text) {
+            ChangeTranscript(text: work.request)
+            DisclosureGroup("Saved activity · \(work.count) steps", isExpanded: $expanded) {
+                Text(verbatim: work.log).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !expanded && !work.notices.isEmpty {
+                Text(verbatim: work.notices).font(.callout).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ChangeTranscript(text: work.outcome)
+        } else {
+            ChangeTranscript(text: text)
+        }
+    }
+}
+
 // Presentation only. Neither a transcript nor a diff header establishes
 // which files were written or which checks ran. Keep the full saved text.
 struct ChangeTranscript: View {
