@@ -104,6 +104,7 @@ private struct DraftTargets: View {
 struct InvestigationSheet: View {
     struct Replacement {
         let review: String
+        let paired: Bool
         let back: () -> Void
     }
 
@@ -166,9 +167,9 @@ struct InvestigationSheet: View {
     @State private var choosingNewFiles = false
     private var previousScope: String? { choosingNewFiles ? nil : reuse }
     @State private var adding = false
-    @State private var related = false
+    @State var related = false
     @State var newSource = ""
-    @State private var continuing = false
+    @State var continuing = false
     @State private var error = ""
 
     @State private var catalog: Fields = [:]
@@ -378,7 +379,10 @@ struct InvestigationSheet: View {
 
     @ViewBuilder private var taskFields: some View {
         HStack {
-            if restricted && previousScope != nil {
+            if continuing {
+                Text(replacement?.paired == true ? "Continue both drafts" : "Continue this draft").bold()
+                if restricted { Text("Same editable files") }
+            } else if restricted && previousScope != nil {
                 Text("Iterative task · Same editable files").bold()
             } else if saved != nil {
                 Text("New iterative task").bold()
@@ -388,9 +392,13 @@ struct InvestigationSheet: View {
                 Toggle("Work iteratively", isOn: $iterative)
                     .help("Let Qwen search, draft, inspect and revise in memory until ready for review.")
             }
-            Toggle("Allow a related draft in a second file", isOn: $related)
+            if !continuing || replacement?.paired != true {
+                Toggle("Allow a related draft in a second file", isOn: $related)
+            }
         }
-        if iterative || history != nil || saved != nil {
+        if continuing {
+            if !newSource.isEmpty { Text(verbatim: "New file · " + newSource) }
+        } else if iterative || history != nil || saved != nil {
             TextField("Optional new Rust file, e.g. tests/navigation.rs", text: $newSource)
                 .accessibilityLabel("New Rust source path")
                 .help("Choose an unused .rs path under an existing src, tests, examples or benches folder. Counts as one draft.")
@@ -416,7 +424,18 @@ struct InvestigationSheet: View {
                     if fromSuggestion {
                         Text("Edit the objective and review current files. Previous permissions have expired. No command or write will run.")
                     } else if replacement != nil {
-                        Text("Qwen can choose a different file from this list. Review the task and feedback before reading the files again. By default Qwen starts from disk. Attach only the check output you want to share.")
+                        Picker("Starting point", selection: $continuing) {
+                            Text("Use unapproved drafts").tag(true)
+                            Text("Restart from disk").tag(false)
+                        }.pickerStyle(.segmented).onChange(of: continuing) {
+                            if continuing {
+                                iterative = true
+                                carry = false
+                                if replacement?.paired == true { related = true }
+                            }
+                        }
+                        Text(continuing ? "Review the task and current drafts before sharing. No command runs and nothing is applied." :
+                             "Earlier drafts stay out. Qwen can choose another target within the new grant.")
                     } else {
                         Text("Review clarification uses only earlier results. For new lookups, read the current files below and review a fresh snapshot before sharing.")
                     }
@@ -428,14 +447,9 @@ struct InvestigationSheet: View {
                         Text(verbatim: priorNames).font(.callout.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(height: 100)
-                    if replacement != nil {
-                        Toggle("Continue from the unapproved drafts in memory", isOn: $continuing)
-                            .onChange(of: continuing) {
-                                if continuing { iterative = true; carry = false }
-                            }
-                            .onChange(of: iterative) { if !iterative { continuing = false } }
+                    if !continuing {
+                        Toggle("Include earlier excerpts from unchanged files in the new investigation", isOn: $carry)
                     }
-                    Toggle("Include earlier excerpts from unchanged files in the new investigation", isOn: $carry).disabled(continuing)
                     if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                     HStack {
                         Button("Read same files locally", action: read)
@@ -546,14 +560,14 @@ struct InvestigationSheet: View {
                     if review["resuming"] == "yes" {
                         Text("Starting with unapproved drafts. Inspect the originals, draft contents and first request below. Only a new review can approve a change.").bold()
                     }
-                    if replacement != nil { Text("Starting retires the entire old proposal even if this task stops or fails.").bold() }
+                    if replacement != nil { Text("Starting retires the old proposal. If no new draft arrives, you can retry the old one but cannot apply it.").bold() }
                 } else {
                     Text("Investigation · Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results. No commands or writes.")
                     if review["draftScope"] != nil {
                         let limit = review["allowRelated"] == "yes"
                             ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
                             : "Draft one file in up to 5 extra requests. Review the diff before writing."
-                        let outcome = replacement == nil ? "Allow and propose stops at a suggestion." : "Sending retires the entire old proposal, even if the new task stops or fails."
+                        let outcome = replacement == nil ? "Allow and propose stops at a suggestion." : "Sending retires the old proposal. If no new draft arrives, you can retry the old one but cannot apply it."
                         Text("An invalid proposal format can use one remaining investigation request to try again with existing evidence. " + limit + " Draft requests are limited to 16,000 bytes each and start within 180 seconds of starting the task. Qwen can group up to four lookups per draft request across these snapshots. Drafts can include complete Rust functions and target lines read during this investigation. Native rechecks each target locally and may send its full snapshot, drafts and validation errors. " + outcome).font(.callout)
                     }
                 }
@@ -576,7 +590,7 @@ struct InvestigationSheet: View {
                     Spacer()
                     leaveReview
                     if working, let draft = review["draftScope"] {
-                        Button(replacement == nil ? "Start task" : "Replace and work iteratively") {
+                        Button(replacement == nil ? "Start task" : continuing ? "Start from drafts" : "Start from disk") {
                             start(prompt, draft, retry: retryInterrupted)
                         }.buttonStyle(.borderedProminent)
                     } else if let draft = review["draftScope"] {

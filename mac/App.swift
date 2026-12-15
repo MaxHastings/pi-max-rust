@@ -105,6 +105,7 @@ private struct ChangeReview: Identifiable {
     let fields: Fields
     let index: Int
     var retry: Int?
+    var retryNote: String?
     var retrySecond = false
     var diffOnly = false
 }
@@ -117,7 +118,7 @@ private func companion(_ fields: Fields) -> Fields? {
 private struct ReviewEditor: View {
     let root: String
     let priorPlan: String?
-    let reconsider: (InvestigationSheet.Request) -> Void
+    let reconsider: (InvestigationSheet.Request, String) -> Void
     @State private var replacing = false
     let fields: Fields
     let decide: (Bool, String?, Bool) -> Void
@@ -150,6 +151,7 @@ private struct ReviewEditor: View {
     @State var second: Bool
     @State private var reviewedBoth = false
     private var paired: Bool { fields["companion"] != nil }
+    private var fixingCheck: Bool { !checkExcerpt.isEmpty && fields["taskFiles"] != nil }
     private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
     @State private var includeFeedback = false
     @State private var includeRemoved = false
@@ -211,9 +213,11 @@ private struct ReviewEditor: View {
         } else if replacing, let review = fields["review"] {
             let label = fields["proposalLabel"] ?? "previous proposal"
             let request = (fields["instruction"] ?? "") + "\n\nFeedback on " + label + " (not applied)\n" + note
-            InvestigationSheet(replacement: .init(review: review, back: { replacing = false }),
+            InvestigationSheet(replacement: .init(review: review, paired: paired, back: { replacing = false }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
-                               question: request, output: checkExcerpt, begin: reconsider, newSource: fields["newSource"] ?? "")
+                               question: request, output: checkExcerpt, iterative: fixingCheck,
+                               begin: { reconsider($0, note) }, related: fixingCheck && paired,
+                               newSource: fields["newSource"] ?? "", continuing: fixingCheck)
         } else if reviewingTaskFiles {
             TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
                 revise($0, note, checkExcerpt, diffOnly, second)
@@ -362,7 +366,8 @@ private struct ReviewEditor: View {
             }
             if modelConfigured || !note.isEmpty || !checkExcerpt.isEmpty {
                 if !local && paired && (!note.isEmpty || !checkExcerpt.isEmpty) {
-                    Text("A correction edits File \(second ? 2 : 1) only. Reconsidering replaces both drafts. Review and check any new proposal again.")
+                    Text(fixingCheck ? "Fix failed check continues both drafts. Review correction edits only the selected file." :
+                         "A correction edits File \(second ? 2 : 1) only. Reconsidering replaces both drafts. Review and check any new proposal again.")
                         .font(.callout.bold())
                 }
                 HStack {
@@ -370,8 +375,9 @@ private struct ReviewEditor: View {
                         .lineLimit(1...3).accessibilityLabel("Correction")
                         .onChange(of: note) { problem = "" }
                     if modelConfigured && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button("Reconsider task…") { replacing = true }
-                            .help("Investigate the task again with this feedback. Qwen can propose changes in a different file.")
+                        Button(fixingCheck ? "Fix failed check…" : "Reconsider task…") { replacing = true }
+                            .help(fixingCheck ? "Review the task, current drafts and selected diagnostic before sharing." :
+                                "Investigate the task again with this feedback. Qwen can propose changes in a different file.")
                     }
                 }
                 if !checkExcerpt.isEmpty {
@@ -993,7 +999,7 @@ private struct Workspace: View {
     private func recoverCorrection(_ index: Int) {
         guard let prior = revising else { return }
         revising = nil
-        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index, retrySecond: prior.retrySecond, diffOnly: prior.diffOnly)
+        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index, retryNote: prior.retryNote, retrySecond: prior.retrySecond, diffOnly: prior.diffOnly)
     }
 
     private func stopReply() {
@@ -1112,6 +1118,10 @@ private struct Workspace: View {
                 }
                 canReply = scope.isEmpty
                 newQuestion = false
+                if revising != nil {
+                    turns[index].failure = "No replacement draft was returned."
+                    recoverCorrection(index)
+                }
             }
             finishTurn(index)
         }
@@ -1784,9 +1794,11 @@ private struct Workspace: View {
             let plan = review.fields["taskFiles"].flatMap { key in
                 turns.last(where: { $0.taskEvidence == key })?.taskPlan
             }
-            ReviewEditor(root: root, priorPlan: plan, reconsider: { request in
+            ReviewEditor(root: root, priorPlan: plan, reconsider: { request, note in
                 guard change?.id == review.id else { return }
                 change = nil
+                revising = review
+                revising?.retryNote = note
                 turns[review.index].response += "\nReconsidering task. This proposal cannot be applied."
                 turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
                 action = "Task"
@@ -1800,6 +1812,7 @@ private struct Workspace: View {
                 guard change?.id == review.id, let prompt = request["prompt"] else { return }
                 change = nil
                 revising = review
+                revising?.retryNote = nil
                 revising?.diffOnly = limited
                 revising?.retrySecond = second
                 if review.retry == nil && review.fields["correctionFailure"] == nil {
@@ -1830,7 +1843,7 @@ private struct Workspace: View {
             unusedReply: review.retry.flatMap { turns[$0].unusedReply },
             previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
             checkExcerpt: review.retry.map { turns[$0].taskOutput } ?? review.fields["checkExcerpt"] ?? "",
-            note: review.retry.map { turns[$0].message } ?? review.fields["correctionNote"] ?? "", diffOnly: review.diffOnly).id(review.id)
+            note: review.retryNote ?? review.retry.map { turns[$0].message } ?? review.fields["correctionNote"] ?? "", diffOnly: review.diffOnly).id(review.id)
         }
         .sheet(isPresented: $pickingExcerpts) {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }

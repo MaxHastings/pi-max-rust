@@ -835,16 +835,18 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return state.preview(prompt);
     }
     if op == "send" {
-        // A freshly authorized task replaces the entire proposal. Never
-        // merge it with a previous member or reuse its checks on failure.
-        let review = if let (Some(pending), Some(prior)) = (&snapshot, &review) {
+        // Keep the retired drafts and their original task through Stop,
+        // rejection or failure. Only an actual successor can displace them.
+        let mut review = review;
+        let replacing = if let (Some(pending), Some(prior)) = (&snapshot, &mut review) {
+            prior.retire_for_retry();
+            state.review = review.take();
             if !pending.accepts_draft(field("scope")?) {
                 return Err("Review this replacement snapshot again.".into());
             }
-            prior.check_originals()?;
-            None
+            true
         } else {
-            review
+            false
         };
         // Keep correction context through errors and Stop, never its write authority.
         let correction = review.is_some();
@@ -963,7 +965,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 }
                 Ok((reply, review)) => {
                     state.thread.conversation = None;
-                    if !repairing {
+                    if !repairing && (!replacing || review.is_some()) {
                         state.review = review;
                     }
                     reply
@@ -980,8 +982,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                     state.thread.retries.insert(id.to_owned(), retry);
                 }
                 pending.rows.retain_completed();
+                let has_draft = reply["review"].is_string();
                 if pending.snapshot.purpose != investigation::Purpose::Question
-                    && (pending.rows.reusable() || reply["review"].is_string())
+                    && (has_draft || (!replacing && pending.rows.reusable()))
                 {
                     let record = pending.into_record();
                     reply["taskEvidence"] = json!(record.id);
@@ -1541,6 +1544,19 @@ mod tests {
         fs::write(root.join("a.rs"), "intervening edit").unwrap();
         let send = json!({"op":"send","scope":fresh["draftScope"],"prompt":fresh["prompt"]});
         assert!(dispatch(&send).unwrap_err().contains("changed"));
+        {
+            let state = SESSION.lock().unwrap();
+            let retired = state.review.as_ref().unwrap();
+            assert_eq!(retired.fields(), fields);
+            assert!(retired
+                .test_copy(id.as_str().unwrap(), &root, "library")
+                .is_err());
+        }
+        let mut approval = fields.clone();
+        approval["op"] = json!("apply");
+        assert!(dispatch(&approval)
+            .unwrap_err()
+            .contains("no longer be applied"));
         assert_eq!(
             fs::read_to_string(root.join("a.rs")).unwrap(),
             "intervening edit"

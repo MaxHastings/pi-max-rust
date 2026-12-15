@@ -1180,8 +1180,12 @@ impl Review {
         edit
     }
 
-    pub(super) fn retire(&mut self, note: String) -> Edit {
+    pub(super) fn retire_for_retry(&mut self) {
         self.retired = true;
+    }
+
+    pub(super) fn retire(&mut self, note: String) -> Edit {
+        self.retire_for_retry();
         // Only the successful successor receives this note. A stopped or
         // rejected answer leaves the prior review intact for a fresh retry.
         let mut next = self.next_edit();

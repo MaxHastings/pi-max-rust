@@ -387,7 +387,9 @@ edit cannot submit an older proposal. A separate finish remains available
 even when a draft has a parser warning. Review the actual diff and choose
 which checks to run.
 
-Native discards malformed actions in full. It can request one fresh
+Native discards malformed actions in full, including a group with a
+zero, non-numeric or reversed lookup position. A file number outside
+the approved list stops work. Native can request one fresh
 action per isolated mistake, up to three times in a task. Two consecutive
 malformed actions stop work. A transport retry or a truncated response
 does not reset this limit. Native can also ask once for a smaller action
@@ -417,12 +419,16 @@ discard, or approve the exact changes. An unfinished task stays labeled
 even after a successful check. A check does not establish completeness.
 Pausing stores a review locally only with your permission.
 
-To resume a draft or address a check failure across files, enter feedback
-or select a check excerpt and choose **Reconsider task**. Within the same
-session, select **Continue from the unapproved drafts in memory** to
-preserve the changes. By default Qwen starts from disk. Allow a second
-draft if needed. Read the same files locally and review the originals,
-drafts and first request. Original bytes of each target must still match.
+If a proposal check fails, inspect an excerpt and choose **Use excerpt**.
+For a live task, **Fix failed check** starts with the unapproved drafts,
+including both files in a pair. Review or change the objective and output.
+Choose **Read same files locally** and inspect the originals, drafts and
+first request. **Start from drafts** authorizes a fresh iterative attempt.
+**Restart from disk** leaves the proposed edits out. A single-file
+correction is also available through **Review correction**.
+
+For other feedback, **Reconsider task** starts from disk by default.
+Select **Use unapproved drafts** to keep the current work. Original bytes of each target must still match.
 Other files may have changed. No editable ranges, check logs or prior
 approvals carry over. Sending retires the old review. A replacement needs
 its own checks and approval. Reopening a paused review clears the source
@@ -899,8 +905,11 @@ lists names locally. Select files to read and inspect before sharing.
 Earlier excerpts are excluded from a fresh selection. Review the fresh
 snapshots, task and request limits. Back to change keeps the proposal.
 **Replace proposal and investigate** retires the whole proposal, including
-both files in a pair, even on Stop or failure. Qwen can choose a new
-target from the reviewed files. A second file needs the related draft
+both files in a pair. If you stop or the run produces no replacement,
+the retired diff reopens with your feedback and selected check excerpt.
+Retry, pause or discard it. You cannot apply or test a retired proposal.
+The previous task file list remains available in the current session.
+Qwen can choose a new target from the reviewed files. A second file needs the related draft
 option. The new proposal needs its own checks and approval. Nothing
 changes in the project until you approve the exact diff.
 
