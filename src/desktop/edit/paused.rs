@@ -359,6 +359,43 @@ mod tests {
             .unwrap()
     }
     #[test]
+    fn reopened_new_file_can_continue_without_disclosing_other_source() {
+        use crate::desktop::{dispatch, tests::DISPATCH_TEST, Session, SESSION};
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/private.rs"), "private text").unwrap();
+        let draft = Edit::new_source(&root, "src/fresh.rs", "add module")
+            .unwrap()
+            .create("pub fn example() {}".into(), "", "task")
+            .unwrap();
+        let restored = FileDraft::capture(&draft).restore(&root).unwrap();
+        let request = json!({"op":"snapshot","root":root,"scope":"","purpose":"task",
+            "continueDraft":"originals","refresh":"","carry":"","iterative":"yes",
+            "newSource":"src/fresh.rs","answer":"finish the new module","output":"",
+            "replaceReview":restored.fields()["review"]});
+        let mut session = Session::default();
+        session.open_threads(&root).unwrap();
+        session.review = Some(restored);
+        *SESSION.lock().unwrap() = session;
+        let mut wrong = request.clone();
+        wrong["newSource"] = json!("src/other.rs");
+        assert!(dispatch(&wrong).is_err());
+        let preview = dispatch(&request).unwrap();
+        assert_eq!(preview["targetNames"], "src/fresh.rs");
+        assert!(preview["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("pub fn example"));
+        assert!(!preview.to_string().contains("private"));
+        assert!(!root.join("src/fresh.rs").exists());
+        let mut state = SESSION.lock().unwrap();
+        assert!(state.investigation.as_ref().unwrap().retry_task().is_none());
+        *state = Session::default();
+    }
+
+    #[test]
     fn restored_creation_rechecks_absence_and_needs_new_approval() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

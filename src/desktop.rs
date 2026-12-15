@@ -609,6 +609,18 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         let root = PathBuf::from(field("root")?);
         let replacing = field("replaceReview").unwrap_or_default();
+        let originals_only = input["continueDraft"] == "originals";
+        let resume_selected = originals_only || input["continueDraft"] == "selected";
+        if resume_selected
+            && (catalog.is_none() != originals_only
+                || state.review.is_none()
+                || input["scope"] != ""
+                || input["refresh"] != ""
+                || input["carry"] != ""
+                || input["iterative"] != "yes")
+        {
+            return Err("Select the current sources for these drafts again.".into());
+        }
         if let Some(review) = &state.review {
             review.check_review_id(replacing, &root)?;
             review.check_originals()?;
@@ -621,6 +633,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             }
             match (catalog.is_some(), task) {
                 (true, "") => (),
+                (false, "") if originals_only && !review.has_task_files() => (),
                 (false, "") | (true, _) => return Err("Choose one source list.".into()),
                 (false, id) => {
                     review.task_root(id)?;
@@ -699,6 +712,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             targets.clone_from(&task.targets);
             rechecks.get_or_insert_with(|| task.rechecks.clone());
             task.refresh(&root)?
+        } else if originals_only {
+            let project = state.verify_project(&root)?;
+            let review = state.review.as_ref().ok_or("No draft to continue.")?;
+            investigation::Snapshot::draft_originals(&root, project, review)?
         } else if let Some(names) = catalog {
             names.read(&root, field("catalog")?, field("approved")?)?
         } else {
@@ -763,7 +780,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if let Some(file) = input["newSource"].as_str().filter(|file| !file.is_empty()) {
             pending.reserve_source(file, &mut details)?;
         }
-        if input["continueDraft"] == "yes" {
+        if resume_selected {
+            let review = state.review.as_ref().ok_or("No draft to continue.")?;
+            pending.resume_selected(review, &mut details)?;
+        } else if input["continueDraft"] == "yes" {
             if input["carry"].as_str().is_some_and(|id| !id.is_empty()) {
                 return Err("Review a draft without old excerpts.".into());
             }
@@ -1519,6 +1539,88 @@ mod tests {
             &json!({"op":"send","scope":preview["scope"],"prompt":preview["prompt"]})
         )
         .is_err());
+    }
+
+    #[test]
+    fn continued_drafts_require_both_originals_and_keep_extra_context_read_only() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let make = |name: &str, text: &str| {
+            fs::write(root.join(name), "original").unwrap();
+            edit::Edit::open(&root, name, "goal", "", "")
+                .unwrap()
+                .review(&json!({"first":1,"last":1,"lines":[text]}).to_string())
+                .unwrap()
+        };
+        let review = make("a.rs", "first draft")
+            .with_related(make("c.rs", "second draft"))
+            .unwrap();
+        fs::write(root.join("b.rs"), "context only").unwrap();
+        let fields = review.fields();
+        let mut session = Session::default();
+        session.open_threads(&root).unwrap();
+        session.review = Some(review);
+        *SESSION.lock().unwrap() = session;
+        let direct = dispatch(
+            &json!({"op":"snapshot","root":root,"scope":"","purpose":"task",
+            "continueDraft":"originals","refresh":"","carry":"","iterative":"yes",
+            "answer":"continue","output":"","related":"yes","replaceReview":fields["review"]}),
+        )
+        .unwrap();
+        assert_eq!(direct["targetNames"], "a.rs\nc.rs");
+        assert!(!direct.to_string().contains("b.rs"));
+        dispatch(&json!({"op":"back"})).unwrap();
+        let select = || {
+            let list = dispatch(
+                &json!({"op":"list_sources","root":root,"folder":"","suffix":"",
+                "local":"yes","replaceReview":fields["review"]}),
+            )
+            .unwrap();
+            json!({"op":"snapshot","purpose":"task","scope":"","root":root,
+                "answer":"continue with both drafts","output":"","approved":"[1,2,3]",
+                "catalog":list["scope"],"iterative":"yes","continueDraft":"selected",
+                "related":"yes","refresh":"","carry":"","replaceReview":fields["review"]})
+        };
+        for (key, value) in [
+            ("approved", "[1,2]"),
+            ("approved", "[2,3]"),
+            ("related", "no"),
+            ("carry", "old"),
+            ("refresh", "old"),
+            ("iterative", "no"),
+            ("replaceReview", "wrong"),
+        ] {
+            let mut bad = select();
+            bad[key] = json!(value);
+            assert!(dispatch(&bad).is_err(), "{key}");
+            dispatch(&json!({"op":"back"})).unwrap();
+        }
+        let preview = dispatch(&select()).unwrap();
+        assert_eq!(preview["resuming"], "yes");
+        assert_eq!(preview["targetNames"], "a.rs\nc.rs");
+        assert!(preview["targetNumbers"].is_null());
+        let prompt = preview["prompt"].as_str().unwrap();
+        assert!(prompt.contains("first draft") && prompt.contains("second draft"));
+        assert!(prompt.contains("ONLY file numbers [1,3]"));
+        assert!(!prompt.contains("context only"));
+        assert!(dispatch(&json!({"op":"apply"})).is_err());
+        dispatch(&json!({"op":"back"})).unwrap();
+        assert_eq!(
+            SESSION.lock().unwrap().review.as_ref().unwrap().fields(),
+            fields
+        );
+        let fresh = dispatch(&select()).unwrap();
+        assert_ne!(preview["draftScope"], fresh["draftScope"]);
+        fs::write(root.join("c.rs"), "outside edit").unwrap();
+        let send = json!({"op":"send","scope":fresh["draftScope"],"prompt":fresh["prompt"]});
+        assert!(dispatch(&send).unwrap_err().contains("changed"));
+        assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), "original");
+        assert_eq!(
+            fs::read_to_string(root.join("c.rs")).unwrap(),
+            "outside edit"
+        );
+        *SESSION.lock().unwrap() = Session::default();
     }
 
     #[test]

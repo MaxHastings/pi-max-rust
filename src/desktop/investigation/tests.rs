@@ -2832,8 +2832,21 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
         .contains("Unfinished"));
     assert!(partial["explanation"].is_null());
     let staged = staged.unwrap();
+    let (mut interrupted, prompt, grant) = iterative_task(&root, false);
+    let mut details = json!({"prompt":prompt});
+    interrupted.resume(&staged, &mut details).unwrap();
+    interrupted.previous = Some(staged.proposed_hashes());
+    let result = interrupted.run(details["prompt"].as_str().unwrap(), &grant, |_, _, _| {
+        Err(Failure::Stopped("Provider error".into()))
+    });
+    assert!(matches!(result, Err(message) if message == "Provider error"));
     let (mut same, initial, grant) = iterative_task(&root, false);
     let mut original = json!({"prompt":initial});
+    // A live task cannot exchange its existing edit limits for a new list.
+    assert!(same
+        .resume_selected(&staged, &mut original)
+        .unwrap_err()
+        .contains("original task list"));
     same.resume(&staged, &mut original).unwrap();
     let previous = staged.proposed_hashes();
     same.previous = Some(previous.clone());

@@ -449,6 +449,25 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         files
     }
 
+    // A reopened review carries no source list. The engineer selects
+    // current inputs again. Only the reviewed drafts may be edited.
+    pub(in crate::desktop) fn resume_selected(
+        &mut self,
+        prior: &Review,
+        details: &mut Value,
+    ) -> Result<(), String> {
+        if prior.has_task_files() {
+            return Err("Use the original task list to continue these drafts.".into());
+        }
+        self.resume(prior, details)?;
+        let existing = self.snapshot.files.len();
+        if details["newSource"].is_string() && !self.staged.contains_key(&(existing + 1)) {
+            return Err("Continue only the original drafts.".into());
+        }
+        let targets = self.staged.range(..=existing).map(|(&n, _)| n).collect();
+        self.limit_retry(details, targets)
+    }
+
     pub(in crate::desktop) fn resume(
         &mut self,
         prior: &Review,
@@ -716,7 +735,10 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         };
         // Only already staged, locally validated edits can survive a provider
         // interruption. The bridge drops the whole result on user cancellation.
-        if work.changes.is_empty() {
+        // If a resumed task was interrupted before changing anything,
+        // return to the retired review with its correction and checks.
+        // A copy of the starting bytes isn't a new proposal.
+        if work.changes.is_empty() || (interruption.is_some() && work.matches(&self.previous)) {
             return Err(interruption.unwrap_or_else(|| "No changes were staged.".into()));
         }
         let mut review = work.finish(finish.as_deref(), &guidance)?;

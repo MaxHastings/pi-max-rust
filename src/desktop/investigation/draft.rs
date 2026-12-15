@@ -97,6 +97,10 @@ impl Pending {
     // Wording, existing paths and any edit limits. The caller must separately
     // select the turn and opt in before anything is saved to the profile.
     pub fn retry_task(&self) -> Option<(&str, SavedTask)> {
+        if self.snapshot.files.is_empty() {
+            // A new-file-only review has no existing input list to reopen.
+            return None;
+        }
         let draft = self.draft.as_ref()?;
         Some(self.task_paths(draft.goal.clone(), false))
     }

@@ -1038,6 +1038,18 @@ impl Review {
             .unwrap_or(self)
     }
 
+    pub(super) fn draft_originals(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self)
+            .chain(self.related.as_deref())
+            .filter(|r| !r.target.creating())
+            .map(|r| r.target.file.as_str())
+    }
+
+    pub(super) fn has_task_files(&self) -> bool {
+        self.target.task_files.is_some()
+            || self.related.as_deref().is_some_and(Self::has_task_files)
+    }
+
     pub(super) fn task_root(&self, id: &str) -> Result<&Path, String> {
         if self.target.task_files.as_deref() != Some(id) {
             return Err("This proposal does not belong to that task.".into());
@@ -1202,6 +1214,7 @@ impl Review {
         let mut fields = json!({
             "review": self.id.to_string(),
             "instruction": self.target.instruction,
+            "draftPath": self.target.file,
             "proposalLabel": format!("{} · proposal {}", self.target.file, self.target.feedback.len() + 1),
             "path": self.target.pin.resolved(),
             "lines": format!("Lines · {} before · {} after", self.target.original.lines().count(), self.proposed.text.lines().count()),

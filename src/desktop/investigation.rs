@@ -294,6 +294,16 @@ impl TaskRecord {
 }
 
 impl Snapshot {
+    // Use the pinned review's names only. A newly proposed source has
+    // no disk entry yet and must be reserved and checked separately.
+    pub(super) fn draft_originals(
+        root: &Path,
+        project: (u64, u64),
+        review: &super::edit::Review,
+    ) -> Result<Self, String> {
+        Self::read_again(root, project, Scope::Selected, review.draft_originals())
+    }
+
     pub(super) fn reopen(
         root: &Path,
         project: (u64, u64),
