@@ -3470,3 +3470,43 @@ fn discovery_never_presents_a_guess_from_names_as_a_finding() {
         .unwrap();
     assert_eq!(honest["reply"], "No caller is included");
 }
+
+#[test]
+fn retry_keeps_read_only_context_but_requires_a_new_grant() {
+    use crate::desktop::{dispatch, tests::DISPATCH_TEST, Session, SESSION};
+    let _guard = DISPATCH_TEST.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn context() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn target() {}\n").unwrap();
+    let (mut pending, mut prompt, original) = iterative_task(&root, true);
+    let grant = pending
+        .restrict_draft(&mut prompt, &original, "[2]")
+        .unwrap();
+    let retry: Value = serde_json::from_str(&pending.retry_task().unwrap()).unwrap();
+    assert_eq!(retry["targets"], json!([2]));
+    assert_eq!(retry["paths"], json!(["a.rs", "b.rs"]));
+    let record = pending.into_record();
+    let mut request = json!({"op":"snapshot","root":root,"scope":"","purpose":"task","answer":"Follow up","refresh":record.id,"carry":"","iterative":"no"});
+    {
+        let mut state = SESSION.lock().unwrap();
+        *state = Session::default();
+        state.open_threads(&root).unwrap();
+        state.thread.last_task = Some(record);
+    }
+    assert!(dispatch(&request).is_err());
+    request["iterative"] = json!("yes");
+    fs::write(root.join("a.rs"), "fn changed() {}\n").unwrap();
+    let result = dispatch(&request).unwrap();
+    assert_eq!(result["targetNames"], "b.rs");
+    assert_eq!(result["canAdd"], "no");
+    assert!(result["files"].as_str().unwrap().contains("changed"));
+    assert_ne!(result["draftScope"], grant["draftScope"]);
+    assert!(result["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("ONLY file numbers [2]"));
+    assert!(dispatch(&json!({"op":"restrict_draft","scope":result["draftScope"],"prompt":result["prompt"],"targets":"[1,2]"})).is_err());
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    *SESSION.lock().unwrap() = Session::default();
+}

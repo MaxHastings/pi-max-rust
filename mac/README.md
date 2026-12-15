@@ -91,8 +91,8 @@ question or select saved turns explicitly to share them.
 
 To return to a specific task, select just its turn. When available,
 **Remember task wording and input paths for retry** adds the displayed
-goal and list of existing source paths to this snapshot. Review both
-before saving. It does not add file contents. The turn itself may still
+goal, existing input paths and any limits on editable files to this
+snapshot. Review them before saving. It does not add file contents. The turn itself may still
 include code, output and paths.
 
 In **Project conversations**, enter a phrase under **Saved on this Mac** and
@@ -106,6 +106,10 @@ reads fresh versions of exactly those files. Check them and the new
 request before sharing. If a file is missing, linked or no longer fits,
 start a new task with a different selection. This retry starts an iterative
 task without historical turns, plan, attachments or old read permissions.
+If you narrowed the editable files, **Read same files locally** and
+**Retry saved task** keep the other paths read-only. A new preview shows
+the editable targets before Start. Choose a fresh file selection to change
+this boundary. Older snapshots without limits show all paths for review.
 A second draft and a new source destination need fresh choices. Include
 any guidance you still need in the goal.
 

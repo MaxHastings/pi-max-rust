@@ -27,6 +27,8 @@ struct Conversation {
 struct SavedTask {
     goal: String,
     paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    targets: Option<Vec<usize>>,
 }
 
 impl SavedTask {
@@ -37,6 +39,10 @@ impl SavedTask {
             && self.goal.len() <= 1600
             && !self.paths.is_empty()
             && self.paths.len() <= 96
+            && self.targets.as_ref().is_none_or(|targets| {
+                targets.windows(2).all(|w| w[0] < w[1])
+                    && targets.iter().all(|n| (1..=self.paths.len()).contains(n))
+            })
             && self.paths.iter().all(|name| {
                 displayable(name)
                     && name.len() <= 1024
@@ -46,7 +52,12 @@ impl SavedTask {
     }
 
     fn bytes(&self) -> usize {
-        self.goal.len() + self.paths.iter().map(String::len).sum::<usize>()
+        self.goal.len()
+            + self.paths.iter().map(String::len).sum::<usize>()
+            + self
+                .targets
+                .as_ref()
+                .map_or(0, |targets| json!(targets).to_string().len())
     }
 }
 
@@ -248,7 +259,7 @@ pub(super) fn read_task(
     profile: &Path,
     root: &Path,
     input: &Value,
-) -> Result<super::investigation::Snapshot, String> {
+) -> Result<(super::investigation::Snapshot, Option<Vec<usize>>), String> {
     let history = History::open(profile, root)?;
     let retry = history.entry(input)?.retry.as_ref().ok_or(STALE)?;
     let names: Vec<String> =
@@ -256,7 +267,8 @@ pub(super) fn read_task(
     if names != retry.paths {
         return Err(STALE.into());
     }
-    super::investigation::Snapshot::reopen(root, history.archive.project, &names)
+    let snapshot = super::investigation::Snapshot::reopen(root, history.archive.project, &names)?;
+    Ok((snapshot, retry.targets.clone()))
 }
 
 // Only explicitly selected turns become context. The title and saved draft
@@ -473,6 +485,11 @@ mod tests {
             assert!(save(&selection).is_err());
         }
         selection["retry"] = retry.clone();
+        for targets in [json!([0]), json!([1, 1]), json!([2]), json!(["a.rs"])] {
+            selection["retry"]["targets"] = targets;
+            assert!(save(&selection).is_err());
+        }
+        selection["retry"] = retry.clone();
         let saved = save(&selection).unwrap();
         let mut open = json!({"op":"open_conversation","entry":"0","historyRevision":saved["historyRevision"],"retryPaths":retry["paths"].to_string()});
         let restored = handle(&profile, &root, &open).unwrap();
@@ -489,6 +506,7 @@ mod tests {
         std::fs::write(&path, "fn current() {}").unwrap();
         let first = read_task(&profile, &root, &open)
             .unwrap()
+            .0
             .preview_mode("fresh goal", "", true)
             .unwrap();
         assert!(first["files"].as_str().unwrap().contains("fn current()"));
@@ -496,9 +514,11 @@ mod tests {
         std::fs::write(&path, "fn updated() {}").unwrap();
         let next = read_task(&profile, &root, &open)
             .unwrap()
+            .0
             .preview_mode("fresh goal", "", true)
             .unwrap();
         assert_ne!(first["scope"], next["scope"]);
+        assert!(read_task(&profile, &root, &open).unwrap().1.is_none());
         assert!(next["files"].as_str().unwrap().contains("updated"));
         assert!(next["allowRelated"].is_null());
         std::fs::rename(&path, root.join("other.rs")).unwrap();
@@ -506,5 +526,24 @@ mod tests {
         assert!(read_task(&profile, &root, &open).is_err());
         open["retryPaths"] = json!(json!(["other.rs"]).to_string());
         assert!(read_task(&profile, &root, &open).is_err());
+    }
+
+    #[test]
+    fn saved_targets_come_from_the_selected_snapshot_and_keep_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("profile");
+        std::fs::write(root.join("read.rs"), "fn context() {}").unwrap();
+        std::fs::write(root.join("edit.rs"), "fn change() {}").unwrap();
+        let empty = History::open(&profile, &root).unwrap();
+        let paths = json!(["read.rs", "edit.rs"]);
+        let saved = handle(&profile,&root,&json!({"op":"save_conversation","historyRevision":empty.revision,
+            "selection":json!({"title":"follow up","turns":["old task"],"draft":"","retry":{"goal":"goal","paths":paths,"targets":[2]}}).to_string()
+        })).unwrap();
+        let mut input = json!({"entry":"0","historyRevision":saved["historyRevision"],"retryPaths":paths.to_string(),"targets":"[1,2]"});
+        let (_, targets) = read_task(&profile, &root, &input).unwrap();
+        assert_eq!(targets, Some(vec![2]));
+        input["retryPaths"] = json!(json!(["edit.rs", "read.rs"]).to_string());
+        assert!(read_task(&profile, &root, &input).is_err());
     }
 }

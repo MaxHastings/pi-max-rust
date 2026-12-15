@@ -3,6 +3,14 @@ import SwiftUI
 struct SavedTask: Codable {
     let goal: String
     let paths: [String]
+    let targets: [Int]?
+
+    var inputSummary: String {
+        paths.enumerated().map { index, name in
+            guard let targets else { return name }
+            return (targets.contains(index + 1) ? "Draft · " : "Read only · ") + name
+        }.joined(separator: "\n")
+    }
 
     static func decode(_ raw: String?) -> SavedTask? {
         guard let raw else { return nil }
@@ -204,7 +212,7 @@ struct ConversationLibrary: View {
             Toggle("Remember task wording and input paths for retry", isOn: $rememberTask)
             if rememberTask {
                 ScrollView {
-                    Text(verbatim: retry.goal + "\n\n" + retry.paths.joined(separator: "\n"))
+                    Text(verbatim: retry.goal + "\n\n" + retry.inputSummary)
                         .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 78)
             }

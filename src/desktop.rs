@@ -529,7 +529,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .filter(|task| task.id == id)
             .ok_or("Earlier task evidence is unavailable. Start a new task.")?;
         if op == "task_files" {
-            return Ok(json!({"names":task.names()}));
+            return Ok(
+                json!({"names":task.names(),"restricted":if task.targets.is_some() { "yes" } else { "no" }}),
+            );
         }
         let root = PathBuf::from(field("root")?);
         let context = plan::Plan::selected(&profile, &root, input)?;
@@ -578,6 +580,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if catalog.is_none() && input["catalog"].as_str().is_some_and(|id| !id.is_empty()) {
             return Err("File suggestions expired. Review names again.".into());
         }
+        if state
+            .investigation
+            .as_ref()
+            .is_some_and(|p| p.existing_targets().is_some())
+        {
+            return Err("Start a new task to change the limited file list.".into());
+        }
+        let mut targets = None;
         let mut rechecks = state.review.as_ref().map(edit::Review::unresolved_checks);
         let reopening = input["retryPaths"].is_string();
         let mut snapshot = if reopening {
@@ -595,7 +605,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 return Err("Start a new request to retry a saved task.".into());
             }
             state.verify_project(&root)?;
-            history::read_task(&profile, &root, input)?
+            let (files, limit) = history::read_task(&profile, &root, input)?;
+            targets = limit;
+            files
         } else if let Some(id) = input["refresh"].as_str().filter(|id| !id.is_empty()) {
             if previous.is_some()
                 || catalog.is_some()
@@ -610,6 +622,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 .as_ref()
                 .filter(|task| task.id == id)
                 .ok_or("Earlier file list expired. Start a new task.")?;
+            targets.clone_from(&task.targets);
             rechecks.get_or_insert_with(|| task.rechecks.clone());
             task.refresh(&root)?
         } else if let Some(names) = catalog {
@@ -660,13 +673,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             details["prompt"] = json!(prompt);
         }
         let rows = if let Some(id) = input["carry"].as_str().filter(|id| !id.is_empty()) {
-            state
+            let task = state
                 .thread
                 .last_task
                 .as_ref()
                 .filter(|task| task.id == id)
-                .ok_or("Earlier evidence expired. Review the task again.")?
-                .reuse(&snapshot, &mut details)?
+                .ok_or("Earlier evidence expired. Review the task again.")?;
+            targets.clone_from(&task.targets);
+            task.reuse(&snapshot, &mut details)?
         } else {
             investigation::Evidence::default()
         };
@@ -688,6 +702,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             let review = state.review.as_ref().ok_or("No draft to continue.")?;
             review.task_root(&task.id)?;
             pending.resume(&review.seeds(), &mut details)?;
+        }
+        if let Some(targets) = targets {
+            pending.limit_retry(&mut details, targets)?;
         }
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
         pending.rechecks = rechecks.unwrap_or_default();

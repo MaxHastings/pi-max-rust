@@ -153,6 +153,8 @@ pub(super) struct Snapshot {
 
 // The reminder names suites only. Output for a retry comes from the new request.
 pub(super) struct TaskRecord {
+    // One-based indices in the exact ordered list, never a grant.
+    pub(super) targets: Option<Vec<usize>>,
     pub(super) rechecks: std::collections::BTreeSet<&'static str>,
     scope: Scope,
     pub(super) id: String,
@@ -504,6 +506,7 @@ fn read_file(
 impl Snapshot {
     pub(super) fn into_record(self, evidence: Evidence) -> TaskRecord {
         TaskRecord {
+            targets: None,
             rechecks: Default::default(),
             scope: self.scope,
             id: self.id,

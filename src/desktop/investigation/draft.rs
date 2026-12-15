@@ -78,18 +78,58 @@ impl Pending {
         }
     }
 
-    // Only the wording and existing input paths. The caller must separately
+    // Wording, existing paths and any edit limits. The caller must separately
     // select the turn and opt in before anything is saved to the profile.
     pub fn retry_task(&self) -> Option<String> {
         let draft = self.draft.as_ref()?;
         let paths: Vec<_> = self.snapshot.files.iter().map(|(name, _)| name).collect();
-        Some(json!({"goal":draft.goal,"paths":paths}).to_string())
+        let mut task = json!({"goal":draft.goal,"paths":paths});
+        if let Some(targets) = self.existing_targets() {
+            task["targets"] = json!(targets);
+        }
+        Some(task.to_string())
+    }
+
+    // A reserved new path is a separate, explicit choice on every attempt.
+    pub fn existing_targets(&self) -> Option<Vec<usize>> {
+        let targets = self.draft.as_ref()?.targets.as_ref()?;
+        Some(
+            targets
+                .iter()
+                .copied()
+                .filter(|n| *n <= self.snapshot.files.len())
+                .collect(),
+        )
     }
 
     pub fn into_record(self) -> super::TaskRecord {
+        let targets = self.existing_targets();
         let mut record = self.snapshot.into_record(self.rows);
+        record.targets = targets;
         record.rechecks = self.rechecks;
         record
+    }
+
+    pub fn limit_retry(&mut self, details: &mut Value, targets: Vec<usize>) -> Result<(), String> {
+        let invalid = "Keep the same editable files with Work iteratively, or start a new task.";
+        let scope = details["draftScope"].as_str().ok_or(invalid)?;
+        let mut prompt = details["prompt"].as_str().ok_or(invalid)?.to_owned();
+        if targets.is_empty()
+            && self
+                .draft
+                .as_ref()
+                .is_none_or(|draft| draft.new_source.is_none())
+        {
+            return Err(
+                "The original inputs were read-only. Select a new Rust file or start a new task."
+                    .into(),
+            );
+        }
+        let updated = self.limit_targets(&mut prompt, scope, targets)?;
+        for key in ["draftScope", "prompt", "targetNames", "canAdd"] {
+            details[key] = updated[key].clone();
+        }
+        Ok(())
     }
 
     // Narrow the immutable preview in place. No source is read again. A
@@ -100,12 +140,22 @@ impl Pending {
         scope: &str,
         selection: &str,
     ) -> Result<Value, String> {
+        let targets = serde_json::from_str(selection)
+            .map_err(|_| "Choose draft targets from the current task.")?;
+        self.limit_targets(prompt, scope, targets)
+    }
+
+    fn limit_targets(
+        &mut self,
+        prompt: &mut String,
+        scope: &str,
+        mut targets: Vec<usize>,
+    ) -> Result<Value, String> {
         let invalid = "Choose draft targets from the current task.";
         if !self.iterative || !self.accepts_draft(scope) {
             return Err(invalid.into());
         }
         let draft = self.draft.as_mut().ok_or(invalid)?;
-        let mut targets: Vec<usize> = serde_json::from_str(selection).map_err(|_| invalid)?;
         if draft.targets.is_some()
             || targets.windows(2).any(|w| w[0] >= w[1])
             || targets

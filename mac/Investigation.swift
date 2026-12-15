@@ -131,6 +131,7 @@ struct InvestigationSheet: View {
     @State private var reading = false
     @State private var carry = false
     @State private var priorNames = ""
+    @State private var restricted = false
     @State private var choosingNewFiles = false
     private var previousScope: String? { choosingNewFiles ? nil : reuse }
     @State private var adding = false
@@ -336,7 +337,9 @@ struct InvestigationSheet: View {
 
     @ViewBuilder private var taskFields: some View {
         HStack {
-            if saved != nil {
+            if restricted && previousScope != nil {
+                Text("Iterative task · Same editable files").bold()
+            } else if saved != nil {
                 Text("New iterative task").bold()
             } else if history != nil {
                 Text("Iterative task with selected saved turns").bold()
@@ -418,6 +421,8 @@ struct InvestigationSheet: View {
                 }.padding(22).frame(width: 710).disabled(reading).interactiveDismissDisabled()
                     .onAppear {
                         let result = call(["op":"task_files", "scope":reuse])
+                        restricted = result["restricted"] == "yes"
+                        if restricted { iterative = true }
                         priorNames = result["names"] ?? ""
                         error = result["error"] ?? ""
                     }
@@ -524,7 +529,7 @@ struct InvestigationSheet: View {
                 taskFields
                 Text("Review the saved input paths. Read current contents locally before deciding what to send. Earlier permissions, saved turns, new file destinations and check output are omitted.")
                 ScrollView {
-                    Text(verbatim: saved.task.paths.joined(separator: "\n")).font(.callout.monospaced())
+                    Text(verbatim: saved.task.inputSummary).font(.callout.monospaced())
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.background(.background)
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
