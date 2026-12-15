@@ -154,8 +154,8 @@ Qwen can request checks while working. Submission also checks unverified
 drafts. With 45 seconds or less left, or on the last turn, Native can
 start the first approved check without waiting for submission. After
 a failure, it can also recheck a changed draft near the limit, allowing
-for the time the first check took. Neither extends the budget or marks
-unfinished work complete. In each of two rounds, each matching tool can
+for the time the previous check took. Neither extends the budget or marks
+unfinished work complete. In each of three rounds, each matching tool can
 run once on changed inputs. Cargo runs `cargo test --offline --locked --all-features` and Swift
 runs `swiftc -c` on separate sandboxed copies. Rust build scripts,
 dependencies and tests can execute. Only use trusted projects. Copies and
@@ -171,7 +171,7 @@ compilation, linking and program exit. A later successful compile leaves
 a failed program unresolved until that same test runs successfully.
 
 Review the commands, inputs and digests. The list can include files outside
-Qwen’s read list. Each failed command in the first round can send up to
+Qwen’s read list. Each failed command in the first two rounds can send up to
 2,160 bytes of output to the same provider. This may include private data
 from any input. The excerpt stays available across edits until the next
 attempt. If time and requests remain Qwen can repair and resubmit.

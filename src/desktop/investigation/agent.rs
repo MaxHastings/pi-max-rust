@@ -1267,12 +1267,11 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                                     break (None, Some("Task expired while paused.".into()), prompt)
                                 }
                             }
-                            status = if tests.available() {
-                                "Reviewing the draft · One test run remaining"
-                            } else {
-                                "Reviewing the draft · No further test runs"
-                            }
-                            .into();
+                            status = match tests.remaining() {
+                                0 => "Reviewing the draft · No further test runs".into(),
+                                1 => "Reviewing the draft · One test run remaining".into(),
+                                n => format!("Reviewing the draft · {n} test runs remaining"),
+                            };
                             // A failure can require several edits. Keep its
                             // evidence tied to the tested versions through
                             // the repair, replacing it on the next check.

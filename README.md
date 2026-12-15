@@ -33,7 +33,8 @@ With a model configured, start in the conversation.
   the diff. Large projects may need a narrower scope.
 - To let Qwen check and repair its work, choose **Check and fix** before
   starting. Review the commands, inputs and permission to share failure
-  excerpts. **Start & check** allows up to two rounds on isolated copies.
+  excerpts. **Start & check** allows up to three rounds on isolated copies.
+  Qwen can get failure excerpts from the first two rounds to repair the draft.
   Cargo tests can execute project code. Swift compiles by default. If a
   standalone test is available, you can also approve linking and running
   it with the other proposed Swift files when that test changes.

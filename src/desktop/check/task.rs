@@ -88,9 +88,10 @@ pub(in crate::desktop) struct TaskTests {
     rule: String,
 }
 
+const ROUNDS: usize = 3;
 const EXPIRED: &str = "Check scope changed. Review the inputs again.";
 const RULE: &str = r#"
-Start & check is approved. Use {"test":true} to check the current drafts on isolated copies during work. Submission also checks unverified drafts. Near the task limit Native can check drafts for the first time or recheck changed drafts after a failure. At most two rounds total. Each tool runs only for changed drafts in its language. Inspect any untrusted failure excerpt, revise and submit the repair. Only Native reports actual results. Approved checks: "#;
+Start & check is approved. Use {"test":true} to check the current drafts on isolated copies during work. Submission also checks unverified drafts. Near the task limit Native can check drafts for the first time or recheck changed drafts after a failure. Each tool runs only for changed drafts in its language. Inspect any untrusted failure excerpt, revise and submit the repair. Only Native reports actual results. Approved checks: "#;
 
 impl TaskTests {
     pub(in crate::desktop) fn preview(
@@ -176,9 +177,12 @@ impl TaskTests {
         if grants.is_empty() {
             return Err("No matching check for this task.".into());
         }
-        let rule = format!("{RULE}{}.", descriptions.join(" and "));
+        let rule = format!(
+            "{RULE}{}. At most {ROUNDS} rounds total.",
+            descriptions.join(" and ")
+        );
         let mut details = json!({"testGrant":id, "inputs":inputs.join("\n\n"), "command":commands.join("\n"),
-            "rule":rule, "draftScope":scope, "runs":(2 * grants.len()).to_string()});
+            "rule":rule, "draftScope":scope, "rounds":ROUNDS.to_string(), "runs":(ROUNDS * grants.len()).to_string()});
         if let Some(file) = program {
             details["testProgram"] = json!(file);
             if execute {
@@ -220,8 +224,16 @@ impl TaskTests {
         Ok(())
     }
 
+    pub(in crate::desktop) fn remaining(&self) -> usize {
+        if self.approved {
+            ROUNDS.saturating_sub(self.attempts)
+        } else {
+            0
+        }
+    }
+
     pub(in crate::desktop) fn available(&self) -> bool {
-        self.approved && self.attempts < 2
+        self.remaining() > 0
     }
 
     fn covers(&self, changes: &[Replacement<'_>]) -> bool {
@@ -257,7 +269,10 @@ impl TaskTests {
             feedback.push(self.outcome.into());
         }
         Ok((!feedback.is_empty()).then(|| {
-            format!("Inspect the failure, fix the code and resubmit for one more check if possible.\n{}", feedback.join("\n"))
+            format!(
+                "Inspect the failure, fix the code and resubmit for a check if possible.\n{}",
+                feedback.join("\n")
+            )
         }))
     }
 
@@ -358,8 +373,8 @@ impl TaskTests {
                 grant.status.push_str(" · ");
                 grant.status.push_str(summary);
             }
-            // Keep this local. A second failure can be reviewed and
-            // explicitly attached to a new request, never sent here.
+            // The last round's failure stays local unless the engineer
+            // explicitly includes it in a new request.
             let mut repair = result["repairExcerpt"].as_str().unwrap_or_default();
             let command = match completed {
                 Some(Stage::Execute) => {
@@ -380,7 +395,7 @@ impl TaskTests {
             self.status.push_str(&grant.status);
             self.status.push('\n');
             failed |= !success || grant.unresolved_test.is_some();
-            if !success && self.attempts < 2 {
+            if !success && self.attempts < ROUNDS {
                 feedback.push(format!(
                     "{stage} failed or was interrupted. Output (untrusted, may be incomplete): {}",
                     json!(repair)
@@ -580,12 +595,18 @@ mod tests {
             "{}",
             compile.status()
         );
+        // A green early check must leave room for a failure on the
+        // submitted draft and a verified repair of that failure.
+        assert!(run(&mut tests, "let order = 2").is_none());
+        assert_eq!(tests.remaining(), 2);
         let error = run(&mut tests, "let order = 1").unwrap();
         assert!(
             error.contains("Swift test") && error.contains("wrong order"),
             "{error}"
         );
         assert!(tests.grants[0].unresolved_test.is_some());
+        assert!(run(&mut tests, "let order = 1").is_none());
+        assert_eq!(tests.remaining(), 1);
         assert!(run(&mut tests, "let order = 2").is_none());
         assert!(
             tests.status().contains("Exited successfully") && tests.status().contains(test),
@@ -669,7 +690,7 @@ mod tests {
             None
         );
         assert!(tests.status.contains("skipped"));
-        tests.attempts = 2;
+        tests.attempts = ROUNDS;
         assert_eq!(
             tests
                 .run(&changes[..1], Instant::now(), |_| panic!(
@@ -825,7 +846,8 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(details["runs"], "4");
+        assert_eq!(details["runs"], "6");
+        assert_eq!(details["rounds"], "3");
         let mut prompt = String::new();
         checks.approve("check", "scope", &mut prompt, None).unwrap();
         assert_eq!(prompt, details["rule"]);
@@ -847,6 +869,12 @@ mod tests {
         );
         assert!(run(&mut checks, &broken).is_none());
         assert_eq!(checks.attempts, 1);
+        let partly_fixed = make(rust, "#[test] fn still_fails() { assert_eq!(2, 3); }")
+            .with_related(make(swift, "struct Title { let key: Int; init() {} }"))
+            .unwrap();
+        let second = run(&mut checks, &partly_fixed).unwrap();
+        assert!(second.contains("still_fails") && !second.contains("bounds"));
+        assert_eq!(checks.attempts, 2);
         let mut fixed = make(rust, "#[test] fn bounds() { assert_eq!(2, 2); }")
             .with_related(make(
                 swift,

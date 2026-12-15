@@ -256,7 +256,7 @@ struct InvestigationSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Text("Up to two rounds. If time or turns run low, Native can check your draft or recheck a fix automatically. Up to \(tests["runs"] ?? "2") sandboxed copies kept locally. Trust the project first. Qwen can receive 2,160 bytes per failed command in round one, including data outside the read list. Only Apply changes your project.")
+                Text("Up to \(tests["rounds"] ?? "0") rounds, including automatic checks near the limit. Keeps up to \(tests["runs"] ?? "0") sandboxed copies. Only use trusted projects. Until the last round, Qwen can receive 2,160 bytes per failed command, including data outside the read list. Only Apply changes your project.")
                     .fixedSize(horizontal: false, vertical: true)
             }.font(.callout)
         }
