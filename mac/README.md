@@ -331,9 +331,10 @@ taking more than six seconds can prevent a comparison. No unsandboxed retry.
 
 ## Finding and opening files
 
-Press **⌘P** or choose **Find files** beside the thread number. Enter an
-optional project subfolder and choose **List project paths**. Rust reads
-names and metadata locally. Search by filename or several path fragments
+Press **⌘P** or choose **Find files** in the sidebar. The file browser
+opens in the workspace and lists names and metadata locally. Start typing
+immediately. To limit the list, enter a project subfolder and choose
+**Refresh paths**. Search by filename or several path fragments
 in any order. A–Z match a–z. Exact names and stems rank above partial
 matches. A single term of at least three characters can also match
 abbreviated paths. For example, `dskbrs` matches the letters in
@@ -357,7 +358,7 @@ the proposal before applying. Only Apply writes the project file.
 Local editing, review and Apply work without a model request.
 
 **Refresh paths** replaces the local list and clears the open snapshot.
-Closing the sheet drops the list and file. The browser skips hidden
+Closing the browser drops the list and file. The browser skips hidden
 entries, links, empty files, files over 512 KiB and common build folders.
 It accepts UTF-8 LF text and searches up to 32 folders deep, 150,000
 entries and 16 MiB of names. A changed file can require a refresh.

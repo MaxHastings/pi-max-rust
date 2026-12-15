@@ -845,7 +845,6 @@ private struct Workspace: View {
     @State private var stopBeforeLeaving = false
     @State private var hasPaused = false
     @State private var openingPaused = false
-    @State private var restored: ChangeReview?
     @State private var change: ChangeReview?
     @State private var revising: ChangeReview?
     @State private var request: Fields?
@@ -1133,7 +1132,7 @@ private struct Workspace: View {
         error = ""
     }
 
-    private func presentLocalReview(_ fields: Fields, afterDismiss: Bool = false) {
+    private func presentLocalReview(_ fields: Fields) {
         var turn = Turn(label: "Local edit", message: fields["instruction"] ?? "")
         turn.proposalLabel = fields["proposalLabel"]
         turn.sourceTask = fields["taskFiles"]
@@ -1142,8 +1141,7 @@ private struct Workspace: View {
         turn.response = drafts.map { ($0["path"] ?? "") + "\n" + ($0["diff"] ?? "") }.joined(separator: "\n\n")
         if let warning = fields["checkWarning"] { turn.response += "\n" + warning }
         turns.append(turn)
-        let review = ChangeReview(fields: fields, index: turns.count - 1)
-        if afterDismiss { restored = review } else { change = review }
+        change = ChangeReview(fields: fields, index: turns.count - 1)
     }
 
     private func decide(_ review: ChangeReview, apply: Bool, warning: String?, keepRemaining: Bool) {
@@ -2260,7 +2258,7 @@ private struct Workspace: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     SidebarRow("Find files", "magnifyingglass") { browsing = true }
-                        .keyboardShortcut("p").help("Find project files (⌘P)").disabled(busy || editingFile)
+                        .keyboardShortcut("p").help("List project paths locally (⌘P). Choose a file to read it.").disabled(busy || editingFile)
                     HStack {
                         Text("Threads").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                         Spacer()
@@ -2563,9 +2561,24 @@ private struct Workspace: View {
     var body: some View {
         Group {
             if root.isEmpty { welcome } else {
-                workspace.disabled(showingChanges || selection != nil).accessibilityHidden(showingChanges || selection != nil)
+                workspace.disabled(browsing || showingChanges || selection != nil).accessibilityHidden(browsing || showingChanges || selection != nil)
                     .overlay {
-                        if showingChanges {
+                        if browsing {
+                            FileBrowser(root: root, original: $localFile, review: { fields in
+                                presentLocalReview(fields)
+                                localFile = nil
+                                browsing = false
+                            }, add: addEvidence, edit: { file, number in
+                                clearEdit()
+                                target = file
+                                focus = number
+                                editingFile = true
+                            }, close: {
+                                browsing = false
+                                composerFocused = true
+                            })
+                            .id(root).background(palette.canvas)
+                        } else if showingChanges {
                             WorkingChanges(root: root) { showingChanges = false }.id(root)
                         } else if let selection {
                             threadSelection(selection).frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.canvas)
@@ -2573,10 +2586,10 @@ private struct Workspace: View {
                     }
             }
         }
-        .windowDismissBehavior(busy || reviewing || selection != nil || hasUnsavedWork() ? .disabled : .automatic)
+        .windowDismissBehavior(busy || reviewing || selection != nil || localFile != nil || hasUnsavedWork() ? .disabled : .automatic)
         .onAppear {
-            quit.pending = { [change = $change, restored = $restored, local = $localFile] in
-                change.wrappedValue != nil || restored.wrappedValue != nil || local.wrappedValue != nil
+            quit.pending = { [change = $change, local = $localFile] in
+                change.wrappedValue != nil || local.wrappedValue != nil
             }
             quit.reviewWorkspace = { reviewLeave(for: nil) }
             if root.isEmpty && !lastProject.isEmpty { load(lastProject) }
@@ -2666,20 +2679,6 @@ private struct Workspace: View {
                 PlanComparison(root: root, file: file, revision: revision, cargoCheck: plan["cargoCheck"], swiftCheck: plan["swiftCheck"]) { details in
                     check = CheckRequest(details: details, file: file, originalRequest: nil)
                 }
-            }
-        }
-        .sheet(isPresented: $browsing, onDismiss: {
-            if let restored { change = restored; self.restored = nil }
-        }) {
-            FileBrowser(root: root, original: $localFile, review: { fields in
-                presentLocalReview(fields, afterDismiss: true)
-                localFile = nil
-                browsing = false
-            }, add: addEvidence) { file, number in
-                clearEdit()
-                target = file
-                focus = number
-                editingFile = true
             }
         }
         .sheet(item: $evidence) { selection in

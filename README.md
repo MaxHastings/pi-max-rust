@@ -11,10 +11,10 @@ The script links the Rust library to the Mac window and signs the bundle locally
 Use a disposable copy of a trusted project while testing the alpha.
 
 To edit a file without contacting a model, open a folder and press **⌘P**.
-Choose **List project paths**, filter by name or abbreviation and open a
-file. **Edit locally** lets you change the text and review the diff before
-applying. You can also revise a model proposal in this editor. Earlier
-checks stay with the previous version.
+Type a name or abbreviation and press Return to open the first match.
+Only the selected file is opened. **Edit locally** lets you change the text
+and review the diff before applying. You can also revise a model proposal
+in this editor. Earlier checks stay with the previous version.
 
 With a model configured, start in the conversation.
 

@@ -7,7 +7,7 @@ struct FileBrowser: View {
     @EnvironmentObject private var quit: ReviewQuit
     let add: (String, [String]) -> Void
     let edit: (String, String) -> Void
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
     @FocusState private var filtering: Bool
     @State private var browser = ""
     @State private var folder = ""
@@ -20,11 +20,17 @@ struct FileBrowser: View {
     @State private var find = ""
     @State private var error = ""
     @State private var reading = false
+    @State private var matched: String?
+    @State private var submitted: String?
 
     private func list() {
         guard !reading else { return }
         let input = ["op":"browse_list", "root":root, "folder":folder, "query":query]
         reading = true
+        browser = ""
+        matched = nil
+        submitted = nil
+        count = ""
         error = ""
         page = [:]
         index = ""
@@ -33,18 +39,20 @@ struct FileBrowser: View {
             let response = await Task.detached { call(input) }.value
             reading = false
             browser = response["browser"] ?? ""
-            update(response)
-            filtering = true
+            if browser.isEmpty || input["query"] == query { update(response) }
         }
     }
 
     private func update(_ response: Fields) {
+        matched = query
         error = response["error"] ?? ""
         count = response["count"] ?? ""
         if let raw = response["matches"],
            let rows = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)) {
             results = rows.filter { $0.count == 2 }
         }
+        if submitted == query, let first = results.first { show("1", opening: first[0]) }
+        submitted = nil
     }
 
     private func show(_ number: String, opening: String? = nil, term: String = "") {
@@ -66,16 +74,29 @@ struct FileBrowser: View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("Filter by path or words", text: $query)
                 .accessibilityLabel("Search project paths").focused($filtering)
-                .onSubmit { if let first = results.first { show("1", opening: first[0]) } }
-                .onChange(of: query) { results = []; count = "" }
-                .task(id: query) {
-                    guard !browser.isEmpty else { return }
-                    let input = ["op":"browse_search", "root":root, "browser":browser, "query":query]
-                    do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
-                    let response = await Task.detached { call(input) }.value
-                    if !Task.isCancelled && input["browser"] == browser { update(response) }
+                .onSubmit {
+                    if reading || matched != query { submitted = query }
+                    else if let first = results.first { show("1", opening: first[0]) }
                 }
-            Text("Showing \(results.count) of \(count) paths").font(.caption).foregroundStyle(.secondary)
+                .onChange(of: query) {
+                    matched = nil
+                    results = []
+                    count = ""
+                    if submitted != query { submitted = nil }
+                }
+                .task(id: [browser, query]) {
+                    guard !browser.isEmpty, matched != query else { return }
+                    let input = ["op":"browse_search", "root":root, "browser":browser, "query":query]
+                    do { try await Task.sleep(for: .milliseconds(55)) } catch { return }
+                    let response = await Task.detached { call(input) }.value
+                    if !Task.isCancelled && input["browser"] == browser && input["query"] == query { update(response) }
+                }
+            if reading {
+                ProgressView("Listing paths…").controlSize(.small)
+            } else if !count.isEmpty {
+                Text(count == "0" ? "No matching files" : "Showing \(results.count) of \(count) paths")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(results, id: \.self) { row in
@@ -119,7 +140,7 @@ struct FileBrowser: View {
                 }
                 HStack {
                     if modelConfigured, let excerpt = page["excerpt"] {
-                        Button("Add nearby lines to draft") { add(excerpt, [file]); dismiss() }
+                        Button("Add nearby lines to draft") { add(excerpt, [file]); close() }
                             .disabled(excerpt.utf16.count > 16_000)
                             .help("Add the marked line and up to four lines on each side. Nothing is sent.")
                     }
@@ -130,7 +151,7 @@ struct FileBrowser: View {
                         original = result["original"]
                     }
                     if modelConfigured {
-                        Button("Ask to edit line " + focus) { edit(file, focus); dismiss() }
+                        Button("Ask to edit line " + focus) { edit(file, focus); close() }
                             .help("Prepare an edit request. Review reads the file again.")
                     }
                 }
@@ -142,7 +163,7 @@ struct FileBrowser: View {
     }
 
     var body: some View {
-        Group {
+        VStack {
             if let original, let file = page["file"] {
                 LocalEditor(path: file,
                             request: ["op":"browse_review", "root":root, "browser":browser, "index":index],
@@ -150,7 +171,12 @@ struct FileBrowser: View {
             } else {
                 browserPane
             }
-        }.onChange(of: quit.request) {
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            filtering = true
+            list()
+        }
+        .onChange(of: quit.request) {
             if original != nil { quit.requireReview() }
         }.onDisappear {
             original = nil
@@ -162,33 +188,26 @@ struct FileBrowser: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Find files").font(.title2.bold())
+                Text(verbatim: URL(fileURLWithPath: root).lastPathComponent)
+                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(root)
                 Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                TextField("Optional subfolder", text: $folder)
+                    .accessibilityLabel("Browse folder").frame(width: 155).onSubmit(list)
+                Button("Refresh paths", action: list).disabled(reading)
+                Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(reading)
             }
-            Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
-            if browser.isEmpty {
-                Text("List names and sizes locally in this folder and its subfolders. Skip hidden files, links, common build folders, empty files and files over 512 KiB. Choose a path to read its contents.")
-                HStack {
-                    TextField("Optional subfolder", text: $folder).accessibilityLabel("Browse folder").onSubmit(list)
-                    Button("List project paths", action: list).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-                }
-                if reading { ProgressView("Listing paths…") }
-                Spacer()
+            HStack(spacing: 14) {
+                paths
+                Divider()
+                document
+            }
+            if !error.isEmpty {
+                Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
             } else {
-                HStack {
-                    Text("Local snapshot · Files may change on disk. Nothing is sent.").font(.callout)
-                    Spacer()
-                    Button("Refresh paths", action: list)
-                }
-                HStack(spacing: 14) {
-                    paths
-                    Divider()
-                    document
-                }
+                Text("Local snapshot · Choose a path to read its contents. Nothing is sent.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
-        }.padding(20).frame(width: 860, height: browser.isEmpty ? 245 : 590)
-            .disabled(reading).interactiveDismissDisabled(reading)
+        }.padding(20)
     }
 }
 
@@ -231,7 +250,7 @@ struct LocalEditor: View {
                 Button("Review my changes", action: preview)
                     .disabled(text.utf8.elementsEqual(original.utf8)).buttonStyle(.borderedProminent)
             }
-        }.padding(22).frame(width: 820, height: 595)
+        }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity)
             .interactiveDismissDisabled()
             .onAppear { text = original }
     }
