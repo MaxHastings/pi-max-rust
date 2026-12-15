@@ -547,6 +547,9 @@ is 1,800 tokens, or 3,600 with a current read. If the provider cuts off
 a reply at its output limit, the next draft requests with a current read
 allow up to 6,000 tokens until the next accepted edit. Native discards the
 incomplete reply and validates each complete object before acting on it.
+Native reads up to 4 MiB per stream, including repeated provider
+metadata. The total answer text and any single event must each fit in
+1 MiB.
 
 The current request repeats the approved task after the file excerpts.
 Nested reads of the same version share one excerpt. When a read adds

@@ -53,8 +53,8 @@ use serde_json::{json, Value};
 
 use crate::proposal::ProposalError;
 
-/// Largest response body accepted, in bytes. A larger body is rejected unread,
-/// so a broken or hostile endpoint cannot grow memory without bound.
+/// Largest non-streaming body or accumulated streaming answer, in bytes.
+/// Stream framing has a separate bounded allowance.
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Total budget for one request, including the response body.

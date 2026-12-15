@@ -123,36 +123,46 @@ fn provider_error(error: &Value) -> Failure {
     })
 }
 
+// Streaming repeats metadata per token. Bound that overhead separately
+// while keeping the existing cap on each event and on all visible text.
+const MAX_STREAM_BYTES: usize = 4 * MAX_RESPONSE_BYTES;
+
 fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<String, Failure> {
     let bad = || failure("The chat stream had an unexpected format. The reply was discarded.");
     let incomplete =
         || interrupted("The stream ended without confirming completion. The reply was discarded.");
     let mut reply = String::new();
     let mut stopped = false;
-    let mut reader = BufReader::new(input.take(MAX_RESPONSE_BYTES as u64 + 1));
+    let mut reader = BufReader::new(input.take(MAX_STREAM_BYTES as u64 + 1));
     let mut size = 0;
     let mut line = String::new();
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| match e.kind() {
-            std::io::ErrorKind::InvalidData => failure(BODY_UNREADABLE),
-            std::io::ErrorKind::TimedOut => interrupted(TIMED_OUT),
-            _ if matches!(
-                e.get_ref()
-                    .and_then(|inner| inner.downcast_ref::<ureq::Error>()),
-                Some(ureq::Error::Timeout(_))
-            ) =>
-            {
-                interrupted(TIMED_OUT)
-            }
-            _ => interrupted(BODY_UNREADABLE),
-        })?;
+        let n = reader
+            .by_ref()
+            .take(MAX_RESPONSE_BYTES as u64 + 1)
+            .read_line(&mut line)
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidData => failure(BODY_UNREADABLE),
+                std::io::ErrorKind::TimedOut => interrupted(TIMED_OUT),
+                _ if matches!(
+                    e.get_ref()
+                        .and_then(|inner| inner.downcast_ref::<ureq::Error>()),
+                    Some(ureq::Error::Timeout(_))
+                ) =>
+                {
+                    interrupted(TIMED_OUT)
+                }
+                _ => interrupted(BODY_UNREADABLE),
+            })?;
         if n == 0 {
             return Err(incomplete());
         }
         size += n;
-        if size > MAX_RESPONSE_BYTES {
-            return Err(failure(RESPONSE_TOO_LARGE));
+        if n > MAX_RESPONSE_BYTES || size > MAX_STREAM_BYTES {
+            return Err(failure(
+                "The provider’s event stream exceeded the size limit. The reply was discarded.",
+            ));
         }
         let line = line.trim_end();
         if line.is_empty() || line.starts_with(':') {
@@ -213,6 +223,9 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
         if let Some(content) = delta.get("content").filter(|v| !v.is_null()) {
             let text = content.as_str().ok_or_else(bad)?;
             if !text.is_empty() {
+                if reply.len() + text.len() > MAX_RESPONSE_BYTES {
+                    return Err(failure(RESPONSE_TOO_LARGE));
+                }
                 reply.push_str(text);
                 if !update(text) {
                     return Err(bad());
@@ -422,6 +435,65 @@ mod tests {
             assert!(message.contains(detail), "{message}");
             assert!(!message.contains("sensitive"));
         }
+    }
+
+    #[test]
+    fn a_long_draft_stream_can_carry_more_metadata_than_text() {
+        // A provider can send one event per token, repeating identifiers
+        // and other fields thousands of times for a small patch.
+        let part = chunk(
+            json!({"content":"x", "ignored":"m".repeat(160)}),
+            Value::Null,
+        );
+        let events = part.repeat(6000);
+        assert!(events.len() > MAX_RESPONSE_BYTES);
+        let end = chunk(json!({}), json!("stop")) + "data: [DONE]\n";
+        let data = events.clone() + &end;
+        let mut shown = 0;
+        let reply = decode(data.as_bytes(), |s| {
+            shown += s.len();
+            true
+        })
+        .unwrap();
+        assert_eq!(shown, 6000);
+        assert_eq!(reply, "x".repeat(6000));
+        let cut = events + &chunk(json!({}), json!("length"));
+        assert!(matches!(
+            decode(cut.as_bytes(), |_| true),
+            Err(Failure::OutputLimit)
+        ));
+    }
+
+    #[test]
+    fn stream_limits_are_independent_and_do_not_forward_overflow() {
+        let end = chunk(json!({}), json!("stop")) + "data: [DONE]\n";
+        let comment = ":".repeat(MAX_RESPONSE_BYTES) + "\n";
+        let many = (":".repeat(1023) + "\n").repeat(MAX_STREAM_BYTES / 1024);
+        for prefix in [comment, many] {
+            let valid = chunk(json!({"content":"late"}), Value::Null);
+            let data = prefix + &valid + &end;
+            let err = decode(data.as_bytes(), |s| panic!("unexpected text {s}")).unwrap_err();
+            assert!(err.to_string().contains("event stream"));
+        }
+        let half = chunk(
+            json!({"content":"a".repeat(MAX_RESPONSE_BYTES / 2)}),
+            Value::Null,
+        );
+        let at_limit = half.repeat(2);
+        let complete = at_limit.clone() + &end;
+        assert_eq!(
+            decode(complete.as_bytes(), |_| true).unwrap().len(),
+            MAX_RESPONSE_BYTES
+        );
+        let overflow = at_limit + &chunk(json!({"content":"x"}), Value::Null) + &end;
+        let mut shown = 0;
+        let err = decode(overflow.as_bytes(), |s| {
+            shown += s.len();
+            true
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains(RESPONSE_TOO_LARGE));
+        assert_eq!(shown, MAX_RESPONSE_BYTES);
     }
 
     #[test]
