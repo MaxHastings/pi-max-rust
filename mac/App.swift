@@ -247,17 +247,18 @@ private struct ReviewEditor: View {
     @ViewBuilder private var content: some View {
         if let request = testing {
             CheckSheet(request: request, canContinueTask: !local, back: { testing = nil }) { outcome in
-                if let warning = outcome.warning { checkWarning = warning.isEmpty ? nil : warning }
-                // A launch or polling problem cannot stand in for a completed
-                // check or erase an earlier result on the same proposal.
-                if outcome.progress != nil {
-                    if request.details["suite"] == "swift" { swiftResult = outcome.record }
-                    else { cargoResult = outcome.record }
-                    checkProblem = ""
-                } else {
-                    checkProblem = outcome.record
+                for receipt in [outcome.earlier, outcome.latest].compactMap({ $0 }) {
+                    if let warning = receipt.warning { checkWarning = warning.isEmpty ? nil : warning }
+                    // A launch or polling problem cannot erase an earlier result.
+                    if receipt.progress != nil {
+                        if receipt.swift { swiftResult = receipt.record }
+                        else { cargoResult = receipt.record }
+                        checkProblem = ""
+                    } else {
+                        checkProblem = receipt.record
+                    }
+                    recordCheck(receipt.record, receipt.progress)
                 }
-                recordCheck(outcome.record, outcome.progress)
                 if let excerpt = outcome.excerpt {
                     if note.isEmpty { note = "Please fix the failed proposal check." }
                     checkExcerpt = excerpt
@@ -420,8 +421,16 @@ private struct ReviewEditor: View {
             if failure == nil { Text(checkInputs).font(.caption).foregroundStyle(.secondary) }
             if separateChecks && failure == nil {
                 HStack {
-                    checkButton(swift: false)
-                    checkButton(swift: true)
+                    Button("Check both…") {
+                        let result = call(["op":"check_preview", "proposalId":fields["review"] ?? "",
+                                           "suite":requestedCheck == "library" ? "library" : "project", "both":"yes"])
+                        if let error = result["error"] { checkProblem = error }
+                        else { testing = CheckRequest(details: result, file: nil, originalRequest: nil) }
+                    }
+                    Menu("Check one") {
+                        checkButton(swift: false)
+                        checkButton(swift: true)
+                    }.fixedSize()
                     Text("Separate copies. Neither links the app.").font(.caption)
                 }
             }
@@ -1172,11 +1181,12 @@ private struct Workspace: View {
     private func investigate(_ request: InvestigationSheet.Request, replacing: Bool = false, reviewObjective: String? = nil) {
         send(request.prompt, scope: request.scope, taskOutput: request.output,
              taskPlan: request.planRevision, correction: replacing ? request.question : nil,
-             retryInterrupted: request.retryInterrupted, reviewObjective: reviewObjective)
+             retryInterrupted: request.retryInterrupted, reviewObjective: reviewObjective, previewPair: request.previewPair)
     }
 
     private func send(_ prompt: String, scope: String = "", taskOutput: String = "", taskPlan: String? = nil,
-                      correction: String? = nil, retryInterrupted: Bool = false, reviewObjective: String? = nil) {
+                      correction: String? = nil, retryInterrupted: Bool = false, reviewObjective: String? = nil,
+                      previewPair: Bool? = nil) {
         let question = request?["question"]
         request = nil
         let typed = reviewObjective != nil || ["Ask", "Discuss", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
@@ -1234,6 +1244,7 @@ private struct Workspace: View {
             }
             turns[index].unusedReply = result["unusedReply"]
             if let failure = result["error"] {
+                turns[index].savedRetry?.previewPair = previewPair
                 if reviewObjective == nil && action != "Task" && (typed || question != nil) && answer.isEmpty {
                     answer = message
                     if action == "Investigate" { newQuestion = true }
@@ -1547,8 +1558,11 @@ private struct Workspace: View {
                                     }
                                     if !active && turn.appliedFile == nil && turn.reviewObjective == nil {
                                         if let retry = turn.savedRetry {
-                                            Button("Retry task…") {
-                                                investigation = InvestigationDraft(text: retry.task.goal, task: true, saved: retry)
+                                            let refresh = retry.previewPair != nil
+                                            let count = retry.task.paths.count
+                                            Button(refresh ? "Review retry · read \(count) local \(count == 1 ? "file" : "files")" : "Retry task…") {
+                                                investigation = InvestigationDraft(text: retry.task.goal, task: true,
+                                                    iterative: true, previewSameFiles: refresh, saved: retry)
                                             }.disabled(busy || editingFile || !answer.isEmpty)
                                         }
                                         if let key = turn.taskEvidence, turn.id == latestTask {
@@ -2359,9 +2373,9 @@ private struct Workspace: View {
                 CheckSheet(request: request) { outcome in
                     comparingFile = false
                     check = nil
-                    turns.append(Turn(label: "Local check", message: outcome.record,
+                    turns.append(Turn(label: "Local check", message: outcome.latest.record,
                                       taskOutput: outcome.keepExcerpt ? (outcome.excerpt ?? "") : "",
-                                      appliedFile: request.file, changeId: request.details["changeId"], progress: outcome.progress,
+                                      appliedFile: request.file, changeId: request.details["changeId"], progress: outcome.latest.progress,
                                       originalRequest: request.originalRequest))
                     if let output = outcome.excerpt { correct(request.file ?? "", output: output, originalRequest: request.originalRequest, changeId: request.details["changeId"]) }
                 }

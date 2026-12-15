@@ -137,6 +137,9 @@ struct InvestigationSheet: View {
     struct Saved {
         let task: SavedTask
         let source: Fields
+        // Only a failed live request with no other attachments can go
+        // straight back to preview. Never written into a saved thread.
+        var previewPair: Bool?
 
         init(task: SavedTask, revision: String, entry: Int) {
             self.task = task
@@ -174,14 +177,19 @@ struct InvestigationSheet: View {
         let output: String
         let planRevision: String?
         let retryInterrupted: Bool
+        let previewPair: Bool?
     }
     let begin: (Request) -> Void
     @State private var retryInterrupted = false
     @State private var choosingTargets = false
 
     private func start(_ prompt: String, _ scope: String, retry: Bool = false) {
+        let plainTask = review["iterative"] == "yes" && review["newSource"] == nil &&
+            output.isEmpty && planRevision == nil && !carry && !fixingTask &&
+            history == nil && replacement == nil
         begin(Request(prompt: prompt, scope: scope, question: question, output: output,
-                      planRevision: planRevision, retryInterrupted: retry))
+                      planRevision: planRevision, retryInterrupted: retry,
+                      previewPair: plainTask ? review["allowRelated"] == "yes" : nil))
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -530,7 +538,10 @@ struct InvestigationSheet: View {
         content.onAppear {
             guard !opened else { return }
             opened = true
-            if previewSameFiles, let scope = previousScope {
+            if previewSameFiles, let saved, let paired = saved.previewPair, saved.source["liveRetry"] != nil {
+                related = paired
+                read()
+            } else if previewSameFiles, let scope = previousScope {
                 let prior = call(["op":"task_files", "scope":scope])
                 if let problem = prior["error"] { error = problem; return }
                 related = fromSuggestion || replacement?.paired == true || prior["allowRelated"] == "yes"
@@ -641,7 +652,7 @@ struct InvestigationSheet: View {
 
     private var simplePreview: Bool {
         !adding && review["prompt"] != nil && history == nil && !carry && replacement == nil &&
-            output.isEmpty && !fixingTask && planRevision == nil && saved == nil &&
+            output.isEmpty && !fixingTask && planRevision == nil && (saved == nil || saved?.previewPair != nil) &&
             review["targetNames"] == nil && review["newSource"] == nil &&
             (review["iterative"] == "yes" || review["draftScope"] == nil)
     }

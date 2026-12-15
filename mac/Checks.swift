@@ -7,15 +7,21 @@ struct CheckRequest: Identifiable {
     let originalRequest: String?
 }
 
-struct CheckOutcome {
+struct CheckReceipt {
     let record: String
-    let excerpt: String?
-    let reviewTaskFix: Bool
+    let swift: Bool
     let progress: String?
-    let keepExcerpt: Bool
     // No completion leaves prior warnings in place. A completed check
     // returns the full set of remaining failures, possibly empty.
     let warning: String?
+}
+
+struct CheckOutcome {
+    let earlier: CheckReceipt?
+    let latest: CheckReceipt
+    let excerpt: String?
+    let reviewTaskFix: Bool
+    let keepExcerpt: Bool
 }
 
 struct CheckSheet: View {
@@ -25,7 +31,11 @@ struct CheckSheet: View {
     let finish: (CheckOutcome) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var running = false
-    @State private var result: Fields = [:]
+    @State private var current: Fields = [:]
+    @State private var cargo: Fields?
+    @State private var firstReceipt: CheckReceipt?
+    @State private var viewingCargo = false
+    private var result: Fields { viewingCargo ? cargo ?? current : current }
     @State private var excerpt = ""
     @State private var remainingLines: [Substring] = []
 
@@ -55,7 +65,14 @@ struct CheckSheet: View {
     @State private var completed: Date?
 
     @State private var selection: Fields?
-    private var details: Fields { selection ?? request.details }
+    private var preview: Fields { selection ?? request.details }
+    private var paired: Bool { preview["both"] == "yes" }
+    private var swiftDetails: Fields? {
+        guard let raw = preview["swiftCheck"] else { return nil }
+        return try? JSONDecoder().decode(Fields.self, from: Data(raw.utf8))
+    }
+    private var latestDetails: Fields { cargo == nil ? preview : swiftDetails ?? [:] }
+    private var details: Fields { viewingCargo ? preview : latestDetails }
     private var swiftCheck: Bool { details["suite"] == "swift" }
     private var proposal: Bool { details["proposalId"] != nil }
     private var suite: Binding<String> {
@@ -65,7 +82,7 @@ struct CheckSheet: View {
             input["suite"] = choice
             let preview = call(input)
             if let error = preview["error"] {
-                result = ["status": "No check ran. " + error]
+                current = ["status": "No check ran. " + error]
             } else {
                 selection = preview
             }
@@ -76,7 +93,7 @@ struct CheckSheet: View {
         proposal ? [details["command"], result["status"], excerpt].compactMap { $0 }.joined(separator: "\n") : excerpt
     }
 
-    private func close(attach: Bool = false, reviewTaskFix: Bool = false) {
+    private func receipt(_ result: Fields, _ details: Fields, _ completed: Date?) -> CheckReceipt {
         let status = [result["status"], result["summary"], result["link"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         // Only a confirmed command exit has a bounded status independent of
         // project output. Setup and polling errors can contain private paths.
@@ -88,9 +105,14 @@ struct CheckSheet: View {
             progress = nil
         }
         let record = completed == nil ? status : (details["command"] ?? "") + "\n" + status
-        finish(CheckOutcome(record: record, excerpt: attach ? attachment : nil,
-                            reviewTaskFix: reviewTaskFix, progress: progress,
-                            keepExcerpt: keepExcerpt && attach, warning: result["checkWarning"]))
+        return CheckReceipt(record: record, swift: details["suite"] == "swift",
+                            progress: progress, warning: result["checkWarning"])
+    }
+
+    private func close(attach: Bool = false, reviewTaskFix: Bool = false) {
+        finish(CheckOutcome(earlier: firstReceipt, latest: receipt(current, latestDetails, completed),
+                            excerpt: attach ? attachment : nil, reviewTaskFix: reviewTaskFix,
+                            keepExcerpt: keepExcerpt && attach))
     }
 
     private func start() {
@@ -101,7 +123,7 @@ struct CheckSheet: View {
             let status = started["launch"] == "refused"
                 ? "No check ran."
                 : "Launch unconfirmed. The check may be running."
-            result = ["status": status + " " + (started["error"] ?? "")]
+            current = ["status": status + " " + (started["error"] ?? "")]
             return
         }
         running = true
@@ -111,20 +133,49 @@ struct CheckSheet: View {
                 let update = call(["op": stop ? "check_stop" : "check_poll"])
                 stop = false
                 if let error = update["error"] {
-                    result = ["status": "Check started, then status was lost. It may still be running. " + error]
+                    current = ["status": "Check started, then status was lost. It may still be running. " + error]
                     running = false
                     return
                 }
-                result = update
+                if update["swiftStarted"] == "yes" {
+                    firstReceipt = receipt(update, preview, .now)
+                    cargo = update
+                    current = ["status":"Starting Swift type check…"]
+                    continue
+                }
+                current = update
                 running = update["done"] != "true"
-                if !running { completed = .now }
+                if !running {
+                    completed = .now
+                    if paired && cargo == nil {
+                        current["link"] = (update["link"] ?? "") + "\nSwift skipped. Review the checks again."
+                    }
+                    viewingCargo = cargo?["failed"] == "true" && update["failed"] != "true"
+                }
             }
         }
     }
 
+    private func inputs(_ check: Fields) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: check["candidateFile"] ?? "").fontWeight(.semibold)
+            ScrollView {
+                Text(verbatim: check["inputs"] ?? "").font(.callout.monospaced()).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.background(.background)
+        }
+    }
+
+    private var startLabel: String {
+        if paired { return "Keep copies and run both" }
+        if swiftCheck { return "Keep copy and type-check" }
+        if proposal { return "Keep copy and run tests" }
+        return details["suite"] == "project" ? "Run project tests" : "Run library tests"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(swiftCheck ? "Type-check a proposal copy" : proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
+            Text(paired ? "Check both drafts" : swiftCheck ? "Type-check a proposal copy" : proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
             if result.isEmpty && !running && !swiftCheck {
                 Picker("Tests", selection: suite) {
                     Text("Library only").tag("library")
@@ -135,7 +186,17 @@ struct CheckSheet: View {
                     : "Only library unit tests. Integration and documentation tests are excluded.")
                     .foregroundStyle(.secondary)
             }
-            Text(verbatim: details["root"] ?? "").textSelection(.enabled)
+            if let cargo {
+                Text(verbatim: "Cargo · " + (cargo["status"] ?? "") + "\nSwift · " + (current["status"] ?? "")).fontWeight(.medium)
+                if !running {
+                    Picker("Output", selection: $viewingCargo) {
+                        Text("Cargo output").tag(true)
+                        Text("Swift output").tag(false)
+                    }.pickerStyle(.segmented).disabled(!excerpt.isEmpty)
+                }
+            } else {
+                Text(verbatim: details["root"] ?? "").textSelection(.enabled)
+            }
             Text(verbatim: details["command"] ?? "").font(.body.monospaced()).textSelection(.enabled)
             Divider()
             if result.isEmpty && !running {
@@ -143,7 +204,20 @@ struct CheckSheet: View {
                     let source = details["planRevision"] == "" ? "Applied edit" : "Saved fingerprint"
                     Text(verbatim: source + " · " + file + " matched at preview. Native compares it again before launch and after Cargo exits.")
                 }
-                if let inputs = details["inputs"], let file = details["candidateFile"] {
+                if paired {
+                    if let swiftDetails {
+                        Text(verbatim: swiftDetails["command"] ?? "").font(.body.monospaced()).textSelection(.enabled)
+                        Text("Run Cargo once, then type-check Swift once, even if tests fail. Separate copies with the listed inputs. No linking or app launch.").fontWeight(.medium)
+                        HStack(alignment: .top) {
+                            inputs(details)
+                            inputs(swiftDetails)
+                        }.frame(minHeight: 72)
+                        Text("Only run trusted code. Build scripts, dependencies, tests and Xcode macro helpers can execute. Each sandbox can read its copy, system tools and Xcode. Cargo also reads stable Rust and cached packages. Swift runs without a nested plugin sandbox. Network and writes to either copy or the project are blocked.")
+                        Text("Both copies and build files stay in private temporary storage, even on failure. Nothing goes to Qwen.").bold()
+                    } else {
+                        Text("Missing Swift inputs. Cancel and review both checks again.").foregroundStyle(.red)
+                    }
+                } else if let inputs = details["inputs"], let file = details["candidateFile"] {
                     Text(verbatim: "Copy the listed inputs with proposed changes to\n" + file).bold()
                     ScrollView {
                         Text(verbatim: inputs).font(.callout.monospaced()).textSelection(.enabled)
@@ -166,13 +240,15 @@ struct CheckSheet: View {
                         _ = call(["op": "check_cancel"])
                         if let back { back() } else { dismiss() }
                     }
-                    Button(swiftCheck ? "Keep copy and type-check" : proposal ? "Keep copy and run tests" : details["suite"] == "project" ? "Run project tests" : "Run library tests", action: start).buttonStyle(.borderedProminent)
+                    Button(startLabel, action: start).buttonStyle(.borderedProminent)
+                        .disabled(paired && swiftDetails == nil)
                 }
             } else {
                 HStack {
                     if running { ProgressView().controlSize(.small) }
-                    Text(verbatim: result["status"] ?? "Starting…").bold()
+                    if cargo == nil { Text(verbatim: result["status"] ?? "Starting…").bold() }
                 }
+                if let problem = result["swiftSkipped"] { Text(verbatim: problem).foregroundStyle(.orange) }
                 if let summary = result["summary"], !summary.isEmpty {
                     Text(verbatim: summary).textSelection(.enabled)
                 }
@@ -201,7 +277,7 @@ struct CheckSheet: View {
                 HStack {
                     Spacer()
                     if running {
-                        Button(swiftCheck ? "Stop check" : "Stop Cargo") { stop = true }.disabled(stop)
+                        Button(paired ? "Stop checks" : swiftCheck ? "Stop check" : "Stop Cargo") { stop = true }.disabled(stop)
                     } else {
                         Button("Close") { close() }
                         if modelConfigured, result["failed"] == "true", let output = result["excerptSource"], !output.isEmpty {

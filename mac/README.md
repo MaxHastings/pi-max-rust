@@ -520,7 +520,10 @@ may still be wrong. **Retry task** reopens the wording and original list
 of files in the same thread, even after working on a later task. Check the
 list, read current files locally, and review before sharing. Earlier edit
 limits still apply. The retry starts without earlier turns, plan, check
-output or permission to create files. Use **Create task** to choose a
+output or permission to create files. After a failed live task without
+attachments, **Review retry** reads the same paths locally and goes
+straight to a fresh preview with the earlier draft limit. Check the
+scope before starting. Change request lets you edit it. Use **Create task** to choose a
 different scope. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.
 
@@ -676,6 +679,19 @@ copy check, Apply names the missing test or Swift type-check result.
 A local syntax parse does not count. Errors starting a check or losing
 its status cannot clear an earlier result. Warnings about a failed check
 or a syntax error take priority on the button.
+
+### Paired Rust and Swift proposals
+
+**Check both** shows the Cargo suite and the Swift command with both
+input lists. **Keep copies and run both** approves one Cargo run followed
+by one Swift type check of the same proposal, even if tests fail. Each
+uses its own retained copy and sandbox as described below. Native checks
+both input sets again before each launch. Stop, a change in either set
+or losing the first check's status cancels the remaining launch.
+
+Review both outcomes and choose which log to inspect. A correction can
+include an excerpt from that log only. Use **Check one** for either
+individual preview. Neither check links or launches the app.
 
 ### Swift proposals
 

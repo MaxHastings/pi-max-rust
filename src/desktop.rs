@@ -327,9 +327,32 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if !matches!(op, "check_poll" | "check_stop") {
             return Err("A check is running.".into());
         }
-        let (done, progress) = run.poll(op == "check_stop", review.as_mut())?;
+        let mut queued = run.queued.take();
+        if op == "check_stop" {
+            queued = None;
+        }
+        let (done, mut progress) = run.poll(op == "check_stop", review.as_mut())?;
         if done {
-            state.check = None;
+            *check = None;
+            if let Some(approved) = queued {
+                let next = review
+                    .as_ref()
+                    .ok_or_else(|| "Proposal unavailable.".to_string())
+                    .and_then(|review| check::next_check(review, &home, &approved))
+                    .and_then(|swift| {
+                        let consent = swift.consent();
+                        check::Run::start(swift, &consent)
+                    });
+                match next {
+                    Ok(run) => {
+                        *check = Some(run);
+                        progress["swiftStarted"] = json!("yes");
+                    }
+                    Err(error) => progress["swiftSkipped"] = json!(error),
+                }
+            }
+        } else {
+            run.queued = queued;
         }
         return Ok(progress);
     }
@@ -517,6 +540,24 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 .is_none_or(|preview| preview["proposalId"] != input["proposalId"])
         {
             return Err("Review this check first.".into());
+        }
+        if input["both"] == "yes" {
+            let review = state.review.as_ref().ok_or("No proposal to check.")?;
+            let (cargo, _, details) =
+                check::pair(review, field("proposalId")?, field("suite")?, &home)?;
+            if op == "check_preview" {
+                state.check_preview = Some(details.clone());
+                return Ok(details);
+            }
+            if check_preview.as_ref() != Some(&details)
+                || input["swiftCheck"] != details["swiftCheck"]
+            {
+                return Err("Check inputs changed. Review both checks again.".into());
+            }
+            let mut run = check::Run::start(cargo, input)?;
+            run.queued = Some(details);
+            state.check = Some(run);
+            return Ok(json!({"launch":"started"}));
         }
         let check = if let Some(id) = input["proposalId"].as_str() {
             let review = state.review.as_ref().ok_or("No proposal to test.")?;

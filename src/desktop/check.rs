@@ -371,6 +371,7 @@ impl Check {
         });
         Ok(Run {
             child,
+            queued: None,
             swift,
             output,
             scratch: folder,
@@ -494,12 +495,46 @@ impl CheckedInputs {
 
 pub(super) struct Run {
     child: Child,
+    // The first child owns the one-shot approval. Stop, lost status
+    // and dropping that child all expire the second launch.
+    pub(super) queued: Option<Value>,
     swift: bool,
     output: Arc<Mutex<Output>>,
     scratch: PathBuf,
     candidate: Option<Candidate>,
     root: PathBuf,
     reference: Option<Reference>,
+}
+
+// Use the same two manifests and launch checks as independent previews.
+// Neither the model nor a client-supplied path selects an executable.
+pub(super) fn pair(
+    review: &Review,
+    id: &str,
+    suite: &str,
+    home: &Path,
+) -> Result<(Check, Check, Value), String> {
+    Suite::parse(suite)?;
+    if !review.separate_checks() {
+        return Err("Choose a Rust and Swift proposal first.".into());
+    }
+    let cargo = review.test_copy(id, home, suite)?;
+    let swift = review.test_copy(id, home, "swift")?;
+    let mut details = cargo.consent();
+    details["both"] = json!("yes");
+    details["swiftCheck"] = json!(swift.consent().to_string());
+    Ok((cargo, swift, details))
+}
+
+pub(super) fn next_check(review: &Review, home: &Path, approved: &Value) -> Result<Check, String> {
+    let changed = "Check inputs changed. Review both checks again.";
+    let id = approved["proposalId"].as_str().ok_or(changed)?;
+    let suite = approved["suite"].as_str().ok_or(changed)?;
+    let (_, swift, current) = pair(review, id, suite, home)?;
+    if current != *approved {
+        return Err(changed.into());
+    }
+    Ok(swift)
 }
 
 impl Run {
@@ -763,6 +798,53 @@ mod tests {
         assert_eq!(compare().unwrap()["matches"], "false");
         symlink(root.join(file), root.join("src/link.rs")).unwrap();
         assert!(compare().is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn paired_check_revalidates_both_input_sets_before_swift() {
+        use super::super::edit::Edit;
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let root = home.join("project");
+        fs::create_dir_all(home.join(format!(
+            ".rustup/toolchains/stable-{}-apple-darwin",
+            std::env::consts::ARCH
+        )))
+        .unwrap();
+        for kind in ["cache", "index"] {
+            fs::create_dir_all(home.join(".cargo/registry").join(kind).join(REGISTRY)).unwrap();
+        }
+        for dir in ["src", "mac"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("Cargo.toml"), "manifest").unwrap();
+        fs::write(root.join("Cargo.lock"), "first").unwrap();
+        let make = |file| {
+            fs::write(root.join(file), "original").unwrap();
+            Edit::open(&root, file, "goal", "", "")
+                .unwrap()
+                .review(r#"{"first":1,"last":1,"lines":["draft"]}"#)
+                .unwrap()
+        };
+        let review = make("src/lib.rs")
+            .with_related(make("mac/Window.swift"))
+            .unwrap();
+        let id = review.fields()["review"].as_str().unwrap().to_owned();
+        let (_, _, approved) = pair(&review, &id, "project", &home).unwrap();
+        let swift = next_check(&review, &home, &approved).unwrap();
+        assert_eq!(swift.consent()["suite"], "swift");
+        assert_eq!(approved["candidateFile"], "src/lib.rs");
+        assert_eq!(swift.consent()["candidateFile"], "mac/Window.swift");
+        let mut changed = approved.clone();
+        changed["suite"] = json!("library");
+        assert!(next_check(&review, &home, &changed).is_err());
+        fs::write(root.join("Cargo.lock"), "second").unwrap();
+        assert!(next_check(&review, &home, &approved).is_err());
+        let (_, _, current) = pair(&review, &id, "project", &home).unwrap();
+        fs::write(root.join("mac/Other.swift"), "new").unwrap();
+        assert!(next_check(&review, &home, &current).is_err());
     }
 
     #[test]

@@ -976,9 +976,9 @@ impl Review {
         }
     }
 
-    // A Rust and Swift pair needs two independent input sets and grants.
+    // A Rust and Swift pair needs two independent input sets.
     // A same-language pair must still be tested in a single copy.
-    fn separate_checks(&self) -> bool {
+    pub(super) fn separate_checks(&self) -> bool {
         self.related.as_ref().is_some_and(|other| {
             let files = [&self.target.file, &other.target.file];
             files.iter().any(|file| file.ends_with(".swift"))
