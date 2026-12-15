@@ -379,10 +379,16 @@ links and nested files are excluded.
 
 Review the first request and choose file names to inspect the snapshots.
 Cancel discards them. Allow and investigate authorizes the configured model
-to receive the question, names, line counts, selected Rust declaration names
+to receive the question, names, line counts, locations of matching words,
+selected Rust declaration names
 and **any lines in this snapshot** through automatic follow-up requests.
 Use a narrow scope without secrets. This starts a separate investigation.
 Direction, plan, other turns and subsequent changes on disk are excluded.
+
+On mixed-language projects, Native can point Qwen to matches for words
+from your goal across the approved files. The first request shows up to
+eight file numbers with matching words and their first line numbers.
+These hints give Qwen a place to look. It must still inspect the code.
 
 Qwen can search literal text, request numbered lines or end the search.
 Rust answers from memory without command or write access. At most ten
@@ -958,7 +964,7 @@ If the target is unclear, choose Investigate failure in the edit draft.
 Review the task and trim the check output to at most 2,400 bytes. Choose
 folders and extensions, then Read locally. No path in a log grants access.
 Allow and propose can send the reviewed excerpt on every lookup in this
-task. Matching Rust declaration names can use words from the excerpt.
+task. Location and declaration hints can use words from the excerpt.
 A retry needs fresh permission. Draft edit attaches the same excerpt
 to the proposed target. Check the fresh source and remove the attachment
 if needed before reviewing the edit request. Cancel before sharing to

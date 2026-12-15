@@ -779,9 +779,9 @@ struct InvestigationSheet: View {
                     Label(working ? "Read \(reading) and draft \(targets) in memory" : "Read \(reading) to \(task ? "suggest a task" : "answer your question")",
                           systemImage: working ? "pencil.line" : "magnifyingglass")
                         .font(.headline).padding(.top, 5)
-                    Text("Qwen can receive your request, file names, matching declarations and source lines." + (tests.isEmpty ? " No commands or writes." : ""))
+                    Text("Qwen can receive your request, file names, matching words, declarations and source lines." + (tests.isEmpty ? " No commands or writes." : ""))
                 } else {
-                    Text("Qwen can read \(reading). Your request, attachments, names, matching declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
+                    Text("Qwen can read \(reading). Your request, attachments, names, matching words, declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
                 }
                 if working {
                     if let recent = review["recentChange"] {

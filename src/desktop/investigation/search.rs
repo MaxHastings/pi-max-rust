@@ -1,6 +1,77 @@
 //! Match locations guide follow-up reads. Only complete returned source
 //! rows go into Evidence, never file counts or line numbers on their own.
 use serde_json::json;
+use std::collections::HashMap;
+
+// Split snake_case and lowerCamelCase alike. Only words from the user's
+// request and their positions can appear in these navigation hints.
+pub(super) fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .flat_map(|mut word| {
+            std::iter::from_fn(move || {
+                if word.is_empty() {
+                    return None;
+                }
+                let end = word
+                    .as_bytes()
+                    .windows(2)
+                    .position(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+                    .map_or(word.len(), |i| i + 1);
+                let (part, rest) = word.split_at(end);
+                word = rest;
+                Some(part)
+            })
+        })
+}
+
+// A common word in one large file must not crowd out a caller in a
+// different language. Count distinct files, not repeated occurrences.
+type Locations = (usize, Vec<(String, usize)>);
+
+pub(super) fn locations(files: &[(String, String)], question: &str) -> Vec<Locations> {
+    let mut terms = HashMap::new();
+    for word in words(question).filter(|s| (4..=40).contains(&s.len())) {
+        terms.entry(word.to_ascii_lowercase()).or_insert(0usize);
+        if terms.len() == 48 {
+            break;
+        }
+    }
+    if terms.is_empty() {
+        return vec![];
+    }
+    let mut hits = Vec::new();
+    for (index, (_, text)) in files.iter().enumerate() {
+        let mut first = HashMap::new();
+        for (i, line) in text.lines().enumerate() {
+            for word in words(line).filter(|s| (4..=40).contains(&s.len())) {
+                let key = word.to_ascii_lowercase();
+                if let Some(count) = terms.get_mut(&key) {
+                    first.entry(key).or_insert_with(|| {
+                        *count += 1;
+                        i + 1
+                    });
+                }
+            }
+        }
+        if !first.is_empty() {
+            hits.push((index + 1, first.into_iter().collect::<Vec<_>>()));
+        }
+    }
+    for (_, matches) in &mut hits {
+        matches.sort_by(|a, b| (terms[&a.0], a.1, &a.0).cmp(&(terms[&b.0], b.1, &b.0)));
+        matches.truncate(3);
+    }
+    hits.sort_by_key(|(_, matches)| {
+        std::cmp::Reverse(
+            matches
+                .iter()
+                .map(|(word, _)| 1024 / terms[word])
+                .sum::<usize>(),
+        )
+    });
+    hits.truncate(8);
+    hits
+}
 
 pub(super) fn row(path: &str, file: usize, first: bool, n: usize, line: &str) -> String {
     let mut row = String::new();

@@ -681,8 +681,7 @@ impl Snapshot {
     // Give the model a way to start with names actually present in the
     // snapshot. An index hit says nothing about a declaration's behavior.
     fn anchors(&self, question: &str) -> Vec<(usize, String)> {
-        let terms: HashSet<_> = question
-            .split(|c: char| !c.is_alphanumeric())
+        let terms: HashSet<_> = search::words(question)
             .filter(|s| s.len() >= 4)
             .map(str::to_ascii_lowercase)
             .collect();
@@ -703,9 +702,8 @@ impl Snapshot {
                 if entry.len() > 110 {
                     continue;
                 }
-                let name = ident.to_ascii_lowercase();
-                let words: HashSet<_> = name.split(['_', ':']).filter(|s| !s.is_empty()).collect();
-                let matched = words.iter().filter(|&&s| terms.contains(s)).count();
+                let words: HashSet<_> = search::words(ident).map(str::to_ascii_lowercase).collect();
+                let matched = words.intersection(&terms).count();
                 if matched > 0 {
                     // Favor names covered by the question, then more terms
                     // in common. File and line order break ties only.
@@ -774,11 +772,9 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
         let terms = match focus.split_once("\n\nProject direction\n") {
             Some((_, direction)) if self.purpose == Purpose::Discovery => direction.to_owned(),
             Some((objective, direction)) => format!("{objective} {direction}"),
+            None if focus == super::direction::MAINTAIN => String::new(),
             None => focus.to_owned(),
         };
-        let mut anchors =
-            super::syntax::on_parser_stack(|| self.anchors(&format!("{terms} {output}")))
-                .unwrap_or_default();
         let conclusion = if self.purpose != Purpose::Question {
             self.task_result()
         } else {
@@ -817,13 +813,9 @@ Start by reading or searching for the behavior the user describes. Follow it thr
         if prompt.len() > limit {
             return Err("Shorten the question or choose a narrower scope.".into());
         }
-        while !anchors.is_empty() {
-            let hints = format!("\nSelected Rust declaration names matching question or check output words [file number, line and name only]: {}",json!(anchors));
-            if prompt.len() + hints.len() <= limit {
-                prompt.push_str(&hints);
-                break;
-            }
-            anchors.pop();
+        let query = format!("{terms} {output}");
+        if !query.trim().is_empty() {
+            self.add_hints(&query, &mut prompt, limit);
         }
         let mut details = json!({"scope":self.id,"prompt":prompt,"url":super::URL,"model":super::MODEL,
                    "requests": REQUESTS.to_string(), "investigationBytes": INVESTIGATION_BYTES.to_string(), "files":json!(self.files).to_string(),
@@ -837,6 +829,28 @@ Start by reading or searching for the behavior the user describes. Follow it thr
             details["seconds"] = json!(agent::WINDOW.as_secs().to_string());
         }
         Ok(details)
+    }
+
+    fn add_hints(&self, query: &str, prompt: &mut String, limit: usize) {
+        let mut locations = search::locations(&self.files, query);
+        while !locations.is_empty() {
+            let hints = format!("\nPossible starting points across languages [file, [[goal word, first line]]]. Read to verify. These are not evidence: {}", json!(locations));
+            if prompt.len() + hints.len() <= limit {
+                prompt.push_str(&hints);
+                break;
+            }
+            locations.pop();
+        }
+        let mut anchors =
+            super::syntax::on_parser_stack(|| self.anchors(query)).unwrap_or_default();
+        while !anchors.is_empty() {
+            let hints = format!("\nSelected Rust declaration names matching question or check output words [file number, line and name only]: {}",json!(anchors));
+            if prompt.len() + hints.len() <= limit {
+                prompt.push_str(&hints);
+                break;
+            }
+            anchors.pop();
+        }
     }
 
     // No new reads or permissions. A previous write is a navigation hint

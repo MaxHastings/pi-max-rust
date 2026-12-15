@@ -1873,6 +1873,67 @@ fn related_drafts_need_consent_and_two_inspected_targets_before_either_edit() {
 }
 
 #[test]
+fn a_goal_can_find_the_view_and_handler_without_read_or_edit_authority() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let mut files = (0..14)
+        .map(|n| (format!("early{n}.rs"), "fn working() {}\n".to_owned()))
+        .collect::<Vec<_>>();
+    files.push((
+        "views/list.swift".into(),
+        "import SwiftUI\nstruct DeliveryStatus { /* unseen */ }".into(),
+    ));
+    files.push((
+        "handler.rs".into(),
+        "fn record_delivery() { private(); }\nstruct DeliveryStatus;".into(),
+    ));
+    files.push(("spec.ts".into(), "testDeliveryStatus()".into()));
+    for (path, text) in &files {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), text).unwrap();
+    }
+    let mut names = catalog::Catalog::list(&root, ".", "").unwrap();
+    names.local_choices();
+    let selection = json!((1..=files.len()).collect::<Vec<_>>()).to_string();
+    let mut snap = names.read(&root, names.id(), &selection).unwrap();
+    snap.purpose = Purpose::Discovery;
+    let goal = "Show delivery status while working.";
+    let matches = search::locations(&snap.files, goal);
+    assert_eq!(
+        matches[0],
+        (15, vec![("delivery".into(), 1), ("status".into(), 2)])
+    );
+    assert_eq!(matches[1].0, 16);
+    assert_eq!(
+        matches[2],
+        (17, vec![("delivery".into(), 2), ("status".into(), 2)])
+    );
+    let first = snap.preview(goal, "").unwrap();
+    let prompt = first["prompt"].as_str().unwrap();
+    assert!(prompt.contains("2: struct DeliveryStatus"));
+    assert!(!prompt.contains("unseen") && !prompt.contains("private"));
+    assert_eq!(snap.preview(goal, "").unwrap()["prompt"], prompt);
+    let mut evidence = Evidence::default();
+    let refusal = snap
+        .investigate(&mut false, prompt, &mut evidence, |_, _, _| {
+            Ok(
+                r#"{"file":17,"line":2,"change":"change the view","reason":"matched the title"}"#
+                    .into(),
+            )
+        })
+        .unwrap_err();
+    assert!(refusal.contains("No source lines were inspected"));
+    assert!(evidence.citation(17, 2).is_none());
+    let blank = snap
+        .preview(crate::desktop::direction::MAINTAIN, "")
+        .unwrap();
+    assert!(!blank["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("Possible starting points"));
+}
+
+#[test]
 fn method_search_matches_qualified_and_unqualified_names_without_signatures() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
