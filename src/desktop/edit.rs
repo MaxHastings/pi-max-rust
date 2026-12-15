@@ -921,37 +921,44 @@ impl Review {
         &self.diff
     }
 
-    // The replacement already mapped the exact read mask through insertions
-    // and deletions. Only these runs can be refreshed without a new lookup.
+    pub(super) fn parser_status(&self) -> Option<&str> {
+        self.syntax.as_ref()?.get("status")?.as_str()
+    }
+
+    // Spans have already been sorted and validated against the old version.
+    // Map each replacement into the new text, keeping a few lines of context
+    // without crossing a gap in the original reads. A deletion has no body.
     pub(super) fn staged_ranges(&self, spans: &[Span]) -> impl Iterator<Item = (usize, usize)> {
-        // review_spans validated and sorted the replacements in the old
-        // coordinates. Translate only their starts to prioritize refreshes.
-        // The mapped read mask below remains the sole source of ranges.
+        const CONTEXT: usize = 4;
+        let mask = &self.proposed.editable;
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
         let (mut before, mut after) = (0, 0);
-        let mut starts = spans
-            .iter()
-            .map(|span| {
-                let start = after + (span.first - before);
-                before = span.last;
-                after = start - 1 + span.lines.len();
-                start
-            })
-            .peekable();
-        let mut offset = 0;
-        let ranges = self
-            .proposed
-            .editable
-            .chunk_by(|a, b| a == b)
-            .filter_map(move |run| {
-                let start = offset + 1;
-                offset += run.len();
-                run[0].then_some((start, offset))
-            });
-        let (changed, others): (Vec<_>, Vec<_>) = ranges.partition(|&(first, last)| {
-            while starts.next_if(|&line| line < first).is_some() {}
-            starts.peek().is_some_and(|&line| line <= last)
-        });
-        changed.into_iter().chain(others)
+        for span in spans {
+            let start = after + (span.first - 1 - before);
+            before = span.last;
+            after = start + span.lines.len();
+            let left = mask[..start]
+                .iter()
+                .rev()
+                .take(CONTEXT)
+                .take_while(|&&b| b)
+                .count();
+            let right = mask[after..]
+                .iter()
+                .take(CONTEXT)
+                .take_while(|&&b| b)
+                .count();
+            let (first, last) = (start + 1 - left, after + right);
+            if first > last {
+                continue;
+            }
+            if let Some(prev) = ranges.last_mut().filter(|prev| first <= prev.1 + 1) {
+                prev.1 = prev.1.max(last);
+            } else {
+                ranges.push((first, last));
+            }
+        }
+        ranges.into_iter()
     }
 
     pub(super) fn record_guidance(&mut self, notes: &str) {

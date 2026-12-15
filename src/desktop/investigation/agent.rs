@@ -478,8 +478,7 @@ impl Work<'_> {
                     json!(self.files[file - 1].0)
                 ));
             }
-            let fields = change.review.fields();
-            let diff = fields["diff"].as_str().unwrap_or_default();
+            let diff = change.review.staged_diff();
             // Leave room for fresh reads when several files have changed.
             let budget = (RESULT * 2) / self.changes.len();
             let body = if diff.len() <= budget.min(RESULT) {
@@ -492,7 +491,7 @@ impl Work<'_> {
                 change.version,
                 self.files[file - 1].1.lines().count()
             ));
-            if let Some(syntax) = fields["syntax"].as_str() {
+            if let Some(syntax) = change.review.parser_status() {
                 prompt.push_str(&format!("Local parser only: {}\n", json!(syntax)));
             }
         }
@@ -769,9 +768,8 @@ impl Work<'_> {
     fn checkpoint(&self, status: &str) -> Value {
         let mut report = status.to_owned();
         for (file, change) in &self.changes {
-            let fields = change.review.fields();
             let path = &self.files[file - 1].0;
-            let diff = fields["diff"].as_str().unwrap_or_default();
+            let diff = change.review.staged_diff();
             report.push_str(&format!("\n\n{path} · version {}\n{diff}", change.version));
         }
         json!(report)

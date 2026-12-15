@@ -3083,6 +3083,42 @@ fn shifted_reads_keep_unique_lines_in_context_and_editable() {
 }
 
 #[test]
+fn a_small_edit_refreshes_its_neighborhood_instead_of_replaying_a_whole_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let text = (1..=160)
+        .map(|i| format!("// context row {i}\n"))
+        .collect::<String>();
+    fs::write(root.join("a.rs"), text).unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut calls = 0;
+    let (fields, _) = task.run(&prompt, &scope, |sent, _, _| {
+        calls += 1;
+        Ok(match calls {
+            1 => r#"{"lookup":["read",1,1,160]}"#.into(),
+            2 => {
+                assert!(sent.contains("// context row 160"));
+                r#"{"edit":1,"version":0,"spans":[{"first":80,"last":80,"lines":["// changed"]}]}"#.into()
+            }
+            3 => {
+                assert_eq!(sent.matches(r#","// "#).count(), 9);
+                assert!(sent.contains(r#"[80,"// changed"]"#));
+                assert!(sent.contains(r#"[81,"// context row 81"]"#));
+                assert!(!sent.contains("// context row 160"));
+                r#"{"edit":1,"version":1,"spans":[{"first":160,"last":160,"lines":["// expired"]}]}"#.into()
+            }
+            4 => {
+                assert!(sent.contains("Edit rejected"));
+                r#"{"lookup":["read",1,160,160]}"#.into()
+            }
+            5 => r#"{"edit":1,"version":1,"spans":[{"first":160,"last":160,"lines":["// fresh"]}],"finish":"Ready"}"#.into(),
+            _ => panic!("unexpected request"),
+        })
+    }).unwrap();
+    assert!(fields["proposed"].as_str().unwrap().ends_with("// fresh\n"));
+}
+
+#[test]
 fn an_edit_to_a_later_read_stays_visible_and_editable_after_lines_shift() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -3100,7 +3136,7 @@ fn an_edit_to_a_later_read_stays_visible_and_editable_after_lines_shift() {
             3 => r#"{"edit":1,"version":0,"spans":[{"first":11,"last":11,"lines":["// last"]},{"first":1,"last":1,"lines":["// top","// added"]}]}"#.into(),
             4 => {
                 assert!(sent.contains(r#"[12,"// last"]"#));
-                assert_eq!(sent.matches("Read file 1 version 1").count(), GROUP_SIZE);
+                assert_eq!(sent.matches("Read file 1 version 1").count(), 2);
                 assert!(!sent.contains("edit 1, version 0"));
                 assert!(sent.contains("edit 1, version 1, ranges [[1,2],"));
                 assert!(sent.contains("[12,12]]"));
