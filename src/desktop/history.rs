@@ -62,6 +62,14 @@ impl SavedTask {
 }
 
 impl Conversation {
+    fn restore(&self, result: &mut Value) {
+        result["draft"] = json!(self.draft);
+        result["turns"] = json!(json!(self.turns).to_string());
+        if let Some(task) = &self.retry {
+            result["retryTask"] = json!(json!(task).to_string());
+        }
+    }
+
     fn valid(&self) -> bool {
         !self.title.trim().is_empty()
             && self.title.len() <= 200
@@ -178,8 +186,7 @@ pub(super) fn restore_thread(
     let history = History::open(profile, root)?;
     let entry = history.entry(input)?;
     let mut result = session.switch_thread(input)?;
-    result["draft"] = json!(entry.draft);
-    result["turns"] = json!(json!(entry.turns).to_string());
+    entry.restore(&mut result);
     Ok(result)
 }
 
@@ -218,10 +225,8 @@ pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value
         }
         Some("open_conversation") => {
             let entry = history.entry(input)?;
-            let mut result = json!({"turns":json!(entry.turns).to_string(),"draft":entry.draft,"title":entry.title});
-            if let Some(task) = &entry.retry {
-                result["retryTask"] = json!(json!(task).to_string());
-            }
+            let mut result = json!({"title":entry.title});
+            entry.restore(&mut result);
             Ok(result)
         }
         Some("save_conversation") => {
@@ -362,6 +367,7 @@ mod tests {
             json!(["Task · movement", "Local check · 2 failed"]).to_string()
         );
         assert_eq!(restored["canReply"], "no");
+        assert!(restored.get("retryTask").is_none());
         assert!(session.thread.applied.is_empty() && session.thread.last_task.is_none());
         assert!(restore_thread(&mut session, &profile, &input).is_err());
         let back = session.switch_thread(&json!({"root":root,"target":live,"current":restored["thread"],"draft":"Edited follow up"})).unwrap();
@@ -541,6 +547,19 @@ mod tests {
             "selection":json!({"title":"follow up","turns":["old task"],"draft":"","retry":{"goal":"goal","paths":paths,"targets":[2]}}).to_string()
         })).unwrap();
         let mut input = json!({"entry":"0","historyRevision":saved["historyRevision"],"retryPaths":paths.to_string(),"targets":"[1,2]"});
+        let mut session = super::super::Session::default();
+        let thread = session.open_threads(&root).unwrap().to_string();
+        let live = restore_thread(
+            &mut session,
+            &profile,
+            &json!({"target":"new","root":root,
+            "current":thread,"draft":"","entry":"0","historyRevision":saved["historyRevision"]}),
+        )
+        .unwrap();
+        let retry: Value = serde_json::from_str(live["retryTask"].as_str().unwrap()).unwrap();
+        assert_eq!(retry["targets"], json!([2]));
+        assert_eq!(live["canReply"], "no");
+        assert!(session.preview.is_none() && session.investigation.is_none());
         let (_, targets) = read_task(&profile, &root, &input).unwrap();
         assert_eq!(targets, Some(vec![2]));
         input["retryPaths"] = json!(json!(["edit.rs", "read.rs"]).to_string());

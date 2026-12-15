@@ -100,7 +100,8 @@ press Return or **Search**. Native checks titles, saved drafts and turns on
 this Mac, ignoring case. Results open the original snapshot. **Clear**
 restores the full list. Searching grants no model access.
 
-After reopening, choose the saved conversation and **Retry saved task**.
+If you saved retry details, use **Retry saved task** on the reopened turn
+or in **Project conversations**. Opening the thread reads no task files.
 Edit the goal and inspect the saved list. **Read saved paths locally**
 reads fresh versions of exactly those files. Check them and the new
 request before sharing. If a file is missing, linked or no longer fits,

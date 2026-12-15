@@ -47,6 +47,7 @@ private struct Turn: Identifiable {
     var unusedReply: String?
     var taskOutput = ""
     var retryTask: SavedTask?
+    var savedRetry: InvestigationSheet.Saved?
     var taskEvidence: String?
     var taskPlan: String?
     var task: String?
@@ -666,6 +667,10 @@ private struct Workspace: View {
         threadNumber = restored?.number ?? otherThreads.count + 1
         if let raw = result["turns"], let rows = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
             turns = rows.map { Turn(label: "Saved turn", message: $0) }
+            if rows.count == 1, let task = SavedTask.decode(result["retryTask"]),
+               let version = snapshot["historyRevision"], let index = Int(snapshot["entry"] ?? "") {
+                turns[0].savedRetry = .init(task: task, revision: version, entry: index)
+            }
         } else {
             turns = restored?.turns ?? []
         }
@@ -1098,6 +1103,11 @@ private struct Workspace: View {
                             Label("Saved turn · historical only", systemImage: "clock").font(.callout.bold()).foregroundStyle(.secondary)
                             Text(verbatim: turn.message).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if modelConfigured, let saved = turn.savedRetry {
+                                Button("Retry saved task…") {
+                                    investigation = InvestigationDraft(text: saved.task.goal, task: true, saved: saved)
+                                }.disabled(busy || editingFile || !answer.isEmpty)
+                            }
                         } else if turn.label == "Local check" || turn.label == "Save recovery" {
                             HStack {
                                 Label(turn.label, systemImage: turn.label == "Local check" ? "testtube.2" : "externaldrive").font(.headline)
@@ -1652,7 +1662,7 @@ private struct Workspace: View {
             }
         }
         .sheet(isPresented: $conversations, onDismiss: refreshSavedThread) {
-            ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map(\.retryTask), draft: answer,
+            ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map { $0.savedRetry?.task ?? $0.retryTask }, draft: answer,
                                 active: threadNumber,
                                 threads: otherThreads.sorted { $0.value.number > $1.value.number }.map { ($0.key, $0.value.number, $0.value.title) },
                                 switchThread: { switchThread($0) }, openSaved: { revision, entry in
@@ -1763,7 +1773,7 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion) { request in
+            InvestigationSheet(saved: draft.saved, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion) { request in
                 investigation = nil
                 action = draft.discovery ? "Maintain" : draft.task ? "Task" : "Investigate"
                 answer = request.question

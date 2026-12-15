@@ -10,6 +10,7 @@ struct InvestigationDraft: Identifiable {
     var iterative = false
     var discovery = false
     var fromSuggestion = false
+    var saved: InvestigationSheet.Saved?
 }
 
 struct SnapshotPreview: View {
