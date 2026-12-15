@@ -1371,27 +1371,27 @@ private struct Workspace: View {
         recoverCorrection(index)
     }
 
-    private func investigate(_ request: InvestigationSheet.Request, replacing: Bool = false, reviewObjective: String? = nil) {
+    private func investigate(_ request: InvestigationSheet.Request, keepingDraft: Bool = false, reviewObjective: String? = nil) {
         send(request.prompt, scope: request.scope, taskOutput: request.output,
-             taskPlan: request.planRevision, correction: replacing ? request.question : nil,
+             taskPlan: request.planRevision, separateMessage: keepingDraft ? request.question : nil,
              retryInterrupted: request.retryInterrupted, reviewObjective: reviewObjective, previewPair: request.previewPair,
              testGrant: request.testGrant, nameSource: request.nameSource)
     }
 
     private func send(_ prompt: String, scope: String = "", taskOutput: String = "", taskPlan: String? = nil,
-                      correction: String? = nil, retryInterrupted: Bool = false, reviewObjective: String? = nil,
+                      separateMessage: String? = nil, retryInterrupted: Bool = false, reviewObjective: String? = nil,
                       previewPair: Bool? = nil, testGrant: String = "", nameSource: Bool = false) {
         let question = request?["question"]
         request = nil
         let typed = reviewObjective != nil || ["Ask", "Discuss", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
-        let message = correction ?? question ?? (typed ? answer : action == "Resume" ? directionContext + "\n\nSaved plan\n" + planText : directionContext)
+        let message = separateMessage ?? question ?? (typed ? answer : action == "Resume" ? directionContext + "\n\nSaved plan\n" + planText : directionContext)
         discussing = nil
         composingTask = false
         let revisiting = turns.last(where: { $0.taskEvidence != nil })?.taskEvidence == scope
         turns.append(Turn(label: action, message: message, reviewObjective: reviewObjective, taskOutput: taskOutput,
                           taskEvidence: revisiting ? scope : nil, taskPlan: taskPlan))
         let index = turns.count - 1
-        if correction == nil && (question == nil || question == answer) { answer = "" }
+        if separateMessage == nil && (question == nil || question == answer) { answer = "" }
         let id = turns[index].id
         taskProgress = [:]
         liveDrafts = []
@@ -1606,7 +1606,8 @@ private struct Workspace: View {
                                 if modelConfigured, let saved = turn.savedRetry {
                                     Button(saved.task.reviewLabel) {
                                         investigation = InvestigationDraft(text: saved.task.goal, task: true, saved: saved)
-                                    }.disabled(busy || editingFile || !answer.isEmpty)
+                                    }.disabled(busy || editingFile)
+                                        .help("Review the saved task and paths. Your message draft stays separate.")
                                 }
                             } else if turn.label == "Local check" || turn.label == "Save recovery" {
                                 HStack {
@@ -2347,7 +2348,7 @@ private struct Workspace: View {
             turns[review.index].response += "\nReconsidering task. This proposal cannot be applied."
             turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
             action = "Task"
-            investigate(request, replacing: true)
+            investigate(request, keepingDraft: true)
         }, fields: review.fields, files: reviewFiles(review.fields), decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, localRevision: { result in
             guard change?.id == review.id else { return }
             turns[review.index].response += "\nRevised locally. Earlier checks only cover this draft."
@@ -2367,7 +2368,7 @@ private struct Workspace: View {
                 }
             }
             action = "Revise"
-            send(prompt, scope: request["scope"] ?? "", taskOutput: excerpt, correction: note)
+            send(prompt, scope: request["scope"] ?? "", taskOutput: excerpt, separateMessage: note)
         }, recordCheck: { record, progress in
             guard change?.id == review.id else { return }
             if let progress { turns[review.index].proposalChecks.append(progress) }
@@ -2399,10 +2400,11 @@ private struct Workspace: View {
         return InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly, previewSameFiles: draft.previewSameFiles, previewProject: draft.previewProject, recentWrite: draft.recentWrite, close: { investigation = nil }) { request in
             investigation = nil
             action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
-            answer = request.question
+            let savedTurn = draft.saved?.source["historyRevision"] != nil
+            if !savedTurn { answer = request.question }
             clearEdit()
             let objective = draft.discovery.map { _ in request.question == draft.text ? (draft.priorObjective ?? directionContext) : request.question }
-            investigate(request, reviewObjective: objective)
+            investigate(request, keepingDraft: savedTurn, reviewObjective: objective)
         }
     }
 

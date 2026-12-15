@@ -281,7 +281,8 @@ steps. Check results, warnings, diffs and write receipts stay in the
 thread when routine activity is folded. These are historical records.
 
 If you saved retry details, use **Retry saved task** on the reopened turn.
-Opening the thread reads no task files.
+Opening the thread reads no task files. An unsent message can stay in the
+composer. It stays out of the retry request.
 Edit the goal and inspect the saved list. **Read saved paths locally**
 reads fresh versions of exactly those files. Check them and the new
 request before sharing. If a file is missing, linked or no longer fits,
