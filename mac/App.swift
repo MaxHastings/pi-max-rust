@@ -644,6 +644,7 @@ private struct ReviewEditor: View {
 // task evidence and write receipts stay behind the bridge.
 private struct ThreadViewState {
     let number: Int
+    let savedTitle: String?
     let turns: [Turn]
     let draft: String
     let newQuestion: Bool
@@ -653,6 +654,7 @@ private struct ThreadViewState {
     let recentFiles: [String]
 
     var summary: String {
+        if let savedTitle { return savedTitle }
         guard let first = turns.first else { return draft.isEmpty ? "New thread" : "Unsent draft" }
         var sample = first.message
         if let objective = first.reviewObjective, !objective.isEmpty {
@@ -668,7 +670,13 @@ private struct ThreadViewState {
 
 private struct Workspace: View {
     @EnvironmentObject private var quit: ReviewQuit
-    @State private var latestSnapshot: (title: String, revision: String, index: Int)?
+    @State private var savedTitles: [String] = []
+    @State private var archiveRevision = ""
+    @State private var archiveLocation = ""
+    private var latestSnapshot: (title: String, revision: String, index: Int)? {
+        guard !sidebarVisible, answer.isEmpty else { return nil }
+        return savedTitles.last.map { ($0, archiveRevision, savedTitles.count - 1) }
+    }
     @AppStorage("lastProject") private var lastProject = ""
     @State private var root = ""
     @Environment(\.colorScheme) private var colorScheme
@@ -751,9 +759,10 @@ private struct Workspace: View {
     @State private var recentFiles: [String] = []
     @State private var unfinishedSave = false
     @State private var recoveringSave = false
-    @State private var conversations = false
+    @State private var selection: ThreadSelection?
     @State private var threadID = ""
     @State private var threadNumber = 1
+    @State private var savedTitle: String?
     @State private var chooseSources = false
     @State private var otherThreads: [String: ThreadViewState] = [:]
     // Match the text the engineer saved or explicitly discarded. A later
@@ -816,9 +825,9 @@ private struct Workspace: View {
         root = path
         showingDirection = false
         showingPlan = false
-        refreshSavedThread()
         threadID = result["thread"] ?? ""
         threadNumber = 1
+        savedTitle = nil
         chooseSources = false
         composingTask = false
         discussing = nil
@@ -841,18 +850,18 @@ private struct Workspace: View {
         canReply = false
         following = true
         error = recovery["error"] ?? paused["error"] ?? ""
+        refreshSavedThread()
     }
 
     private func refreshSavedThread() {
-        latestSnapshot = nil
         let history = call(["op":"conversations", "root":root])
-        if let raw = history["titles"], let revision = history["historyRevision"],
-           let titles = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)), let title = titles.last {
-            latestSnapshot = (title, revision, titles.count - 1)
-        }
+        archiveRevision = history["historyRevision"] ?? ""
+        archiveLocation = history["location"] ?? ""
+        savedTitles = history["titles"].flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
+        if let issue = history["error"] { error = issue }
     }
 
-    private func switchThread(_ target: String, snapshot: Fields = [:]) {
+    private func switchThread(_ target: String, snapshot: Fields = [:], landing: Int? = nil) {
         guard !busy, !editingFile, !reviewing, target == "new" || otherThreads[target] != nil else { return }
         var input = snapshot
         input["op"] = snapshot.isEmpty ? "switch_thread" : "restore_thread"
@@ -861,8 +870,8 @@ private struct Workspace: View {
         input["draft"] = answer
         input["root"] = root
         let result = call(input)
-        conversations = false
         guard let next = result["thread"], let draft = result["draft"] else {
+            if !snapshot.isEmpty { refreshSavedThread() }
             error = result["error"] ?? "Could not open this thread."
             return
         }
@@ -871,6 +880,10 @@ private struct Workspace: View {
         let restored = otherThreads.removeValue(forKey: next)
         threadID = next
         threadNumber = restored?.number ?? otherThreads.count + 1
+        savedTitle = restored?.savedTitle
+        if let index = Int(snapshot["entry"] ?? ""), savedTitles.indices.contains(index) {
+            savedTitle = savedTitles[index]
+        }
         if let raw = result["turns"], let rows = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
             turns = rows.map { Turn(label: "Saved turn", message: $0) }
             keptDrafts[next] = draft
@@ -891,12 +904,18 @@ private struct Workspace: View {
         newQuestion = restored?.newQuestion ?? false
         includePlan = restored?.includePlan ?? false
         error = ""
-        following = true
-        scroll.scrollTo(edge: .bottom)
+        if let landing, turns.indices.contains(landing) {
+            following = false
+            let id = turns[landing].id
+            DispatchQueue.main.async { if threadID == next { scroll.scrollTo(id: id, anchor: .top) } }
+        } else {
+            following = true
+            scroll.scrollTo(edge: .bottom)
+        }
     }
 
     private var currentThread: ThreadViewState {
-        ThreadViewState(number: threadNumber, turns: turns, draft: answer,
+        ThreadViewState(number: threadNumber, savedTitle: savedTitle, turns: turns, draft: answer,
                         newQuestion: newQuestion, composingTask: composingTask, discussing: discussing,
                         includePlan: includePlan, recentFiles: recentFiles)
     }
@@ -916,6 +935,10 @@ private struct Workspace: View {
 
     private func reviewLeave(for destination: String?) -> Bool {
         if busy { stopBeforeLeaving = true; return true }
+        if selection != nil {
+            NSSound.beep()
+            return true
+        }
         if investigation != nil || request != nil {
             error = "Finish or cancel the request before leaving."
             return true
@@ -1666,7 +1689,7 @@ private struct Workspace: View {
                             if modelConfigured && !busy && !editingFile && !turn.discussion.isEmpty {
                                 responseActions(turn)
                             }
-                        }.padding(.vertical, 7)
+                        }.padding(.vertical, 7).id(turn.id)
                     }.disabled(reviewing)
                     if reviewing {
                         decision
@@ -2115,8 +2138,6 @@ private struct Workspace: View {
                 VStack(alignment: .leading, spacing: 2) {
                     SidebarRow("Find files", "magnifyingglass") { browsing = true }
                         .keyboardShortcut("p").help("Find project files (⌘P)").disabled(busy || editingFile)
-                    SidebarRow("Saved threads", "clock.arrow.circlepath") { conversations = true }
-                        .accessibilityLabel("Project conversations").help("Save or reopen conversations").disabled(busy || editingFile)
                     HStack {
                         Text("Threads").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                         Spacer()
@@ -2124,6 +2145,12 @@ private struct Workspace: View {
                     let open = otherThreads.merging([threadID: currentThread]) { _, active in active }
                     ForEach(open.keys.sorted { (open[$0]?.number ?? 0) > (open[$1]?.number ?? 0) }, id: \.self) { key in
                         if let thread = open[key] { threadRow(key, thread) }
+                    }
+                    if !savedTitles.isEmpty {
+                        SavedThreads(root: root, titles: savedTitles, revision: archiveRevision, open: { index, turn in
+                            switchThread("new", snapshot: ["historyRevision":archiveRevision, "entry":String(index)], landing: turn)
+                        }, select: { selection = .history($0) })
+                        .id(archiveRevision).disabled(busy || editingFile)
                     }
                     HStack {
                         Text("Project").font(.callout.weight(.medium)).foregroundStyle(.secondary)
@@ -2286,6 +2313,12 @@ private struct Workspace: View {
                 if hasPaused && !showPaused {
                     Button("Paused review…", systemImage: "pause.circle") { openingPaused = true }.disabled(dirty || !answer.isEmpty)
                 }
+                if !turns.isEmpty || !answer.isEmpty {
+                    Button("Save thread", systemImage: "bookmark") {
+                        refreshSavedThread()
+                        if !archiveRevision.isEmpty { selection = .save }
+                    }.keyboardShortcut("s").help("Choose what to save on this Mac (⌘S)")
+                }
                 if !sidebarVisible {
                     Button("New thread", systemImage: "square.and.pencil") { switchThread("new") }
                         .labelStyle(.iconOnly).keyboardShortcut("n")
@@ -2293,6 +2326,41 @@ private struct Workspace: View {
             }
         }.disabled(busy || editingFile)
             .buttonStyle(.plain).padding(.horizontal, 20).frame(height: 48)
+    }
+
+    private func threadSelection(_ mode: ThreadSelection) -> some View {
+        let title: String
+        switch mode {
+        case .save:
+            title = String(currentThread.summary.prefix(42)).replacingOccurrences(of: "\t", with: " ")
+        case .history(let index):
+            title = savedTitles.indices.contains(index) ? savedTitles[index] : "Saved thread"
+        }
+        return ConversationSelection(root: root, mode: mode, revision: archiveRevision, location: archiveLocation,
+                                     current: turns.map(\.localTranscript), retryTasks: turns.map(\.taskToRemember),
+                                     draft: answer, close: { selection = nil }, restore: { text in
+                selection = nil
+                includePlan = false
+                newQuestion = true
+                answer = text
+            }, ask: { question, prompt in
+                selection = nil
+                action = "Saved conversation"
+                answer = question
+                send(prompt)
+            }, startTask: { request in
+                selection = nil
+                action = "Task"
+                answer = request.question
+                clearEdit()
+                investigate(request)
+            }, didSave: { indices, keptDraft, title in
+                for index in indices { reviewedTurns[turns[index].id] = turns[index].localTranscript }
+                if keptDraft { keptDrafts[threadID] = answer }
+                selection = nil
+                refreshSavedThread()
+                if indices.count == turns.count { savedTitle = title }
+            }, title: title)
     }
 
     private var showPaused: Bool {
@@ -2335,7 +2403,7 @@ private struct Workspace: View {
                 } else if !planText.isEmpty {
                     PlanOverview(planText: planText) {
                         planActions
-                        if let latestSnapshot, answer.isEmpty {
+                        if let latestSnapshot {
                             Divider()
                             HStack {
                                 openSavedThread
@@ -2369,15 +2437,17 @@ private struct Workspace: View {
     var body: some View {
         Group {
             if root.isEmpty { welcome } else {
-                workspace.disabled(showingChanges).accessibilityHidden(showingChanges)
+                workspace.disabled(showingChanges || selection != nil).accessibilityHidden(showingChanges || selection != nil)
                     .overlay {
                         if showingChanges {
                             WorkingChanges(root: root) { showingChanges = false }.id(root)
+                        } else if let selection {
+                            threadSelection(selection).frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.canvas)
                         }
                     }
             }
         }
-        .windowDismissBehavior(busy || reviewing || hasUnsavedWork() ? .disabled : .automatic)
+        .windowDismissBehavior(busy || reviewing || selection != nil || hasUnsavedWork() ? .disabled : .automatic)
         .onAppear {
             quit.pending = { [change = $change, restored = $restored, local = $localFile] in
                 change.wrappedValue != nil || restored.wrappedValue != nil || local.wrappedValue != nil
@@ -2427,33 +2497,6 @@ private struct Workspace: View {
             if let goals {
                 ObjectivesEditor(root: root, record: directionRecord, draft: goals, saved: acceptDirection)
             }
-        }
-        .sheet(isPresented: $conversations, onDismiss: refreshSavedThread) {
-            ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map(\.taskToRemember), draft: answer,
-                                active: threadNumber,
-                                threads: otherThreads.sorted { $0.value.number > $1.value.number }.map { ($0.key, $0.value.number, $0.value.title) },
-                                switchThread: { switchThread($0) }, openSaved: { revision, entry in
-                switchThread("new", snapshot: ["historyRevision":revision, "entry":String(entry)])
-            }, restore: { text in
-                conversations = false
-                includePlan = false
-                newQuestion = true
-                answer = text
-            }, ask: { question, prompt in
-                conversations = false
-                action = "Saved conversation"
-                answer = question
-                send(prompt)
-            }, startTask: { request in
-                conversations = false
-                action = "Task"
-                answer = request.question
-                clearEdit()
-                investigate(request)
-            }, didSave: { indices, keptDraft in
-                for index in indices { reviewedTurns[turns[index].id] = turns[index].localTranscript }
-                if keptDraft { keptDrafts[threadID] = answer }
-            })
         }
         .sheet(isPresented: $recoveringSave) {
             SaveRecovery(root: root) { detail, status in

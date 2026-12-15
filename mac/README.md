@@ -6,7 +6,7 @@ Use **Find files** (⌘P) to browse or edit. The local-only build also supports
 Direction, objectives, plans, saved conversations and Cargo checks.
 
 The sidebar lists open threads, with a pencil beside unsent drafts. Select
-a thread to switch. **Saved threads** opens the conversation library.
+a thread to switch. Open a saved thread directly under **Saved**.
 Expand **Direction** to edit it or manage objectives. Use **⌘⌥S** to hide
 or show the sidebar. The folder at the bottom switches projects.
 
@@ -118,8 +118,7 @@ an in-memory draft. Approval to run checks or apply changes is separate.
 
 Use **New thread** (⌘N) to work on a separate question or task in the
 same project. Choose an open thread in the sidebar to return to
-its transcript, draft and reply context. **Saved threads** opens
-**Project conversations**. Direction and plan belong to
+its transcript, draft and reply context. Direction and plan belong to
 the project. An old answer can refer to an earlier version of either.
 Check the next request before sending. Finish the current request or
 review before switching. Only one thread can run at a time.
@@ -128,26 +127,26 @@ Before quitting or opening another folder, Native offers to keep unsaved
 work. **Stay** returns to the workspace. Select Direction or any threads
 to keep, inspect each transcript and name the snapshots. Each thread saves
 the displayed text including unsent guidance and the workspace draft in
-**Project conversations** on this Mac. Separate attachments, check excerpts
+the project archive on this Mac. Separate attachments, check excerpts
 and retry settings are excluded. A draft from an edit request reopens as
 plain text. Permissions expire. Unselected changes close without saving.
 
 Direction saves first and ends Undo import. The selected thread snapshots
 save together. If that step fails, Direction stays saved and the threads
-stay open. To keep only certain turns or include retry settings, use the
-current thread in **Project conversations** before leaving.
-Name a snapshot and choose individual turns or **Select all turns**.
-An unsent workspace draft
-has its own checkbox. Check the displayed text for sensitive data, including
-diffs, output, filenames and pasted evidence. **Save selected locally**
-appends a new snapshot to the unencrypted project file shown in the sheet.
+stay open. **Save thread** (⌘S) offers the current thread with a suggested
+title. **Choose turns** lets you inspect the full text of any turn or
+save a subset. Check for sensitive data, including diffs, output, filenames
+and pasted evidence. An unsent draft has a separate checkbox, selected
+by default only when the thread has no turns.
+**Save on this Mac** appends a snapshot to an unencrypted file. Expand
+**Storage location** to see where. **Retry options** can include one task.
 There is no automatic transcript saving or deletion. Each snapshot accepts
 up to 256 turns and 2 MiB of plain text. The project archive holds up to
 256 snapshots and 16 MiB including encoding. An unreadable archive, a
 replaced folder or a concurrent update can prevent saving.
 
-The empty workspace offers **Open saved thread** for the latest snapshot,
-including when you have a saved plan. Use **Open as new thread** on a saved conversation to restore its visible
+With the sidebar hidden, an empty thread offers **Open saved thread**
+for the latest snapshot. Choose a saved title in the sidebar to restore its visible
 turns and original draft alongside your current work. The old thread keeps
 its own draft. Earlier failures and writes are historical text. They confer
 no permission, current check result or model context. Review a fresh
@@ -172,16 +171,13 @@ goal, existing input paths and any limits on editable files to this
 snapshot. Review them before saving. It does not add file contents. The turn itself may still
 include code, output and paths.
 
-In **Project conversations**, enter a phrase under **Saved on this Mac** and
-press Return or **Search**. Native checks titles, saved drafts and turns on
-this Mac, ignoring case. Results show title and draft matches and numbered
-turns. Choose a turn to jump to it in the original snapshot. Jumping
-preserves manual selections within that snapshot and selects nothing
-automatically. **Clear**
-restores the full list. Searching grants no model access.
+Use the magnifying glass beside **Saved** to search titles, saved drafts
+and turns on this Mac. Results update as you type and ignore case. Choose
+a turn to open the snapshot at that position. Clear the phrase to see
+all saved threads. Searching grants no model access.
 
-If you saved retry details, use **Retry saved task** on the reopened turn
-or in **Project conversations**. Opening the thread reads no task files.
+If you saved retry details, use **Retry saved task** on the reopened turn.
+Opening the thread reads no task files.
 Edit the goal and inspect the saved list. **Read saved paths locally**
 reads fresh versions of exactly those files. Check them and the new
 request before sharing. If a file is missing, linked or no longer fits,
@@ -194,8 +190,8 @@ this boundary. Older snapshots without limits show all paths for review.
 A second draft and a new source destination need fresh choices. Include
 any guidance you still need in the goal.
 
-Open the same project and choose a saved title. Read the conversation
-locally and select the turns you want to share. The saved draft, if any,
+To share multiple turns, open the menu beside a saved title and choose
+**Choose turns for a question or task**. The saved draft, if any,
 starts in the editable question box. **Use text as draft** transfers just
 that text to the workspace. **Review question** previews a new conversation
 with the selected history. **Create task** uses the selection in a new
