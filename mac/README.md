@@ -894,6 +894,17 @@ If a draft or correction cannot be read as an edit, **Unused model
 reply** can show the rejected text. It stays out of further requests
 and does not authorize a change.
 
+During approval, **Changes** shows the full unified diff. Insertions
+and removals keep their + and − markers, with color added on smaller
+diffs. **Proposed file** shows the complete replacement.
+
+In the transcript, **View diff** expands a captured block in place so
+receipts can stay visible. The counts refer to added and removed lines.
+This also works on saved text from older versions. The display recognizes
+complete unified diff blocks in historical text, including quoted examples.
+Expanding one never reads disk or verifies a change. Only the separate
+write and check results describe what Native actually did.
+
 When available, Qwen’s explanation appears alongside the proposed diff.
 It is a model claim. Compare it with the actual change and the separate
 local syntax result. Requesting a correction leaves the previous explanation

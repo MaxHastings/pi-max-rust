@@ -340,11 +340,7 @@ private struct ReviewEditor: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
-                    ScrollView([.vertical, .horizontal]) {
-                        Text(verbatim: shown[section] ?? "")
-                            .font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                            .fixedSize().padding()
-                    }.defaultScrollAnchor(.topLeading, for: .alignment)
+                    ChangeText(text: shown[section] ?? "", diff: section == "diff")
                 }
             }.id(second).frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
             syntaxCheck
@@ -1135,8 +1131,7 @@ private struct Workspace: View {
                     ForEach(turns) { turn in
                         if turn.label == "Saved turn" {
                             Label("Saved turn · historical only", systemImage: "clock").font(.callout.bold()).foregroundStyle(.secondary)
-                            Text(verbatim: turn.message).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            ChangeTranscript(text: turn.message)
                             if modelConfigured, let saved = turn.savedRetry {
                                 Button(saved.task.reviewLabel) {
                                     investigation = InvestigationDraft(text: saved.task.goal, task: true, saved: saved)
@@ -1296,7 +1291,10 @@ private struct Workspace: View {
                                             .disabled(busy || editingFile || (!answer.isEmpty && answer != turn.message))
                                         Text("Review the existing evidence before sending. No new searches.").font(.caption).foregroundStyle(.secondary)
                                     }
-                                } else if !turn.response.isEmpty {
+                                }
+                                if turn.proposalLabel != nil {
+                                    ChangeTranscript(text: turn.response)
+                                } else if turn.failure.isEmpty && !turn.response.isEmpty {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }

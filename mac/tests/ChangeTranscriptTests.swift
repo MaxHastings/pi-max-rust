@@ -1,0 +1,26 @@
+// Run with Changes.swift as a standalone executable. No app profile required.
+import SwiftUI
+
+@main
+struct ChangeTranscriptTests {
+    @MainActor static func main() {
+        let old = "@@ -1,1 +1,1 @@\n-old\n+new\n"
+        let second = "@@ -8,0 +9,1 @@\n+new file content\n\\ No newline at end of file\n"
+        let check = "Proposal check · Failed\n  1 failed\n+ Keep this receipt visible"
+        let pair = "First file\n" + old + second + "Second file\n" + second + check
+        let parts = ChangeTranscript.parts(pair)
+        precondition(parts.count == 5 && parts.map(\.text).joined() == pair)
+        precondition(parts[1].text == old + second && parts[1].added == 2 && parts[1].removed == 1)
+        precondition(parts[3].text == second && parts[4].text == check)
+        let mixed = "@@ -1,2 +1,2 @@\n unchanged\n-🦀\n+🛠️"
+        let edit = ChangeTranscript.parts(mixed)
+        precondition(edit.count == 1 && edit[0].text == mixed && edit[0].removed == 1)
+        for plain in ["", "plain", "@@ -1,2 +1,1 @@\n-old\n+new\n" + check,
+                      "@@ -0,0 +0,0 @@\n", "@@ -1,1 +1,1 @@\n unchanged\n",
+                      "@@ -1,999999999999999999999 +1,0 @@\n-old"] {
+            let result = ChangeTranscript.parts(plain)
+            precondition(result.map(\.text).joined() == plain)
+            precondition(result.allSatisfy { $0.added == 0 && $0.removed == 0 })
+        }
+    }
+}
