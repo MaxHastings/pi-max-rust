@@ -519,7 +519,14 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 .trim_start()
                 .starts_with('{')
                 .then(|| serde_json::from_str::<Action>(&reply).ok())
-                .flatten();
+                .flatten()
+                .filter(|action| match action {
+                    Action::Lookup { lookup } => super::query(lookup).is_some(),
+                    Action::Lookups { lookups } if (1..=4).contains(&lookups.len()) => {
+                        lookups.iter().all(|item| super::query(item).is_some())
+                    }
+                    _ => true,
+                });
             let (message, finish) = match action {
                 Some(Action::Lookup { lookup }) => (work.lookups(&[lookup])?, None),
                 Some(Action::Lookups { lookups }) => (work.lookups(&lookups)?, None),
@@ -548,7 +555,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }
                 _ if !corrected && attempt < TURNS => {
                     corrected = true;
-                    ("Invalid action discarded. Return one JSON object only. For an edit use edit (file number), version and spans (first, last, lines). Keep it small. Do not combine files, lookups or finish with an edit. Optional summary submits all staged work.".into(), None)
+                    ("Invalid action discarded. Return one JSON object only. Lookup forms: {\"lookup\":[\"find\",\"literal\"]} or {\"lookup\":[\"read\",1,1,20]}. For an edit use edit (file number), version and spans (first, last, lines). Keep it small. Do not combine files, lookups or finish with an edit. Optional summary submits all staged work.".into(), None)
                 }
                 _ => {
                     break (

@@ -111,6 +111,30 @@ fn require_proposal_keys(reply: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Check the shape of a whole action before preparing any evidence.
+// File authority and line bounds are checked separately during lookup.
+enum Query<'a> {
+    Find(&'a str),
+    Read(&'a Value, &'a Value, Option<&'a Value>),
+}
+
+fn query(action: &[Value]) -> Option<Query<'_>> {
+    match action {
+        [kind, Value::String(term)]
+            if kind == "find"
+                && !term.trim().is_empty()
+                && term.len() <= 120
+                && !term.chars().any(char::is_control) =>
+        {
+            Some(Query::Find(term))
+        }
+        [kind, id, start, end @ ..] if kind == "read" && end.len() <= 1 => {
+            Some(Query::Read(id, start, end.first()))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Evidence {
     excerpts: Vec<Excerpt>,
@@ -823,13 +847,10 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
             result.push_str(&row);
             true
         };
-        let mut summary = match action {
-            [kind, Value::String(term)]
-                if kind == "find"
-                    && !term.trim().is_empty()
-                    && term.len() <= 120
-                    && !term.chars().any(char::is_control) =>
-            {
+        let mut summary = match query(action)
+            .ok_or("Unsupported lookup. No further request sent.")?
+        {
+            Query::Find(term) => {
                 let term = term.to_ascii_lowercase();
                 'search: for (file, (_, text)) in files.iter().enumerate() {
                     for (i, line) in text.lines().enumerate() {
@@ -840,7 +861,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 }
                 String::from("Search")
             }
-            [kind, id, start, end @ ..] if kind == "read" && end.len() <= 1 => {
+            Query::Read(id, start, end) => {
                 let index = |v: &Value| {
                     v.as_u64()
                         .and_then(|v| v.checked_sub(1))
@@ -850,7 +871,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 let file = index(id)?;
                 let (name, text) = files.get(file).ok_or("File outside reviewed scope.")?;
                 let first = index(start)?;
-                let count = match end.first() {
+                let count = match end {
                     Some(last) => {
                         index(last)?
                             .checked_sub(first)
@@ -866,7 +887,6 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 }
                 format!("Read {name} from line {start}")
             }
-            _ => return Err("Unsupported lookup. No further request sent.".into()),
         };
         // Activity describes only rows prepared for this request. Search
         // terms may quote source and belong only in the detailed prompt.

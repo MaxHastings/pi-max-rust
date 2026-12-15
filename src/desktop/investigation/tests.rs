@@ -3221,6 +3221,7 @@ fn rejected_action_is_never_replayed_and_only_fresh_input_can_finish() {
         r#"{"edit":1,"version":1,"spans":[{"first":1,"first":2,"last":1,"lines":["secret"]}]}"#
             .into(),
         r#"[["secret"]]"#.into(),
+        r#"{"lookup":["find",1,"secret"]}"#.into(),
     ] {
         let (mut task, prompt, scope) = iterative_task(&root, false);
         let mut replies = [LOOK, STAGE, bad.as_str(), FINISH].into_iter().enumerate();
@@ -3243,6 +3244,32 @@ fn rejected_action_is_never_replayed_and_only_fresh_input_can_finish() {
         assert!(fields["interrupted"].is_null());
         assert!(replies.next().is_none());
     }
+}
+
+#[test]
+fn malformed_lookup_discards_the_whole_group_and_shares_one_repair_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn undisclosed() {}").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let malformed = r#"{"lookups":[["read",1,1],["search","private term"]]}"#;
+    let mut calls = 0;
+    let result = task.run(&prompt, &scope, |sent, _, _| {
+        calls += 1;
+        assert!(!sent.contains("private term") && !sent.contains("fn undisclosed()"));
+        if calls == 1 {
+            return Ok(malformed.into());
+        }
+        assert!(sent.contains("Invalid action discarded") && sent.contains("Lookup forms"));
+        Ok("invalid again".into())
+    });
+    assert!(result.is_err());
+    assert_eq!(calls, 2);
+    assert!(task.rows.excerpts.is_empty());
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn undisclosed() {}"
+    );
 }
 
 #[test]
