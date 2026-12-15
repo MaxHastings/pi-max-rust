@@ -44,6 +44,8 @@ see its full list of paths and counts. These labels stay in memory
 and are omitted from saved activity. The same text can still appear
 in code, model messages or the detailed request.
 Draft line counts compare the current version with the original file.
+When several files change, the row below the latest file shows the
+total additions and removals across all current drafts.
 When an edit arrives, expand **Draft** below the activity to inspect
 the current diff while work continues. It follows the most recent edit.
 Choose a file to stay on it, or collapse the diff to follow the latest

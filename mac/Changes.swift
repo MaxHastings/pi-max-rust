@@ -215,8 +215,13 @@ struct LiveChanges: View {
     @State private var expanded = false
     @State private var pinned: String?
 
+    static func totals(_ drafts: [LiveDraft]) -> (added: Int, removed: Int) {
+        drafts.reduce((added: 0, removed: 0)) { ($0.added + $1.added, $0.removed + $1.removed) }
+    }
+
     var body: some View {
         if let current = drafts.first(where: { $0.path == pinned }) ?? drafts.first {
+            let totals = Self.totals(drafts)
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     expanded.toggle()
@@ -224,7 +229,7 @@ struct LiveChanges: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 16)
-                        Text("Draft").foregroundStyle(.secondary)
+                        Text(drafts.count == 1 ? "Draft · 1 file" : "Draft").foregroundStyle(.secondary).fixedSize()
                         Text(verbatim: current.path).lineLimit(1).truncationMode(.middle).help(current.path)
                         Text("v\(current.version)").monospacedDigit().foregroundStyle(.secondary)
                         Spacer(minLength: 4)
@@ -233,6 +238,13 @@ struct LiveChanges: View {
                 }.buttonStyle(.plain)
                     .accessibilityLabel(expanded ? "Hide draft diff" : "Show draft diff")
                     .accessibilityValue("\(current.path), version \(current.version), \(current.added) added, \(current.removed) removed")
+                if drafts.count > 1 {
+                    HStack(spacing: 8) {
+                        Text("All \(drafts.count) files").font(.callout.weight(.medium))
+                        LineCounts(added: totals.added, removed: totals.removed)
+                    }.accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(drafts.count) files changed, \(totals.added) lines added, \(totals.removed) lines removed")
+                }
                 if expanded {
                     HStack {
                         Text("In memory · Not applied").font(.caption).foregroundStyle(.secondary)
