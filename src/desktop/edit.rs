@@ -278,11 +278,15 @@ fn apply_spans(
             )));
         }
         if lines.iter().any(|s| s.contains('\n') || !displayable(s)) {
-            return Err("Expected plain text with one string per line.".into());
+            return Err(PatchError::Format(
+                "Expected plain text with one string per line.",
+            ));
         }
         units += lines.join("\n").encode_utf16().count();
         if units > crate::MAX_EXCERPT_LENGTH {
-            return Err("Replacement lines exceed 16,000 UTF-16 units.".into());
+            return Err(PatchError::Format(
+                "Replacement lines exceed 16,000 UTF-16 units.",
+            ));
         }
         allowed.extend((cursor + 1..first).map(&editable));
         allowed.extend(std::iter::repeat_n(true, lines.len()));
@@ -311,7 +315,9 @@ fn apply_spans(
         ));
     }
     if result.trim().is_empty() || result.ends_with('\n') != original.ends_with('\n') {
-        return Err("The change would empty the file or alter its final newline.".into());
+        return Err(PatchError::Format(
+            "The change would empty the file or alter its final newline.",
+        ));
     }
     if result.len() >= EDIT_CAP {
         return Err("Proposed file exceeds 512 KiB.".into());

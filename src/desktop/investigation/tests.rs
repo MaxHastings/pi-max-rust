@@ -4132,6 +4132,39 @@ fn a_bad_file_number_or_malformed_reply_does_not_erase_valid_drafts() {
 }
 
 #[test]
+fn invalid_replacement_content_keeps_the_last_version_available_for_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    for (lines, reason) in [
+        (vec!["discarded\n}".to_owned()], "one string per line"),
+        (vec!["discarded".repeat(2000)], "16,000"),
+        (vec![], "empty the file"),
+    ] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let invalid = json!({"edit":1,"version":1,"summary":"discarded",
+            "spans":[{"first":1,"last":1,"lines":lines}]})
+        .to_string();
+        let mut script = [LOOK, STAGE, &invalid].into_iter();
+        let (fields, review) = task.run(&prompt, &scope, |sent, _, _| {
+            if let Some(reply) = script.next() {
+                return Ok(reply.into());
+            }
+            assert!(sent.contains(reason) && sent.contains("Read file 1 version 1"));
+            assert!(sent.contains("fn added()") && !sent.contains("discarded"));
+            Ok(r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn fixed() {}"]}],"summary":"Repaired"}"#.into())
+        }).unwrap();
+        assert!(review.is_some());
+        assert_eq!(fields["proposed"], "fn fixed() {}\n");
+        assert_eq!(fields["explanation"], "Repaired");
+        assert_eq!(
+            fs::read_to_string(root.join("a.rs")).unwrap(),
+            "fn old() {}\n"
+        );
+    }
+}
+
+#[test]
 fn final_edit_can_submit_only_its_own_validated_version() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
