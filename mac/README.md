@@ -101,12 +101,14 @@ To revisit a recommendation after quitting, select its turn and choose
 wording, which may be shorter for long suggestions. **Review saved
 suggestion** opens the task editor. Read the paths again before granting
 access. Previous excerpts and permissions stay out. Only one set of
-details can be saved at a time. A started task takes priority over its
-recommendation when both turns are selected.
+details can be saved per snapshot.
 
 To return to a specific task, select its turn. You can include other turns
 such as corrections, check results and follow-up questions. If several
-selected turns have retry details, saving keeps the transcript only.
+selected turns have retry details, **Remember for later** defaults to
+**Transcript only**. Choose a task or suggestion by turn number to
+preview its exact goal and input paths. You can switch choices without
+changing the transcript. Changing the selected turns clears the choice.
 With exactly one retryable task,
 **Remember task wording and input paths for retry** adds the displayed
 goal, existing input paths and any limits on editable files to this

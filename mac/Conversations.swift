@@ -69,18 +69,17 @@ struct ConversationLibrary: View {
     @State private var edits: [Int: String] = [:]
     @State private var preview: Fields?
     @State private var task = false
-    @State private var rememberTask = false
+    @State private var retryChoice: Int?
     @State private var savedTask: SavedTask?
+    @State private var savedRetryTurn: Int?
     @State private var retrying = false
     private var retryCandidates: [Int] {
         guard entry == nil else { return [] }
-        let candidates = selected.sorted().filter { retryTasks.indices.contains($0) && retryTasks[$0] != nil }
-        let started = candidates.filter { retryTasks[$0]?.isSuggestion == false }
-        return started.isEmpty ? candidates : started
+        return selected.sorted().filter { retryTasks.indices.contains($0) && retryTasks[$0] != nil }
     }
     private var selectedRetry: Int? {
-        let candidates = retryCandidates
-        return candidates.count == 1 ? candidates.first : nil
+        guard let retryChoice, retryCandidates.contains(retryChoice) else { return nil }
+        return retryChoice
     }
     @State private var error = ""
     @State private var saved = false
@@ -119,6 +118,7 @@ struct ConversationLibrary: View {
     private func choose(_ index: Int?, turn: Int? = nil) {
         if let entry { edits[entry] = question }
         var retry: SavedTask?
+        var retryTurn: Int?
         var rows = current
         var text = ""
         if let index {
@@ -129,10 +129,12 @@ struct ConversationLibrary: View {
                 return
             }
             retry = SavedTask.decode(result["retryTask"])
+            retryTurn = result["retryTurn"].flatMap(Int.init)
             rows = loaded
             text = edits[index] ?? result["draft"] ?? ""
         }
         savedTask = retry
+        savedRetryTurn = retryTurn
         turns = rows
         question = text
         // Navigating within the same snapshot must keep manual choices.
@@ -141,14 +143,14 @@ struct ConversationLibrary: View {
         landing = turn
         navigation = UUID()
         includeDraft = false
-        rememberTask = false
+        retryChoice = nil
         error = ""
         saved = false
     }
 
     private func save() {
         let indices = selected.sorted()
-        let retry = rememberTask ? selectedRetry : nil
+        let retry = selectedRetry
         let snapshot = LocalConversation(title: title, turns: indices.map { turns[$0] },
                                          draft: includeDraft ? draft : "", retry: retry.flatMap { retryTasks[$0] },
                                          retryTurn: indices.count > 1 ? retry.flatMap { indices.firstIndex(of: $0) } : nil)
@@ -159,7 +161,7 @@ struct ConversationLibrary: View {
         title = ""
         selected = []
         includeDraft = false
-        rememberTask = false
+        retryChoice = nil
         saved = true
         error = ""
         list()
@@ -239,7 +241,7 @@ struct ConversationLibrary: View {
                             HStack {
                                 Toggle("Turn \(i + 1)", isOn: Binding(get: { selected.contains(i) }, set: { on in
                                     if on { selected.insert(i) } else { selected.remove(i) }
-                                    rememberTask = false
+                                    retryChoice = nil
                                     saved = false
                                 })).font(.headline)
                                 if landing == i { Label("Search match", systemImage: "magnifyingglass").font(.caption) }
@@ -258,16 +260,28 @@ struct ConversationLibrary: View {
     }
 
     @ViewBuilder private var saveControls: some View {
-        if let index = selectedRetry, let retry = retryTasks[index] {
-            Toggle(retry.isSuggestion ? "Remember suggestion and input paths for review" : "Remember task wording and input paths for retry", isOn: $rememberTask)
-            if rememberTask {
-                ScrollView {
-                    Text(verbatim: retry.goal + "\n\n" + retry.inputSummary)
-                        .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 78)
+        let candidates = retryCandidates
+        if candidates.count == 1, let index = candidates.first, let retry = retryTasks[index] {
+            Toggle(retry.isSuggestion ? "Remember suggestion and input paths for review" : "Remember task wording and input paths for retry",
+                   isOn: Binding(get: { retryChoice == index }, set: { retryChoice = $0 ? index : nil }))
+        } else if candidates.count > 1 {
+            Picker("Remember for later", selection: $retryChoice) {
+                Text("Transcript only").tag(Int?.none)
+                ForEach(candidates, id: \.self) { index in
+                    if let task = retryTasks[index] {
+                        let kind = task.isSuggestion ? "Suggestion" : "Task"
+                        let focus = task.goal.components(separatedBy: "\n\nImmediate objective\n").last ?? task.goal
+                        let title = focus.prefix(while: { !$0.isNewline }).prefix(36)
+                        Text(verbatim: "Turn \(index + 1) · \(kind) · \(title)").tag(Optional(index))
+                    }
+                }
             }
-        } else if retryCandidates.count > 1 {
-            Text("Saving these turns keeps the transcript only. Select one task or one suggestion to keep its goal and paths too.").font(.caption).foregroundStyle(.secondary)
+        }
+        if let index = selectedRetry, let retry = retryTasks[index] {
+            ScrollView {
+                Text(verbatim: retry.goal + "\n\n" + retry.inputSummary)
+                    .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 78).id(index)
         }
         if !draft.isEmpty {
             Toggle("Save this unsent draft too", isOn: $includeDraft)
@@ -284,7 +298,10 @@ struct ConversationLibrary: View {
     private var continueControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             if modelConfigured, let savedTask {
-                Button(savedTask.reviewLabel) { retrying = true }.disabled(!draft.isEmpty)
+                HStack {
+                    Button(savedTask.reviewLabel) { retrying = true }.disabled(!draft.isEmpty)
+                    if let savedRetryTurn { Text("Turn \(savedRetryTurn + 1)").foregroundStyle(.secondary) }
+                }
                 Text("Review the original goal and file list. Saved turns and attachments are omitted.").font(.caption)
             }
             Text("Next question or task · starts with the saved draft, if any")
@@ -326,7 +343,7 @@ struct ConversationLibrary: View {
                     } else if !turns.isEmpty {
                         Button(selected.count == turns.count ? "Clear selection" : "Select all turns") {
                             selected = selected.count == turns.count ? [] : Set(turns.indices)
-                            rememberTask = false
+                            retryChoice = nil
                             saved = false
                         }
                     }
