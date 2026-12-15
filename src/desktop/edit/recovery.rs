@@ -86,7 +86,13 @@ impl Pair {
     fn compare(&self, root: &Path) -> (Value, Option<String>) {
         let first = self.first.observe(root, self.project);
         let second = self.second.observe(root, self.project);
-        let mut report = json!({"summary":format!("{} · {}\n{} · {}", self.first.file,first.label(),self.second.file,second.label())});
+        let first_status = match first {
+            Seen::Approved(id) if id != self.staged_first => {
+                "Contents match, but the file was replaced. Recovery cannot verify the original save. Review both files and start a fresh edit if needed."
+            }
+            _ => first.label(),
+        };
+        let mut report = json!({"summary":format!("{} · {}\n{} · {}", self.first.file,first_status,self.second.file,second.label())});
         if let Some(warning) = &self.warning {
             report["warning"] = json!(warning);
         }
@@ -435,7 +441,15 @@ mod tests {
             }
             let before = [root.join("one"), root.join("sub/two")].map(|p| fs::read(p).unwrap());
             assert!(handle(&profile, &root, &input).is_err(), "{case}");
-            assert!(preview(&root, &profile).get("proposed").is_none());
+            let current = preview(&root, &profile);
+            assert!(current.get("proposed").is_none());
+            if case == "first replaced" {
+                assert!(current["summary"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Contents match, but the file was replaced"));
+                assert!(current.get("remaining").is_none());
+            }
             assert_eq!(
                 before,
                 [root.join("one"), root.join("sub/two")].map(|p| fs::read(p).unwrap())
