@@ -40,6 +40,152 @@ private struct LocalConversation: Encodable {
     let retryTurn: Int?
 }
 
+struct LeaveProject: Identifiable {
+    struct Thread: Identifiable {
+        let id: String
+        let number: Int
+        let turns: [String]
+        let draft: String
+    }
+
+    let id = UUID()
+    let destination: String?
+    let direction: String?
+    let canSaveDirection: Bool
+    let endsUndo: Bool
+    let threads: [Thread]
+}
+
+struct SaveBeforeLeaving: View {
+    let root: String
+    let request: LeaveProject
+    let saveDirection: () -> String?
+    let leave: (Set<String>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var keepDirection = false
+    @State private var savedDirection = false
+    @State private var selected: Set<String> = []
+    @State private var titles: [String: String] = [:]
+    @State private var history: Fields = [:]
+    @State private var problem = ""
+    @State private var date = Date.now.formatted(date: .abbreviated, time: .shortened)
+
+    private var skipping: Bool {
+        request.threads.count > selected.count || (request.direction != nil && !keepDirection && !savedDirection)
+    }
+
+    private func title(_ thread: LeaveProject.Thread) -> String {
+        titles[thread.id] ?? "Thread \(thread.number) · \(date)"
+    }
+
+    private func save() {
+        problem = ""
+        if keepDirection && !savedDirection {
+            if let error = saveDirection() { problem = error; return }
+            savedDirection = true
+        }
+        if !selected.isEmpty {
+            let entries = request.threads.filter { selected.contains($0.id) }.map {
+                LocalConversation(title: title($0), turns: $0.turns, draft: $0.draft, retry: nil, retryTurn: nil)
+            }
+            guard let version = history["historyRevision"],
+                  let data = try? JSONEncoder().encode(entries) else {
+                problem = history["error"] ?? "Could not prepare the selected threads."
+                return
+            }
+            let result = call(["op":"save_threads", "root":root, "historyRevision":version,
+                               "selection":String(decoding: data, as: UTF8.self)])
+            guard result["historyRevision"] != nil else {
+                problem = result["error"] ?? "Could not verify the selected threads."
+                return
+            }
+        }
+        leave(selected)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(request.destination == nil ? "Save before quitting?" : "Save before switching projects?")
+                .font(.title2.bold())
+            Text(verbatim: root).font(.callout).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+            if let destination = request.destination {
+                Text(verbatim: "Opening " + destination).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+            }
+            if !request.threads.isEmpty {
+                Text("Selected threads save the text shown below, unencrypted on this Mac in Project conversations. Check for private text. Attachments, separate check excerpts, retry settings and permissions are excluded.")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let direction = request.direction {
+                        if savedDirection {
+                            Label("Direction saved", systemImage: "checkmark.circle")
+                        } else {
+                            if !request.canSaveDirection {
+                                Text("Direction is blank. Stay to edit it, or leave the saved version unchanged.")
+                            } else {
+                                let blank = direction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                Toggle(blank ? "Clear saved Direction" : "Save Direction", isOn: $keepDirection)
+                                if request.endsUndo { Text("Saving Direction ends Undo import.").font(.callout) }
+                                if !blank { Text(verbatim: direction).textSelection(.enabled).font(.callout) }
+                            }
+                        }
+                        Divider()
+                    }
+                    ForEach(request.threads) { thread in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Toggle("Thread \(thread.number)", isOn: Binding(get: { selected.contains(thread.id) }, set: { on in
+                                    if on { selected.insert(thread.id) } else { selected.remove(thread.id) }
+                                })).fontWeight(.semibold)
+                                if !thread.turns.isEmpty {
+                                    Text(thread.turns.count == 1 ? "1 turn" : "\(thread.turns.count) turns").foregroundStyle(.secondary)
+                                }
+                                if !thread.draft.isEmpty { Text("Unsent draft").foregroundStyle(.secondary) }
+                            }
+                            if selected.contains(thread.id) {
+                                TextField("Conversation title", text: Binding(get: { title(thread) }, set: { titles[thread.id] = $0 }))
+                                    .accessibilityLabel("Title for thread \(thread.number)")
+                            }
+                            if !thread.draft.isEmpty {
+                                Text(verbatim: thread.draft).font(.callout).textSelection(.enabled)
+                            }
+                            if !thread.turns.isEmpty {
+                                DisclosureGroup("Review transcript") {
+                                    ForEach(thread.turns.indices, id: \.self) { index in
+                                        Text(verbatim: thread.turns[index]).textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        Divider()
+                                    }
+                                }.font(.callout)
+                            }
+                        }
+                        Divider()
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !problem.isEmpty { Text(verbatim: problem).foregroundStyle(.red).textSelection(.enabled) }
+            if skipping {
+                Text("Unselected changes will close without saving.").fontWeight(.medium)
+            }
+            HStack {
+                Button("Stay") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if selected.isEmpty && !keepDirection {
+                    Button(request.destination == nil ? "Quit without saving" : "Switch without saving", role: .destructive) { leave([]) }
+                } else {
+                    Button(request.destination == nil ? "Save and quit" : "Save and switch", action: save)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }.padding(22).frame(width: 580, height: request.threads.isEmpty ? 330 : (request.threads.count == 1 && request.direction == nil ? 400 : 480))
+            .onAppear {
+                if !request.threads.isEmpty {
+                    history = call(["op":"conversations", "root":root])
+                }
+            }
+    }
+}
+
 struct ConversationLibrary: View {
     let root: String
     let current: [String]
@@ -52,6 +198,7 @@ struct ConversationLibrary: View {
     let restore: (String) -> Void
     let ask: (String, String) -> Void
     let startTask: (InvestigationSheet.Request) -> Void
+    let didSave: (Set<Int>, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var titles: [String] = []
     @State private var revision = ""
@@ -158,6 +305,7 @@ struct ConversationLibrary: View {
         let result = call(["op":"save_conversation", "root":root, "historyRevision":revision,
                            "selection":String(decoding: bytes, as: UTF8.self)])
         if let problem = result["error"] { error = problem; return }
+        didSave(selected, includeDraft)
         title = ""
         selected = []
         includeDraft = false

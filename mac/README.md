@@ -77,8 +77,18 @@ the project. An old answer can refer to an earlier version of either.
 Check the next request before sending. Finish the current request or
 review before switching. Only one thread can run at a time.
 
-Open threads live in memory until you change projects or quit. To keep
-material for later, choose the current thread in **Project conversations**.
+Before quitting or opening another folder, Native offers to keep unsaved
+work. **Stay** returns to the workspace. Select Direction or any threads
+to keep, inspect each transcript and name the snapshots. Each thread saves
+the displayed text including unsent guidance and the workspace draft in
+**Project conversations** on this Mac. Separate attachments, check excerpts
+and retry settings are excluded. A draft from an edit request reopens as
+plain text. Permissions expire. Unselected changes close without saving.
+
+Direction saves first and ends Undo import. The selected thread snapshots
+save together. If that step fails, Direction stays saved and the threads
+stay open. To keep only certain turns or include retry settings, use the
+current thread in **Project conversations** before leaving.
 Name a snapshot and choose individual turns or **Select all turns**.
 An unsent workspace draft
 has its own checkbox. Check the displayed text for sensitive data, including
@@ -1040,8 +1050,8 @@ is silently dropped to make a request fit.
 
 The last folder is stored in app preferences. Saved directions live under
 ~/Library/Application Support/Pi-Max Rust Alpha, keyed by canonical project
-path. Unless you choose to pause a review, replies stay in the current
-window until you change projects or quit. Save Direction before quitting.
+path. Live reply context stays in memory. Saved thread text can be reviewed
+again before starting a fresh conversation.
 
 ### Editing a proposal yourself
 
@@ -1084,9 +1094,12 @@ correction can return it to review for testing and approval.
 Use the app menu’s **Quit** or ⌘Q with a proposal open to see the same
 preview. Choose **Keep reviewing**, **Quit without saving** or **Save and quit**.
 A failed save leaves the review open. If a check or request preview is open
-over the proposal, return to the review first. This protection applies only to pending reviews.
-Live requests and conversations alone remain in memory. A forced quit
-bypasses the preview.
+over the proposal, return to the review first. When there is other unsaved
+work, **Discard proposal now** or **Save and pause** closes the proposal
+before you choose what else to keep. **Stay** in that second step keeps
+the workspace open. It cannot restore a discarded proposal. For an active
+model request, stopping drops the in-progress response and any drafts it
+was preparing. A forced quit bypasses these choices.
 
 After reopening the project, **Paused review** shows the saved transcript
 and names. **Move to review** reads those files locally and verifies their

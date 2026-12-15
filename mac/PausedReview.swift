@@ -5,13 +5,31 @@ import SwiftUI
 @MainActor
 final class ReviewQuit: NSObject, NSApplicationDelegate, ObservableObject {
     var pending: () -> Bool = { false }
+    var reviewWorkspace: () -> Bool = { false }
+    private var confirmed = false
     @Published private(set) var request = 0
     @Published private(set) var finishing = false
 
     func intercept() -> Bool {
-        guard pending() else { return false }
-        request += 1
-        return true
+        if confirmed { return false }
+        if pending() {
+            request += 1
+            return true
+        }
+        // A different editor or check may still own its own unsaved work.
+        if NSApp.windows.contains(where: { $0.isVisible && $0.sheetParent != nil }) {
+            NSSound.beep()
+            return true
+        }
+        return reviewWorkspace()
+    }
+
+    func quitConfirmed() {
+        DispatchQueue.main.async {
+            self.confirmed = true
+            NSApp.terminate(nil)
+            self.confirmed = false
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -67,14 +85,14 @@ private struct CorrectionPreview: View {
 
 struct PauseReview: View {
     let action: PauseAction
-    let leave: () -> Void
+    let otherWork: Bool
     let root: String
     let fields: Fields
     let correction: Fields
     let turn: String
     let conversation: String
     let history: String
-    let finish: () -> Void
+    let finish: (Bool, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var status: Fields = [:]
     @State private var includeEarlier = false
@@ -92,7 +110,7 @@ struct PauseReview: View {
     }
 
     private var saveTitle: String {
-        if action == .quit { return occupied ? "Replace paused review and quit" : "Save and quit" }
+        if action == .quit && !otherWork { return occupied ? "Replace paused review and quit" : "Save and quit" }
         return occupied ? "Replace paused review" : "Save and pause"
     }
 
@@ -114,10 +132,14 @@ struct PauseReview: View {
             }.padding(8).background(.background)
             Text("Reopening requires the same original files. Earlier file access, model context and approvals expire. Sending a correction requires a fresh review.").font(.callout)
             if occupied { Text("This replaces the other paused review for this project.").foregroundStyle(.orange) }
+            if action == .quit && otherWork {
+                Text("Pausing or discarding closes this proposal now. You can then choose what other work to keep before quitting.")
+                    .fontWeight(.medium)
+            }
             if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
             HStack {
                 if action == .quit {
-                    Button("Quit without saving", role: .destructive) { leave() }
+                    Button(otherWork ? "Discard proposal now" : "Quit without saving", role: .destructive) { finish(false, false) }
                 }
                 Spacer()
                 Button(action == .quit ? "Keep reviewing" : "Back") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -127,8 +149,7 @@ struct PauseReview: View {
                                  "transcript":transcript, "history":history]
                     let result = call(input.merging(selectedCorrection) { original, _ in original })
                     if let issue = result["error"] { error = issue }
-                    else if action == .quit { leave() }
-                    else { finish() }
+                    else { finish(true, includeEarlier) }
                 }.disabled(status["revision"] == nil)
             }
         }.padding(22).frame(width: 590, height: 520)

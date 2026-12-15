@@ -76,7 +76,8 @@ private struct Turn: Identifiable {
         // appended to it without wrapping the same task on every return.
         if label == "Saved turn" { return message }
         let heading = label == "Resumed review" ? "" : label + " · " + message
-        return [heading, activity, response, failure].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let note = unsentGuidance.isEmpty ? "" : "Unsent guidance\n" + unsentGuidance
+        return [heading, activity, response, failure, note].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     var suggestedGoal: String? {
@@ -525,6 +526,7 @@ private struct ReviewEditor: View {
 private struct ThreadViewState {
     let number: Int
     let turns: [Turn]
+    let draft: String
     let newQuestion: Bool
     let includePlan: Bool
     let recentFiles: [String]
@@ -618,6 +620,13 @@ private struct Workspace: View {
     @State private var threadID = ""
     @State private var threadNumber = 1
     @State private var otherThreads: [String: ThreadViewState] = [:]
+    // Match the text the engineer saved or explicitly discarded. A later
+    // check or revision can change a turn without changing its ID.
+    @State private var reviewedTurns: [UUID: String] = [:]
+    @State private var keptDrafts: [String: String] = [:]
+    @State private var leaving: LeaveProject?
+    @State private var confirmedLeave: LeaveProject?
+    @State private var stopBeforeLeaving = false
     @State private var hasPaused = false
     @State private var openingPaused = false
     @State private var restored: ChangeReview?
@@ -642,7 +651,7 @@ private struct Workspace: View {
     private var asking: Bool { !canReply || newQuestion }
     @State private var following = true
     @State private var scroll = ScrollPosition(edge: .top)
-    private var dirty: Bool { text != saved }
+    private var dirty: Bool { !text.utf8.elementsEqual(saved.utf8) }
 
     private func load(_ path: String) {
         let result = call(["op": "load", "root": path])
@@ -657,6 +666,10 @@ private struct Workspace: View {
         threadID = result["thread"] ?? ""
         threadNumber = 1
         otherThreads = [:]
+        reviewedTurns = [:]
+        keptDrafts = [:]
+        openingByPath = false
+        folderPath = ""
         lastProject = path
         guidance = ""
         acceptDirection(result)
@@ -695,13 +708,13 @@ private struct Workspace: View {
             error = result["error"] ?? "Could not open this thread."
             return
         }
-        otherThreads[threadID] = ThreadViewState(number: threadNumber, turns: turns,
-            newQuestion: newQuestion, includePlan: includePlan, recentFiles: recentFiles)
+        otherThreads[threadID] = currentThread
         let restored = otherThreads.removeValue(forKey: next)
         threadID = next
         threadNumber = restored?.number ?? otherThreads.count + 1
         if let raw = result["turns"], let rows = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
             turns = rows.map { Turn(label: "Saved turn", message: $0) }
+            keptDrafts[next] = draft
             if let position = Int(result["retryTurn"] ?? ""), rows.indices.contains(position),
                let task = SavedTask.decode(result["retryTask"]),
                let version = snapshot["historyRevision"], let index = Int(snapshot["entry"] ?? "") {
@@ -720,6 +733,39 @@ private struct Workspace: View {
         scroll.scrollTo(edge: .bottom)
     }
 
+    private var currentThread: ThreadViewState {
+        ThreadViewState(number: threadNumber, turns: turns, draft: answer,
+                        newQuestion: newQuestion, includePlan: includePlan, recentFiles: recentFiles)
+    }
+
+    private func needsSave(_ turn: Turn) -> Bool {
+        turn.label != "Saved turn" && reviewedTurns[turn.id]?.utf8.elementsEqual(turn.localTranscript.utf8) != true
+    }
+
+    private func needsSave(_ id: String, _ thread: ThreadViewState, excluding turnID: UUID? = nil) -> Bool {
+        if !thread.draft.isEmpty && keptDrafts[id]?.utf8.elementsEqual(thread.draft.utf8) != true { return true }
+        return thread.turns.contains { $0.id != turnID && needsSave($0) }
+    }
+
+    private func hasUnsavedWork(excluding turnID: UUID? = nil) -> Bool {
+        dirty || needsSave(threadID, currentThread, excluding: turnID) || otherThreads.contains { needsSave($0.key, $0.value) }
+    }
+
+    private func reviewLeave(for destination: String?) -> Bool {
+        if busy { stopBeforeLeaving = true; return true }
+        if leaving != nil { return true }
+        guard hasUnsavedWork() else { return false }
+        var open = otherThreads
+        open[threadID] = currentThread
+        let pending = open.filter { needsSave($0.key, $0.value) }.sorted { $0.value.number < $1.value.number }
+        let rows = pending.map { id, thread in
+            LeaveProject.Thread(id: id, number: thread.number, turns: thread.turns.map(\.localTranscript), draft: thread.draft)
+        }
+        leaving = LeaveProject(destination: destination, direction: dirty ? text : nil,
+                               canSaveDirection: !noObjective, endsUndo: directionRecord["beforeImport"] != nil, threads: rows)
+        return true
+    }
+
     private func choose() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -727,16 +773,12 @@ private struct Workspace: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Open project"
         guard panel.runModal() == .OK, let folder = panel.url else { return }
+        openProject(folder)
+    }
+
+    private func openProject(_ folder: URL) {
         let path = folder.resolvingSymlinksInPath().path
-        if !otherThreads.isEmpty || !turns.isEmpty {
-            let alert = NSAlert()
-            alert.messageText = "Leave open threads?"
-            alert.informativeText = "Opening a project closes all threads and drafts in this window. Save any turns or drafts you want to keep in Project conversations first."
-            alert.addButton(withTitle: "Stay")
-            alert.addButton(withTitle: "Open project")
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-        }
-        load(path)
+        if !reviewLeave(for: path) { load(path) }
     }
 
     private func refine() {
@@ -1409,29 +1451,37 @@ private struct Workspace: View {
         }.padding(12).background(.bar, in: RoundedRectangle(cornerRadius: 12))
     }
 
+    @ViewBuilder private var openProjectActions: some View {
+        if openingByPath {
+            TextField("Absolute folder path", text: $folderPath)
+                .accessibilityLabel("Project folder path").textFieldStyle(.roundedBorder)
+            HStack {
+                Button("Open folder") {
+                    let path = (folderPath as NSString).expandingTildeInPath
+                    guard path.hasPrefix("/") else { error = "Enter an absolute folder path."; return }
+                    openProject(URL(fileURLWithPath: path))
+                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(folderPath.isEmpty)
+                Button("Cancel") { openingByPath = false; folderPath = ""; error = "" }.keyboardShortcut(.cancelAction)
+            }
+        } else {
+            HStack(spacing: 18) {
+                if root.isEmpty {
+                    Button("Open project…", action: choose).buttonStyle(.borderedProminent)
+                        .controlSize(.large).keyboardShortcut("o")
+                } else {
+                    Button("Open project…", action: choose).keyboardShortcut("o")
+                }
+                Button("Enter path") { openingByPath = true }.buttonStyle(.link)
+            }
+        }
+    }
+
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 18) {
             Label("Pi-Max", systemImage: "square.stack.3d.up.fill").font(.title3.bold()).foregroundStyle(.tint)
             Text("Open a project").font(.largeTitle.bold())
             Text("Choose a folder to explore its files, set a direction or pick up saved work.").font(.title3)
-            if openingByPath {
-                TextField("Absolute folder path", text: $folderPath)
-                    .accessibilityLabel("Project folder path").textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("Open folder") {
-                        let path = (folderPath as NSString).expandingTildeInPath
-                        guard path.hasPrefix("/") else { error = "Enter an absolute folder path."; return }
-                        load(URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
-                    }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(folderPath.isEmpty)
-                    Button("Cancel") { openingByPath = false; folderPath = ""; error = "" }.keyboardShortcut(.cancelAction)
-                }
-            } else {
-                HStack(spacing: 18) {
-                    Button("Open project…", action: choose).buttonStyle(.borderedProminent)
-                        .controlSize(.large).keyboardShortcut("o")
-                    Button("Enter path") { openingByPath = true }.buttonStyle(.link)
-                }
-            }
+            openProjectActions
             Text(modelConfigured
                  ? "Opening a folder stays local. Review each request before sharing anything with Qwen."
                  : "Local tools only. No model is configured in this build. You can browse and edit files, save plans and run checks.")
@@ -1592,7 +1642,7 @@ private struct Workspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Pi-Max", systemImage: "square.stack.3d.up.fill").font(.title.bold())
-                Button("Open project…", action: choose).keyboardShortcut("o").disabled(dirty)
+                openProjectActions.disabled(busy || editingFile)
                 Group {
                     Text(URL(fileURLWithPath: root).lastPathComponent).font(.headline).lineLimit(2)
                     Text(root).foregroundStyle(.secondary).font(.caption).lineLimit(2).truncationMode(.middle).help(root).textSelection(.enabled)
@@ -1645,15 +1695,12 @@ private struct Workspace: View {
                         Button("Paused review…") { openingPaused = true }.disabled(dirty)
                     }
                     planSection
-                }
+                }.disabled(busy || editingFile || !answer.isEmpty)
                 if plan["path"] != nil && turns.contains(where: \.sessionEntry) {
                     Button("Review session…", action: reviewSession)
+                        .disabled(busy || editingFile || !answer.isEmpty)
                 }
-                if !turns.isEmpty || !answer.isEmpty {
-                    Text("Save turns and drafts in Project conversations before leaving.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }.disabled(busy || editingFile || !answer.isEmpty).padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(width: 278).background(.bar)
     }
 
@@ -1730,11 +1777,41 @@ private struct Workspace: View {
         Group {
             if root.isEmpty { welcome } else { workspace }
         }
+        .windowDismissBehavior(busy || hasUnsavedWork() ? .disabled : .automatic)
         .onAppear {
             quit.pending = { [change = $change, restored = $restored, local = $localFile] in
                 change.wrappedValue != nil || restored.wrappedValue != nil || local.wrappedValue != nil
             }
+            quit.reviewWorkspace = { reviewLeave(for: nil) }
             if root.isEmpty && !lastProject.isEmpty { load(lastProject) }
+        }
+        .alert("Stop this request before quitting?", isPresented: $stopBeforeLeaving) {
+            Button("Stay", role: .cancel) {}
+            Button("Stop and review", role: .destructive) {
+                if busy { stopReply() }
+                if change == nil { _ = reviewLeave(for: nil) }
+            }
+        } message: {
+            Text("Stopping discards the in-progress response and its drafts. You can review completed turns and unsent text next.")
+        }
+        .sheet(item: $leaving, onDismiss: {
+            guard let intent = confirmedLeave else { return }
+            confirmedLeave = nil
+            if let path = intent.destination { load(path) }
+            else { quit.quitConfirmed() }
+        }) { intent in
+            SaveBeforeLeaving(root: root, request: intent, saveDirection: {
+                save()
+                return error.isEmpty ? nil : error
+            }) { kept in
+                for id in kept {
+                    guard let thread = id == threadID ? currentThread : otherThreads[id] else { continue }
+                    keptDrafts[id] = thread.draft
+                    for turn in thread.turns { reviewedTurns[turn.id] = turn.localTranscript }
+                }
+                confirmedLeave = intent
+                leaving = nil
+            }
         }
         .sheet(isPresented: Binding(get: { refinement != nil }, set: { if !$0 { refinement = nil } })) {
             if let refinement {
@@ -1774,6 +1851,9 @@ private struct Workspace: View {
                 answer = request.question
                 clearEdit()
                 investigate(request)
+            }, didSave: { indices, keptDraft in
+                for index in indices { reviewedTurns[turns[index].id] = turns[index].localTranscript }
+                if keptDraft { keptDrafts[threadID] = answer }
             })
         }
         .sheet(isPresented: $recoveringSave) {
@@ -1848,13 +1928,15 @@ private struct Workspace: View {
             }, pause: { action, correction, leave in
                 let turn = turns[review.index]
                 let checks = ([review.fields["history"] ?? ""] + turn.proposalChecks).filter { !$0.isEmpty }
-                return PauseReview(action: action, leave: leave, root: root, fields: review.fields,
+                return PauseReview(action: action, otherWork: hasUnsavedWork(excluding: turn.id),
+                                   root: root, fields: review.fields,
                                    correction: correction, turn: turn.localTranscript,
                                    conversation: turns.map(\.localTranscript).joined(separator: "\n\n"),
-                                   history: checks.joined(separator: "\n\n")) {
-                    hasPaused = true
-                    change = nil
-                    turns[review.index].response += "\nPaused on this Mac. No change applied."
+                                   history: checks.joined(separator: "\n\n")) { paused, earlier in
+                    if paused { hasPaused = true } else { cancel() }
+                    turns[review.index].response += paused ? "\nPaused on this Mac. No change applied." : "\nDiscarded. No change applied."
+                    for item in turns where earlier || item.id == turn.id { reviewedTurns[item.id] = item.localTranscript }
+                    if action == .quit { leave() } else { change = nil }
                 }
             }, checkWarning: review.fields["checkWarning"], second: review.retrySecond,
             failure: review.retry.map { turns[$0].failure } ?? review.fields["correctionFailure"],
