@@ -106,7 +106,9 @@ struct Paused {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Correction {
-    second: bool,
+    // Older saved reviews used a Boolean to select the second file.
+    #[serde(alias = "second", deserialize_with = "decode_member")]
+    member: usize,
     diff_only: bool,
     note: String,
     excerpt: String,
@@ -121,6 +123,19 @@ enum CorrectionState {
     Retired(String),
 }
 
+fn decode_member<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<usize, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Index {
+        Legacy(bool),
+        Current(usize),
+    }
+    Ok(match Index::deserialize(reader)? {
+        Index::Legacy(second) => usize::from(second),
+        Index::Current(index) => index,
+    })
+}
+
 impl Correction {
     fn capture(review: &Review, input: &Value) -> Result<Option<Self>, String> {
         let Some(member) = input["correctionMember"].as_str() else {
@@ -130,22 +145,17 @@ impl Correction {
                 Ok(None)
             };
         };
-        let second = member != review.id.to_string();
-        if second
-            && !review
-                .related
-                .as_ref()
-                .is_some_and(|r| r.id.to_string() == member)
-        {
-            return Err("Review the correction target again.".into());
-        }
+        let member = review
+            .members()
+            .position(|r| r.id.to_string() == member)
+            .ok_or("Review the correction target again.")?;
         let state = match (review.retired, input.get("correctionFailure")) {
             (false, None) => CorrectionState::Unsent,
             (true, Some(Value::String(reason))) => CorrectionState::Retired(reason.clone()),
             _ => return Err("Review the correction status again.".into()),
         };
         let correction = Self {
-            second,
+            member,
             diff_only: input["diffOnly"] == "yes",
             note: input["correctionNote"].as_str().ok_or(INVALID)?.into(),
             excerpt: if input["keepExcerpt"] == "yes" {
@@ -176,7 +186,7 @@ impl Correction {
 
     fn show(&self, fields: &mut Value, file: &str) {
         fields["correctionFile"] = json!(file);
-        fields["correctionSecond"] = json!(if self.second { "yes" } else { "no" });
+        fields["correctionIndex"] = json!(self.member.to_string());
         fields["diffOnly"] = json!(if self.diff_only { "yes" } else { "no" });
         fields["correctionNote"] = json!(self.note);
         fields["checkExcerpt"] = json!(self.excerpt);
@@ -251,10 +261,7 @@ pub(in crate::desktop) fn handle(
         let paused = Paused {
             correction: Correction::capture(review, input)?,
             project: project(root)?,
-            files: std::iter::once(review)
-                .chain(review.related.as_deref())
-                .map(FileDraft::capture)
-                .collect(),
+            files: review.members().map(FileDraft::capture).collect(),
             transcript: transcript.to_owned(),
             history: history.to_owned(),
             interrupted: review.interrupted,
@@ -281,8 +288,8 @@ pub(in crate::desktop) fn handle(
         save("")?;
         return Ok(json!({}));
     }
-    let mut paused: Paused = serde_json::from_str(&record.text).map_err(|_| INVALID)?;
-    if !(1..=2).contains(&paused.files.len()) {
+    let paused: Paused = serde_json::from_str(&record.text).map_err(|_| INVALID)?;
+    if !(1..=super::MAX_DRAFTS).contains(&paused.files.len()) {
         return Err(INVALID.into());
     }
     for draft in &paused.files {
@@ -301,7 +308,7 @@ pub(in crate::desktop) fn handle(
     if let Some(correction) = &paused.correction {
         let file = paused
             .files
-            .get(usize::from(correction.second))
+            .get(correction.member)
             .filter(|_| correction.valid())
             .ok_or(INVALID)?;
         correction.show(&mut context, &file.file);
@@ -338,9 +345,14 @@ pub(in crate::desktop) fn handle(
     {
         return Err(CHANGED.into());
     }
-    let mut review = paused.files.remove(0).restore(root)?;
-    if let Some(second) = paused.files.pop() {
-        review = review.with_related(second.restore(root)?)?;
+    let mut drafts = paused.files.into_iter();
+    let mut review = drafts.next().ok_or(INVALID)?.restore(root)?;
+    for file in drafts {
+        let next = file.restore(root)?;
+        if next.target.creating() {
+            return Err(INVALID.into());
+        }
+        review = review.with_related(next)?;
     }
     review.interrupted = paused.interrupted;
     review.unchanged = paused.unchanged;
@@ -359,7 +371,7 @@ pub(in crate::desktop) fn handle(
     if let Value::Object(context) = context {
         fields.as_object_mut().ok_or(INVALID)?.extend(context);
     }
-    // Moving back to memory consumes the slot once, after both files
+    // Moving back to memory consumes the slot once, after all files
     // validate. Another window cannot revive the same review after discard.
     save("")?;
     *active = Some(review);
@@ -446,7 +458,7 @@ mod tests {
             let mut pair = draft(&root, "a").with_related(draft(&root, "b")).unwrap();
             pair.target.task_files = Some("expired grant".into());
             pair.failed_checks.insert(CheckedInputs::PROJECT);
-            let second = pair.related.as_ref().unwrap().id.to_string();
+            let second = pair.related[0].id.to_string();
             pair.select_correction(Some(&second)).unwrap();
             let _ = pair.retire("earlier attempt".into());
             let mut active = Some(pair);
@@ -490,13 +502,13 @@ mod tests {
             let mut restored = call(&mut active, open).unwrap();
             assert_eq!(restored["correctionFailure"], "stream stopped");
             assert_eq!(restored["correctionNote"], "fix this");
-            assert_eq!(restored["correctionSecond"], "yes");
+            assert_eq!(restored["correctionIndex"], "1");
             assert_eq!(restored["diffOnly"], "yes");
             assert!(restored.get("taskFiles").is_none());
             let mut pair = active.take().unwrap();
             let id = pair.id.to_string();
             assert!(pair.test_copy(&id, &root, "project").is_err());
-            restored["approveBoth"] = json!("yes");
+            restored["approveAll"] = json!("yes");
             if !retry {
                 assert!(pair.apply(&restored).is_err());
                 assert_eq!(
@@ -505,7 +517,7 @@ mod tests {
                 );
                 continue;
             }
-            let new_second = pair.related.as_ref().unwrap().id.to_string();
+            let new_second = pair.related[0].id.to_string();
             assert_ne!(second, new_second);
             assert!(pair.select_correction(Some(&second)).is_err());
             pair.select_correction(Some(&new_second)).unwrap();
@@ -526,7 +538,7 @@ mod tests {
             assert_ne!(pair.id.to_string(), id);
             assert!(pair.check_warning().is_some());
             let mut fresh = pair.fields();
-            fresh["approveBoth"] = json!("yes");
+            fresh["approveAll"] = json!("yes");
             pair.apply(&fresh).unwrap();
             assert_eq!(
                 fs::read_to_string(root.join("a")).unwrap(),
@@ -566,6 +578,55 @@ mod tests {
         let result = handle(&profile, &root, &mut active, &open).unwrap();
         assert_eq!(result["correctionNote"], "new note");
         assert!(!active.unwrap().retired);
+    }
+
+    #[test]
+    fn third_file_correction_and_stale_middle_file_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("private");
+        let group = draft(&root, "a")
+            .with_related(draft(&root, "b"))
+            .unwrap()
+            .with_related(draft(&root, "c"))
+            .unwrap();
+        let id = group.id.to_string();
+        let member = group.related[1].id.to_string();
+        let mut active = Some(group);
+        let mut call = |input: Value| handle(&profile, &root, &mut active, &input);
+        let status = call(json!({"op":"paused_status"})).unwrap();
+        call(json!({"op":"pause_review","revision":status["revision"],"review":id,"transcript":"task","history":"","correctionMember":member,"correctionNote":"adjust last file"})).unwrap();
+        let mut open = call(json!({"op":"inspect_paused"})).unwrap();
+        assert_eq!(open["files"], "a\nb\nc");
+        open["op"] = json!("resume_paused");
+        fs::write(root.join("b"), "other work").unwrap();
+        assert!(call(open.clone()).is_err());
+        fs::write(root.join("b"), "before\nunchanged\n").unwrap();
+        let fields = call(open).unwrap();
+        assert_eq!(fields["correctionIndex"], "2");
+        assert_ne!(fields["review"], id);
+        let mut review = active.unwrap();
+        assert!(!review.has_task_files());
+        assert!(review.select_correction(Some(&member)).is_err());
+        let middle = review.related[0].id.to_string();
+        let mut changed = review
+            .revise_locally(
+                &json!({"review":fields["review"],"member":middle,"text":"revised\nunchanged\n"}),
+            )
+            .unwrap();
+        assert_ne!(fields["review"], changed["review"]);
+        changed["approveAll"] = json!("yes");
+        review.apply_in(&changed, &profile).unwrap();
+        for name in ["a", "c"] {
+            assert_eq!(
+                fs::read_to_string(root.join(name)).unwrap(),
+                "after\nunchanged\n"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("b")).unwrap(),
+            "revised\nunchanged\n"
+        );
     }
 
     #[test]
@@ -634,7 +695,7 @@ mod tests {
             fs::read_to_string(root.join("b")).unwrap(),
             "before\nunchanged\n"
         );
-        restored["approveBoth"] = json!("yes");
+        restored["approveAll"] = json!("yes");
         pair.apply(&restored).unwrap();
         for name in ["a", "b"] {
             assert_eq!(
@@ -754,7 +815,7 @@ mod tests {
             },
         );
         let previous = pair.fields();
-        let member = pair.related.as_ref().unwrap().id.to_string();
+        let member = pair.related[0].id.to_string();
         let change = json!({"review":id,"member":member,"text":"my draft\n"});
         let fields = pair.revise_locally(&change).unwrap();
         assert_ne!(fields["review"], previous["review"]);
@@ -765,7 +826,7 @@ mod tests {
             .unwrap()
             .contains("Not rechecked"));
         assert!(pair.checked.is_empty());
-        assert_eq!(pair.related.as_ref().unwrap().proposed.text, "my draft\n");
+        assert_eq!(pair.related[0].proposed.text, "my draft\n");
         assert_eq!(fields["proposed"], previous["proposed"]);
         assert!(pair.revise_locally(&change).is_err());
         assert!(pair
@@ -786,7 +847,7 @@ mod tests {
         let mut restored = handle(&profile, &root, &mut active, &open).unwrap();
         assert_eq!(restored["local"], "yes");
         assert_eq!(restored["interrupted"], "yes");
-        restored["approveBoth"] = json!("yes");
+        restored["approveAll"] = json!("yes");
         active.unwrap().apply(&restored).unwrap();
         assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "my draft\n");
     }

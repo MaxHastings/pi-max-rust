@@ -823,6 +823,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let goal = field("answer")?;
         let output = field("output").unwrap_or_default();
         let iterative = input["iterative"] == "yes";
+        snapshot.draft_set = iterative && input["draftSet"] == "yes";
         let mut details = if iterative {
             snapshot.preview_mode(goal, output, true)?
         } else {
@@ -1901,8 +1902,9 @@ mod tests {
         };
         let pair = make("one.txt").with_related(make("two.txt")).unwrap();
         let fields = pair.fields();
-        let other: Value = serde_json::from_str(fields["companion"].as_str().unwrap()).unwrap();
-        let mut revise = json!({"op":"revise","review": fields["review"],"member":other["review"],"note":"fix","lookups":"yes"});
+        let others: Vec<Value> =
+            serde_json::from_str(fields["companions"].as_str().unwrap()).unwrap();
+        let mut revise = json!({"op":"revise","review": fields["review"],"member":others[0]["review"],"note":"fix","lookups":"yes"});
         SESSION.lock().unwrap().review = Some(pair);
         let preview = dispatch(&revise).unwrap();
         let source = preview["source"].as_str().unwrap();

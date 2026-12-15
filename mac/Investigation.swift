@@ -333,7 +333,7 @@ struct InvestigationSheet: View {
                         if discovery != nil {
                             Text("Qwen can recommend a task or report no finding. No edits or commands.")
                         } else if task {
-                            Toggle("Allow a second file in the draft", isOn: $related)
+                            Toggle("Allow edits across files", isOn: $related)
                         } else {
                             Text("Read-only question. No edits or commands.")
                         }
@@ -437,7 +437,10 @@ struct InvestigationSheet: View {
             input["retryPaths"] = String(decoding: paths, as: UTF8.self)
             input["iterative"] = discovery == nil ? "yes" : "no"
         }
-        if input["iterative"] == "yes" { input["newSource"] = newSource }
+        if input["iterative"] == "yes" {
+            input["newSource"] = newSource
+            if related { input["draftSet"] = "yes" }
+        }
         input["recentWrite"] = recentWrite
         let request = input
         reading = true
@@ -507,7 +510,7 @@ struct InvestigationSheet: View {
     @ViewBuilder private var taskFields: some View {
         HStack {
             if continuing {
-                Text(replacement?.paired == true ? "Continue both drafts" : "Continue this draft").bold()
+                Text(replacement?.paired == true ? "Continue all drafts" : "Continue this draft").bold()
                 if restricted { Text("Same editable files") }
             } else if restricted && previousScope != nil {
                 Text("Iterative task · Same editable files").bold()
@@ -520,7 +523,7 @@ struct InvestigationSheet: View {
                     .help("Let Qwen search, draft, inspect and revise in memory until ready for review.")
             }
             if !continuing || (previousScope != nil && replacement?.paired != true) {
-                Toggle("Allow a related draft in a second file", isOn: $related)
+                Toggle("Allow edits across files", isOn: $related)
             }
         }
         if continuing {
@@ -702,7 +705,10 @@ struct InvestigationSheet: View {
                 let requests = review["requests"] ?? "0"
                 let budget = (Int(review["investigationBytes"] ?? "") ?? 0).formatted()
                 let working = review["iterative"] == "yes"
-                let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
+                let available = count + (review["newSource"] == nil ? 0 : 1)
+                let eligible = review["targetNames"]?.split(separator: "\n").count ?? available
+                let limit = min(eligible, Int(review["draftLimit"] ?? "") ?? 1)
+                let targets = limit > 1 ? "up to \(limit) files" : "one file"
                 let reading = count == 1 ? "1 file" : "\(count) files"
                 if simplePreview {
                     Label(working ? "Read \(reading) and draft \(targets) in memory" : "Read \(reading) to \(task ? "suggest a task" : "answer your question")",
@@ -720,7 +726,9 @@ struct InvestigationSheet: View {
                     let seconds = review["seconds"] ?? "0"
                     let repairs = review["actionRepairs"] ?? "0"
                     if !simplePreview { Text("Draft \(targets) in memory. No commands or writes.").bold() }
-                    Text("Up to \(requests) requests of \(budget) bytes in \(seconds) seconds. Includes up to \(repairs) retries for invalid actions and 2 for cut-off replies. Requests may repeat results, guidance, drafts, diffs and parser feedback.").font(.callout)
+                    DisclosureGroup("Up to \(requests) requests · \(budget) bytes each · \(seconds) seconds") {
+                        Text("Includes up to \(repairs) retries for invalid actions and 2 for cut-off replies. Requests may repeat results, guidance, drafts, diffs and parser feedback.")
+                    }.font(.callout)
                     if let names = review["targetNames"] {
                         HStack {
                             Text("Only these files may change in the draft").bold()
@@ -763,8 +771,8 @@ struct InvestigationSheet: View {
                         .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
                     if simplePreview && working {
                         Spacer()
-                        Button("Choose editable files…") { choosingTargets = true }
-                            .help("By default Qwen may draft changes to any listed source.")
+                        Button("Limit edits…") { choosingTargets = true }
+                            .help("Choose editable files. By default Qwen may draft changes to any listed source.")
                     }
                 }.font(.callout)
                 SnapshotPreview(files: files, prompt: prompt,

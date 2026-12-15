@@ -84,8 +84,8 @@ For a specific objective, type it in the composer. Choose **Build** for
 a change or **Maintain** for an issue. Both use your message and any
 Direction, leaving prior chat out. With no Direction, **Build** uses your
 words directly. Review the task and its scope. **Start task** lets
-Qwen prepare an iterative draft of up to two files. You can limit editable
-files or turn off the second file under **Change request**. It skips
+Qwen prepare an iterative draft of up to six files. You can limit editable
+files or turn off **Allow edits across files** under **Change request**. It skips
 the suggestion request. **Include saved plan** carries the plan selection
 into the task. Cancel leaves the original message in the composer.
 **Send** still asks an ordinary question without Direction.
@@ -187,7 +187,7 @@ If you narrowed the editable files, **Read same files locally** and
 **Retry saved task** keep the other paths read-only. A new preview shows
 the editable targets before Start. Choose a fresh file selection to change
 this boundary. Older snapshots without limits show all paths for review.
-A second draft and a new source destination need fresh choices. Include
+Editing across files and creating a new source require fresh choices. Include
 any guidance you still need in the goal.
 
 To share multiple turns, open the menu beside a saved title and choose
@@ -380,10 +380,11 @@ or lookups. A completed retry starts a chat with that evidence.
 
 From **Create task** or a fresh task review, select **Work iteratively**
 before reading files. After a read-only investigation, choose **Review
-task** on a suggestion to begin this step. Choose whether a second file
-may change. Review the first request and every file in the snapshot.
+task** on a suggestion to begin this step. With **Allow edits across files** on,
+Qwen can edit up to six approved files together. Turn it off to limit the
+draft to one file. Inspect the scope before starting.
 By default the agent can draft in any file in the reviewed list. Choose
-**Choose editable files** to limit changes to specific files while keeping
+**Limit edits** or **Choose editable files** to restrict changes while keeping
 others available for reading. **Review limited request** replaces the broader
 request. The new preview lists eligible files and adds a restriction to the
 prompt. Rust enforces it on every edit, including after guidance. A reserved
@@ -407,15 +408,15 @@ To add a Rust module or integration test, enter an unused relative path
 in **New Rust source path** before reading the snapshot. Use an existing
 folder under src, tests, examples or benches. The destination must end
 in .rs. No directories are created. The path is sent with the task.
-Qwen can propose contents there or edit a selected file. Enable the
-second draft if both changes are needed. The new file counts toward the
+Qwen can propose contents there or edit a selected file. Enable **Allow edits across files**
+to include changes to existing files in the same draft. The new file counts toward the
 same limit. A local syntax check runs on the draft. An integration test
 under tests/ defaults to Project tests in the check preview.
 
 Review the new file and any related edit together. The draft is included
 in approved proposal copies. Only Apply can create the file in your
-project. It refuses an occupied path, including a link. In a pair,
-Native creates the new file first and then replaces the existing file.
+project. It refuses an occupied path, including a link. When a change creates a file,
+Native creates it first and then replaces the existing files.
 A partial save can leave just the new file in place. Inspect any recovery
 notice before continuing. Checks on paths and directory identities are
 best effort against concurrent changes. Use a trusted working folder.
@@ -445,7 +446,7 @@ Only original source excerpts
 sent in completed requests can be reused for a later task.
 
 Qwen can submit a final edit with its explanation in the same response.
-When a task permits two draft targets and only one file has changed,
+When a task permits multiple draft targets and only one file has changed,
 Native can use one remaining step to ask Qwen to check the full outcome,
 including callers and tests. Qwen may finish with a single change.
 You can still pause after that edit. A rejected
@@ -495,7 +496,7 @@ your feedback, without carrying the rejected edits into the new attempt.
 
 If a proposal check fails, inspect the suggested excerpt or choose
 **Prepare correction**. For a live task, **Review task fix** opens the original task
-with the unapproved drafts, including both files in a pair. The 2,400-byte
+with all unapproved drafts. The 2,400-byte
 limit includes the command and status. Review or change the objective and output.
 **Back to change** returns to the proposal without sending anything.
 Edits to the attached output, including clearing it, carry back with you.
@@ -552,51 +553,45 @@ targets from the selected snapshot. Both must have an inspected line.
 Each draft has up to five requests within the same 180 seconds from
 task start. The second can include the first diff. If either draft fails,
 neither is offered. A single-file result uses the ordinary review.
-Each filename opens its diff with line counts from the original file.
-Use **Review next file** or select the other filename to inspect both.
-The view menu also shows the proposed file, task and check results.
-**Conversation** returns to the messages above the review.
-The check prepares one input set for a
-separately approved check for two supported Cargo inputs or two Swift
-files in one folder.
+### Reviewing changes across files
 
-Qwen can suggest a first check when submitting an iterative draft.
-That suggestion cannot read check inputs, run a command or share its output.
-For a Rust and Swift pair, both check controls appear together. Each
-preview rechecks both originals. Cargo includes the Rust
-proposal only. The Swift type check includes the Swift proposal only.
-Neither verifies linking or behavior across the bridge. The plan can
-remember only the most recent input fingerprint even if both checks ran.
+The list shows the file count, additions and removals. Select any filename
+for its diff. The view menu switches to the proposed file, task details
+or check results. **Conversation** returns to the messages above the review.
+**Apply all** covers the entire list, including files you have not opened.
+There is no need to click through every file to approve the set.
 
-Select a filename and choose **Request fix**. To correct just that draft,
-expand **Correct only**. Pending feedback stays with the selected file.
-After a failed check the excerpt may include details from both files. Only the
-selected draft is editable in this request. Sending retires approval for
-the pair. If it succeeds, the other draft stays unchanged. Review both
-files again and repeat the joint check for evidence on the new pair.
+Qwen can suggest a first check. You choose what to run. Native tests the
+supported Cargo changes together in one copy. Swift files must belong to
+one supported module. For a mixed Rust and Swift proposal each preview
+rechecks every original. The Cargo copy contains the proposed Rust files
+and the Swift copy contains the proposed Swift files. Neither check links
+the app or verifies behavior across the bridge.
 
-Review both files before choosing **Apply both**. Native verifies the
-reviewed originals and stages both replacements before saving. Each file
-is replaced separately. A failure or interruption after the first save
-can leave a partial change. Native does not roll back over concurrent work.
+Use **Request fix** to revisit the task. To correct one draft, select its
+filename and expand **Correct only**. Check excerpts may contain details
+from other files. Sending retires the previous approval for the entire set.
+A successful single-file correction preserves the other proposals. Run new
+checks before relying on the changed result.
 
-Before the first rename, Native saves a local recovery record with the
-two relative paths, file identities, original and approved fingerprints
-and any check warning. It clears this record after verifying both writes.
-The optional setting under **Change options** also keeps the second proposed file
-in that unencrypted record. It starts off. This is separate from choosing
-to remember a comparison or check fingerprint in a plan.
+Native stages every replacement and rechecks the originals before saving.
+It saves the files in the order shown and verifies completed writes before
+each subsequent save. An interruption can leave a partial change. Native
+does not roll back over concurrent work.
 
-**Inspect unfinished save** appears if a record remains, including after
-reopening. **Compare both locally** checks just the two named files.
-A content match describes what is on disk, without proving who wrote it.
-When the first replacement is intact and the second original is unchanged,
-a retained draft can be reviewed as a diff or full file. **Apply remaining
-change** needs fresh approval, rechecks both files and writes only File 2.
-No model request or command runs. Replaced files, changes after comparison
-or a missing draft can prevent completion. Inspect differences independently
-if necessary. **Clear record** forgets the recovery data without changing
-project files. Resolve an outstanding record before applying another pair.
+Before writing, Native saves paths, file identities, original and proposed
+fingerprints and any check warning in a local recovery record. It clears
+the record after verifying the entire set. **Change options** can also
+keep unencrypted copies of the remaining drafts. This is off by default.
+
+If a record remains, choose **Inspect unfinished save** and **Compare
+locally**. Native checks the named files. If the earlier saves still match
+and the remaining originals are unchanged, you can inspect any retained
+drafts. **Apply remaining changes** needs fresh approval and rechecks all
+files. It writes only the remaining changes, without a model request or
+command. A replaced file, missing draft or change since comparison can
+prevent completion. **Clear record** forgets recovery data without changing
+project files. Resolve this record before another multi-file save.
 
 **Allow and draft edit** adds up to five drafting requests. No draft
 request starts more than 180 seconds after the task began. Each request
@@ -707,7 +702,7 @@ warnings, the diff returns automatically. Select the result beside the
 check button for commands, summaries and local output. These logs stay
 in the current review only. A successful exit cannot establish coverage.
 
-### Paired Rust and Swift proposals
+### Mixed Rust and Swift proposals
 
 **Check both** shows the Cargo suite and the Swift command with both
 input lists. **Keep copies and run both** approves one Cargo run followed
@@ -1032,13 +1027,11 @@ review or standalone edit starts with this choice. **Review source files**
 lists names locally. Select files to read and inspect before sharing.
 Earlier excerpts are excluded from a fresh selection. Review the fresh
 snapshots, task and request limits. Back to change keeps the proposal.
-**Replace proposal and investigate** retires the whole proposal, including
-both files in a pair. If you stop or the run produces no replacement,
+**Replace proposal and investigate** retires the whole proposal. If you stop or the run produces no replacement,
 the retired diff reopens with your feedback and selected check excerpt.
 Retry, pause or discard it. You cannot apply or test a retired proposal.
 The previous task file list remains available in the current session.
-Qwen can choose a new target from the reviewed files. A second file needs the related draft
-option. The new proposal needs its own checks and approval. Nothing
+Qwen can choose a new target from the reviewed files. To draft multiple files enable **Allow edits across files**. The new proposal needs its own checks and approval. Nothing
 changes in the project until you approve the exact diff.
 
 For a draft made directly from a multi-file task, **Inspect task files…**
@@ -1150,8 +1143,8 @@ Choose **Edit locally** in a pending review to change the selected draft
 directly. Clear unsent correction notes and selected check output first.
 **Cancel local edit** returns to the previous review. **Review my changes**
 creates a fresh diff against the same original bytes. It checks that the
-files still match and preserves the final newline convention. A paired
-change keeps its other file and needs joint review again.
+files still match and preserves the final newline convention. Other files in
+the proposal are preserved and the whole change needs fresh approval.
 
 Local revisions have their own transcript entries. Earlier successful
 checks and model explanations do not carry forward. Unresolved checks
@@ -1164,7 +1157,7 @@ A local revision cannot reuse an earlier model correction permission.
 
 **Pause review** opens a local storage preview. **Save and pause** closes
 the proposal without applying it. One unencrypted record per project
-holds the full proposed contents of one or both files, file identities and
+holds the full proposed contents of all draft files, file identities and
 original hashes, the request, explanations, earlier feedback, historical
 check summaries, outstanding checks and the displayed transcript. This
 can contain private source even for a focused edit. The default transcript
@@ -1194,11 +1187,11 @@ was preparing. A forced quit bypasses these choices.
 
 After reopening the project, **Paused review** shows the saved filenames
 and status in the workspace. **Saved conversation** reveals the transcript
-and **Not now** leaves the review on disk. An unfinished two-file save
+and **Not now** leaves the review on disk. An unfinished multi-file save
 takes priority. **Resume review** reads the listed files locally and verifies their
-identities and original bytes. If either changed, the saved review stays
+identities and original bytes. If any changed, the saved review stays
 in place. **Forget** clears a saved review after confirmation. Successful
-transfer clears the saved copy and returns both changes to memory, so pause
+transfer clears the saved copy and returns the drafts to memory, so pause
 again before quitting to keep them. There is no automatic crash recovery.
 
 The diff and syntax checks are rebuilt. A historical check does not certify
@@ -1206,7 +1199,7 @@ current inputs. Recheck the proposal explicitly. New corrections need a
 new disclosure review. Earlier investigation grants and task-file lookups
 are unavailable after the move. To investigate again, enter feedback and
 choose **Reconsider task** with a fresh scope. Approval still requires reviewing the
-current proposal, including the second file for a pair.
+current proposal as a whole.
 
 Rust owns storage, discovery, the pending prompt, the authorization check and
 HTTP streaming and the active conversation context. SwiftUI provides the native folder picker, window, consent sheet and

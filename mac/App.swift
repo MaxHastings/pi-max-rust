@@ -120,13 +120,14 @@ private struct ChangeReview: Identifiable {
     let index: Int
     var retry: Int?
     var retryNote: String?
-    var retrySecond = false
+    var retryIndex = 0
     var diffOnly = false
 }
 
-private func companion(_ fields: Fields) -> Fields? {
-    guard let raw = fields["companion"] else { return nil }
-    return try? JSONDecoder().decode(Fields.self, from: Data(raw.utf8))
+private func reviewFiles(_ fields: Fields) -> [Fields] {
+    guard let raw = fields["companions"] else { return [fields] }
+    guard let others = try? JSONDecoder().decode([Fields].self, from: Data(raw.utf8)) else { return [] }
+    return [fields] + others
 }
 
 private struct ReviewEditor: View {
@@ -136,12 +137,13 @@ private struct ReviewEditor: View {
     let reconsider: (InvestigationSheet.Request, String) -> Void
     @State private var replacing = false
     let fields: Fields
+    let files: [Fields]
     let decide: (Bool, String?, Bool) -> Void
     let localRevision: (Fields) -> Void
     @State private var editingLocally = false
     private var local: Bool { fields["local"] == "yes" }
     @State private var keepRemaining = false
-    let revise: (Fields, String, String, Bool, Bool) -> Void
+    let revise: (Fields, String, String, Bool, Int) -> Void
     let recordCheck: (String, String?) -> Void
     let pause: (PauseAction, Fields, @escaping () -> Void) -> PauseReview
     @EnvironmentObject private var quit: ReviewQuit
@@ -193,15 +195,14 @@ private struct ReviewEditor: View {
     @State var checkWarning: String?
 
     @State private var section = "diff"
-    @State var second: Bool
-    @State private var reviewedBoth = false
-    private var paired: Bool { fields["companion"] != nil }
+    @State var selectedIndex: Int
+    private var paired: Bool { files.count > 1 }
     private var fixingCheck: Bool { !checkExcerpt.isEmpty && !local }
     private var continuingTask: Bool { fields["taskFiles"] != nil && !local }
     private var restartFromProject: Bool {
         failure != nil && !continuingTask && !fixingCheck && fields["newSource"] == nil && !chooseSources
     }
-    private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
+    private var shown: Fields { files.indices.contains(selectedIndex) ? files[selectedIndex] : [:] }
     @State private var includeFeedback = false
     @State private var includeRemoved = false
     let failure: String?
@@ -225,14 +226,14 @@ private struct ReviewEditor: View {
 
     private var applyTitle: String {
         if fields["interrupted"] == "yes" {
-            return paired ? "Apply both unfinished drafts" : "Apply unfinished draft"
+            return paired ? "Apply all unfinished drafts" : "Apply unfinished draft"
         }
         if paired {
-            if checkWarning != nil { return "Apply both with check warning" }
-            if fields["diagnostic"] != nil || companion(fields)?["diagnostic"] != nil { return "Apply both despite syntax error" }
-            if receipts.isEmpty { return "Apply both without a check" }
-            if separateChecks && receipts.count < 2 { return "Apply both with one check" }
-            return "Apply both reviewed files"
+            if checkWarning != nil { return "Apply all with check warning" }
+            if files.contains(where: { $0["diagnostic"] != nil }) { return "Apply all despite syntax error" }
+            if receipts.isEmpty { return "Apply all without a check" }
+            if separateChecks && receipts.count < 2 { return "Apply all with one check" }
+            return "Apply all \(files.count) files"
         }
         if checkWarning != nil { return "Apply with check warning" }
         if fields["diagnostic"] != nil { return "Apply despite syntax error" }
@@ -289,7 +290,7 @@ private struct ReviewEditor: View {
             let goal = fields["instruction"] ?? ""
             let feedback = "\n\nFeedback on " + label + " (not applied)\n" + note
             let request = goal.hasSuffix(feedback) ? goal : goal + feedback
-            let originals = [fields["draftPath"], companion(fields)?["draftPath"]].compactMap { $0 }
+            let originals = files.compactMap { $0["draftPath"] }
             InvestigationSheet(replacement: .init(review: review, paired: paired, originals: originals,
                                                    newSource: fields["newSource"] ?? "", back: { output in
                                    checkExcerpt = output
@@ -303,14 +304,14 @@ private struct ReviewEditor: View {
                                newSource: fields["newSource"] ?? "", continuing: fixingCheck || continuingTask)
         } else if reviewingTaskFiles {
             TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
-                revise($0, note, checkExcerpt, diffOnly, second)
+                revise($0, note, checkExcerpt, diffOnly, selectedIndex)
             }
         } else if let outbound, let prompt = outbound["prompt"] {
             let back = {
                 _ = call(["op": "back"])
                 self.outbound = nil
             }
-            let send = { revise(outbound, note, checkExcerpt, diffOnly, second) }
+            let send = { revise(outbound, note, checkExcerpt, diffOnly, selectedIndex) }
             if let source = outbound["source"] {
                 FileLookupReview(request: outbound, prompt: prompt, source: source, cancel: back, send: send)
             } else {
@@ -318,7 +319,7 @@ private struct ReviewEditor: View {
                     {
                         var scoped = outbound
                         scoped["scope"] = scope
-                        revise(scoped, note, checkExcerpt, diffOnly, second)
+                        revise(scoped, note, checkExcerpt, diffOnly, selectedIndex)
                     }
                 }
                 RequestReview(action: "Revise", request: outbound, prompt: prompt, cancel: back, allowRepair: repair, send: send)
@@ -364,18 +365,17 @@ private struct ReviewEditor: View {
     @State private var requestingFix = false
     @State private var advancedFix = false
     private var correcting: Bool { requestingFix || failure != nil || !note.isEmpty || !checkExcerpt.isEmpty }
-    private var hasCheckDetails: Bool { !receipts.isEmpty || !checkProblem.isEmpty || fields["history"] != nil }
+    private var hasCheckDetails: Bool { !receipts.isEmpty || !checkProblem.isEmpty || fields["history"]?.isEmpty == false }
     private var canSend: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var fileName: String { shown["draftPath"] ?? shown["path"] ?? "" }
 
-    private func fileRow(_ item: Fields, other: Bool) -> some View {
+    private func fileRow(_ item: Fields, index: Int) -> some View {
         let name = item["draftPath"] ?? item["path"] ?? ""
-        let selected = second == other
+        let selected = selectedIndex == index
         let locked = !selected && (failure != nil || !note.isEmpty || !checkExcerpt.isEmpty)
         return Button {
             if !selected {
-                second = other
-                reviewedBoth = true
+                selectedIndex = index
                 includeFeedback = false
                 includeRemoved = false
                 problem = ""
@@ -404,11 +404,10 @@ private struct ReviewEditor: View {
     private var header: some View {
         VStack(spacing: 6) {
             HStack(spacing: 12) {
-                Text(failure != nil ? "Previous draft · Not applied" : paired ? "2 proposed files" : "1 proposed file").font(.headline)
-                if paired, let next = companion(fields),
-                   let a = Int(fields["added"] ?? ""), let b = Int(next["added"] ?? ""),
-                   let c = Int(fields["removed"] ?? ""), let d = Int(next["removed"] ?? "") {
-                    LineCounts(added: a + b, removed: c + d)
+                Text(failure != nil ? "Previous draft · Not applied" : paired ? "\(files.count) proposed files" : "1 proposed file").font(.headline)
+                if paired {
+                    LineCounts(added: files.reduce(0) { $0 + (Int($1["added"] ?? "") ?? 0) },
+                               removed: files.reduce(0) { $0 + (Int($1["removed"] ?? "") ?? 0) })
                 }
                 Spacer()
                 Picker("Show", selection: $section) {
@@ -429,7 +428,7 @@ private struct ReviewEditor: View {
                         }
                     }
                     if paired {
-                        Toggle("Keep a local unencrypted copy of the second draft until verified", isOn: $keepRemaining)
+                        Toggle("Keep remaining drafts unencrypted on this Mac until verified", isOn: $keepRemaining)
                     }
                     Divider()
                     Button("Discard change", role: .destructive) { decide(false, nil, false) }
@@ -437,8 +436,14 @@ private struct ReviewEditor: View {
                     Image(systemName: "ellipsis").frame(width: 22, height: 22)
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Change options")
             }.padding(.horizontal, 6)
-            fileRow(fields, other: false)
-            if let next = companion(fields) { fileRow(next, other: true) }
+            ScrollView {
+                VStack(spacing: 3) {
+                    ForEach(files.indices, id: \.self) { index in
+                        fileRow(files[index], index: index)
+                    }
+                }
+            }.frame(height: CGFloat(min(3, files.count)) * 34)
+                .scrollBounceBehavior(.basedOnSize)
         }.padding(.horizontal, 12).padding(.vertical, 10)
     }
 
@@ -474,7 +479,7 @@ private struct ReviewEditor: View {
                         detail("Local syntax", shown["syntax"])
                         detail("Local check inputs", checkInputs)
                         if paired {
-                            detail("Save order", "Apply saves the files in the order shown. It can stop partway. Native keeps paths and hashes locally until verified. Change options can also keep the second draft unencrypted for recovery.")
+                            detail("Save order", "Apply saves the files in the order shown. It can stop partway. Native keeps paths and hashes locally until verified. Change options can also keep remaining drafts unencrypted for recovery.")
                         }
                     }
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -586,16 +591,9 @@ private struct ReviewEditor: View {
             }
             Spacer(minLength: 0)
             if modelConfigured { Button("Request fix") { requestingFix = true } }
-            if paired && !reviewedBoth {
-                Button("Review next file", systemImage: "arrow.right") {
-                    second.toggle()
-                    reviewedBoth = true
-                    section = "diff"
-                }.buttonStyle(.borderedProminent)
-            } else {
-                Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
-                    .buttonStyle(.borderedProminent)
-            }
+            Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
+                .buttonStyle(.borderedProminent)
+                .disabled(!files.indices.contains(selectedIndex))
         }
     }
 
@@ -603,7 +601,7 @@ private struct ReviewEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            preview.id(second).frame(maxWidth: .infinity, maxHeight: .infinity)
+            preview.id(selectedIndex).frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 warnings.font(.callout)
@@ -615,8 +613,8 @@ private struct ReviewEditor: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if paired {
-                        let order = fields["newSource"] == nil ? "Saves in order" : "Creates the first file, then replaces the second"
-                        Text(order + " · Can stop partway · Keeps local paths and hashes" + (keepRemaining ? " and the second draft unencrypted" : "") + " until verified.")
+                        let order = fields["newSource"] == nil ? "Saves in order" : "Creates the first file, then saves the others"
+                        Text(order + " · Can stop partway · Keeps local paths and hashes" + (keepRemaining ? " and remaining drafts unencrypted" : "") + " until verified.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else if fields["newSource"] != nil {
                         Text("Apply creates a new file in this project.").font(.callout)
@@ -1061,7 +1059,7 @@ private struct Workspace: View {
         turn.proposalLabel = fields["proposalLabel"]
         turn.sourceTask = fields["taskFiles"]
         turn.originalRequest = fields["instruction"]
-        let drafts = [fields, companion(fields)].compactMap { $0 }
+        let drafts = reviewFiles(fields)
         turn.response = drafts.map { ($0["path"] ?? "") + "\n" + ($0["diff"] ?? "") }.joined(separator: "\n\n")
         if let warning = fields["checkWarning"] { turn.response += "\n" + warning }
         turns.append(turn)
@@ -1072,8 +1070,8 @@ private struct Workspace: View {
     private func decide(_ review: ChangeReview, apply: Bool, warning: String?, keepRemaining: Bool) {
         guard change?.id == review.id else { return }
         change = nil
-        if let other = companion(review.fields) {
-            let notes = [review.fields, other].enumerated().compactMap { index, file in
+        if review.fields["companions"] != nil {
+            let notes = reviewFiles(review.fields).enumerated().compactMap { index, file in
                 file["feedback"].map { "File \(index + 1)\n" + $0 }
             }
             turns[review.index].feedback = notes.isEmpty ? nil : notes.joined(separator: "\n\n")
@@ -1083,13 +1081,13 @@ private struct Workspace: View {
         if apply {
             var input = review.fields
             input["op"] = "apply"
-            if input["companion"] != nil {
-                input["approveBoth"] = "yes"
+            if input["companions"] != nil {
+                input["approveAll"] = "yes"
                 input["keepRemaining"] = keepRemaining ? "yes" : "no"
             }
             input["checkWarning"] = warning
             let result = call(input)
-            if input["companion"] != nil {
+            if input["companions"] != nil {
                 let recovery = call(["op":"save_status", "root":root])
                 unfinishedSave = recovery["unfinished"] == "yes"
                 if let issue = recovery["error"] { error = issue }
@@ -1260,7 +1258,7 @@ private struct Workspace: View {
     private func recoverCorrection(_ index: Int) {
         guard let prior = revising else { return }
         revising = nil
-        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index, retryNote: prior.retryNote, retrySecond: prior.retrySecond, diffOnly: prior.diffOnly)
+        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index, retryNote: prior.retryNote, retryIndex: prior.retryIndex, diffOnly: prior.diffOnly)
     }
 
     private func stopReply() {
@@ -1363,11 +1361,11 @@ private struct Workspace: View {
                 let revision = result["unchanged"] == "yes" ? "No revision made · Proposed contents match the previous draft.\n" : ""
                 let stopped = result["interrupted"] == "yes" ? "Qwen stopped before finishing. These edits were ready at the time.\n" : ""
                 turns[index].response = revision + stopped + suggestion + description + (result["draftPath"] ?? result["path"] ?? "") + "\n" + diff + syntax
-                if let other = companion(result) {
+                for other in reviewFiles(result).dropFirst() {
                     let explanation = other["explanation"] == result["explanation"] ? "" : other["explanation"].map { "Qwen’s explanation · " + $0 + "\n" } ?? ""
                     turns[index].response += "\n\n" + explanation + (other["draftPath"] ?? other["path"] ?? "") + "\n" + (other["diff"] ?? "")
                     if let more = other["explanation"], more != result["explanation"] {
-                        turns[index].explanation = [result["explanation"], more].compactMap { $0 }.joined(separator: "\n")
+                        turns[index].explanation = [turns[index].explanation, more].compactMap { $0 }.joined(separator: "\n")
                     }
                 }
                 canReply = false
@@ -2208,18 +2206,18 @@ private struct Workspace: View {
             turns[review.index].finishProposal("Reconsidered · No change applied.", superseded: true)
             action = "Task"
             investigate(request, replacing: true)
-        }, fields: review.fields, decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, localRevision: { result in
+        }, fields: review.fields, files: reviewFiles(review.fields), decide: { decide(review, apply: $0, warning: $1, keepRemaining: $2) }, localRevision: { result in
             guard change?.id == review.id else { return }
             turns[review.index].response += "\nRevised locally. Earlier checks only cover this draft."
             turns[review.index].finishProposal("Superseded by local edits.", superseded: true)
             presentLocalReview(result)
-        }, revise: { request, note, excerpt, limited, second in
+        }, revise: { request, note, excerpt, limited, selectedIndex in
             guard change?.id == review.id, let prompt = request["prompt"] else { return }
             change = nil
             revising = review
             revising?.retryNote = nil
             revising?.diffOnly = limited
-            revising?.retrySecond = second
+            revising?.retryIndex = selectedIndex
             if review.retry == nil && review.fields["correctionFailure"] == nil {
                 turns[review.index].response += "\nRevision requested. This proposal cannot be applied."
                 if !turns[review.index].proposalChecks.isEmpty {
@@ -2245,7 +2243,7 @@ private struct Workspace: View {
                 for item in turns where earlier || item.id == turn.id { reviewedTurns[item.id] = item.localTranscript }
                 if action == .quit { leave() } else { change = nil }
             }
-        }, checkWarning: review.fields["checkWarning"], second: review.retrySecond,
+        }, checkWarning: review.fields["checkWarning"], selectedIndex: review.retryIndex,
         failure: review.retry.map { turns[$0].failure } ?? review.fields["correctionFailure"],
         unusedReply: review.retry.flatMap { turns[$0].unusedReply },
         previousCorrection: turns[review.index].label == "Revise" ? turns[review.index] : nil,
@@ -2380,7 +2378,7 @@ private struct Workspace: View {
         canReply = false
         following = true
         change = ChangeReview(fields: fields, index: turns.count - 1,
-                              retrySecond: fields["correctionSecond"] == "yes",
+                              retryIndex: Int(fields["correctionIndex"] ?? "") ?? 0,
                               diffOnly: fields["diffOnly"] == "yes")
     }
 
@@ -2500,7 +2498,7 @@ private struct Workspace: View {
         }
         .sheet(isPresented: $recoveringSave) {
             SaveRecovery(root: root) { detail, status in
-                var receipt = Turn(label: "Save recovery", message: "Unfinished two-file save")
+                var receipt = Turn(label: "Save recovery", message: "Unfinished save")
                 receipt.response = detail
                 receipt.progress = "Save recovery · " + Date().formatted() + "\n" + status
                 turns.append(receipt)

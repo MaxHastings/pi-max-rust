@@ -303,6 +303,7 @@ impl Catalog {
             folders: HashSet::new(),
             purpose: super::Purpose::Question,
             allow_related: false,
+            draft_set: false,
             id: ID.fetch_add(1, Ordering::Relaxed).to_string(),
         })
     }

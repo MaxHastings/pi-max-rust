@@ -35,28 +35,28 @@ struct SaveRecovery: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Unfinished two-file save").font(.title2.bold())
+            Text("Unfinished save").font(.title2.bold())
             Text(verbatim: saved["files"] ?? "").font(.body.monospaced()).textSelection(.enabled)
-            Text("Compare reads only these files locally. It does not run commands, contact the model or change either file.")
+            Text("Compare reads only these files locally. It does not run commands, contact the model or change the project.")
             if let summary = report["summary"] {
                 Text(verbatim: summary).fontWeight(.medium).textSelection(.enabled)
                 if let warning = report["warning"] { Text(verbatim: warning).foregroundStyle(.red) }
                 if let remaining = report["remaining"] {
-                    Text(verbatim: "Remaining change · " + remaining).font(.headline)
+                    Text(verbatim: "Remaining · " + remaining).font(.headline)
                     Picker("Show", selection: $showFile) {
                         Text("Changes").tag(false)
-                        Text("Proposed file").tag(true)
+                        Text("Proposed contents").tag(true)
                     }.pickerStyle(.segmented).frame(width: 300)
                     ScrollView([.horizontal, .vertical]) {
                         Text(verbatim: report[showFile ? "proposed" : "diff"] ?? "")
                             .font(.callout.monospaced()).textSelection(.enabled).padding()
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(.background)
-                    Text("Apply rechecks both files and writes only the remaining change. No tests will run.")
+                    Text("Apply rechecks every file, then saves the remaining drafts in order. No tests will run.")
                 } else {
-                    Text("Nothing can be applied from this record. Inspect any differences before continuing. Clearing the record leaves both project files as they are.")
+                    Text("Nothing can be applied from this record. Inspect any differences before continuing. Clearing the record leaves project files as they are.")
                 }
             } else {
-                Text(saved["draft"] == "yes" ? "The second draft was kept. You can review it if the first save matches and the second original is intact." : "Only filenames and fingerprints were kept. No draft is available to apply.")
+                Text(saved["draft"] == "yes" ? "Drafts were kept for recovery. Compare to see which files still need saving." : "Only filenames and fingerprints were kept. No draft is available to apply.")
             }
             Spacer(minLength: 0)
             if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
@@ -64,9 +64,9 @@ struct SaveRecovery: View {
                 Button("Clear record…") { clearing = true }.disabled(saved["revision"] == nil)
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Compare both locally") { request("compare_save") }.disabled(saved["revision"] == nil)
+                Button("Compare locally") { request("compare_save") }.disabled(saved["revision"] == nil)
                 if report["remaining"] != nil {
-                    Button("Apply remaining change") { request("finish_save") }.buttonStyle(.borderedProminent)
+                    Button("Apply remaining changes") { request("finish_save") }.buttonStyle(.borderedProminent)
                 }
             }
         }.padding(22).frame(width: 700, height: 565)

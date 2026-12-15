@@ -25,13 +25,33 @@ struct Comparison {
     file: String,
     project: (u64, u64),
     digest: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    related: Option<Companion>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "read_companions"
+    )]
+    related: Vec<Companion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inputs: Option<CheckedInputs>,
     // Keep single-check records compatible with earlier plans.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     other_inputs: Vec<CheckedInputs>,
+}
+
+// Earlier plans stored a single companion object.
+fn read_companions<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Vec<Companion>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        One(Companion),
+        Many(Vec<Companion>),
+    }
+    Ok(match <Saved as serde::Deserialize>::deserialize(reader)? {
+        Saved::One(item) => vec![item],
+        Saved::Many(items) => items,
+    })
 }
 
 struct Reading<'a> {
@@ -41,7 +61,7 @@ struct Reading<'a> {
 
 impl Comparison {
     fn label(&self) -> String {
-        file_label(&self.file, self.related.as_ref())
+        file_label(&self.file, &self.related)
     }
 
     fn checks(&self) -> impl Iterator<Item = &CheckedInputs> {
@@ -58,11 +78,13 @@ impl Comparison {
                 && valid_digest(digest)
         };
         let mut suites = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeSet::from([&self.file]);
         if !valid(&self.file, &self.digest)
+            || self.related.len() >= super::edit::MAX_DRAFTS
             || self
                 .related
-                .as_ref()
-                .is_some_and(|other| other.file == self.file || !valid(&other.file, &other.digest))
+                .iter()
+                .any(|other| !seen.insert(&other.file) || !valid(&other.file, &other.digest))
             || (self.inputs.is_none() && !self.other_inputs.is_empty())
             || self
                 .checks()
@@ -243,7 +265,8 @@ impl<'a> Plan<'a> {
         let target = if inputs.swift && !comparison.file.ends_with(".swift") {
             &comparison
                 .related
-                .as_ref()
+                .iter()
+                .find(|r| r.file.ends_with(".swift"))
                 .ok_or("Missing Swift file.")?
                 .file
         } else {
@@ -359,7 +382,7 @@ mod tests {
             root: root.clone(),
             project: (meta.dev(), meta.ino()),
             digest: crate::sha256_hex(b"approved source"),
-            related: None,
+            related: vec![],
             checked: Vec::new(),
         };
         let old = open().save("resume", &open().note.revision).unwrap();
@@ -413,10 +436,10 @@ mod tests {
             project: (meta.dev(), meta.ino()),
             file: "first.rs".into(),
             digest: crate::sha256_hex(b"one"),
-            related: Some(Companion {
+            related: vec![Companion {
                 file: "second.rs".into(),
                 digest: crate::sha256_hex(b"two"),
-            }),
+            }],
             other_inputs: Vec::new(),
             inputs: Some(CheckedInputs {
                 digest: crate::sha256_hex(b"checked inputs"),

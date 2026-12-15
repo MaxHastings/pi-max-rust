@@ -946,7 +946,7 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("Library only"));
-            acceptance["approveBoth"] = json!("yes");
+            acceptance["approveAll"] = json!("yes");
             let (_, applied) = pair.apply(&acceptance).unwrap();
             let open = || Plan::open(profile.path(), &root).unwrap();
             let mut plan = open();
@@ -1002,7 +1002,7 @@ mod tests {
             file: file.into(),
             project: (meta.dev(), meta.ino()),
             digest: crate::sha256_hex(b"first"),
-            related: None,
+            related: vec![],
             checked: Vec::new(),
         };
         let open = || Plan::open(profile.path(), &root).unwrap();

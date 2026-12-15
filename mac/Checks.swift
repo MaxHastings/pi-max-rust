@@ -197,7 +197,7 @@ struct CheckSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(paired ? "Check both drafts" : swiftCheck ? "Type-check a proposal copy" : proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
+            Text(paired ? "Check Rust and Swift drafts" : swiftCheck ? "Type-check a proposal copy" : proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
             if result.isEmpty && !running && !swiftCheck {
                 Picker("Tests", selection: suite) {
                     Text("Library only").tag("library")

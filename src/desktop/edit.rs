@@ -49,12 +49,14 @@ pub(super) struct Companion {
 
 // Paths exclude control characters. This label is for display and approval
 // comparison only; filesystem access always uses the separate paths.
-pub(super) fn file_label(file: &str, related: Option<&Companion>) -> String {
-    match related {
-        Some(second) => format!("{file}\n{}", second.file),
-        None => file.to_owned(),
-    }
+pub(super) fn file_label(file: &str, related: &[Companion]) -> String {
+    std::iter::once(file)
+        .chain(related.iter().map(|other| other.file.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
+
+pub(super) const MAX_DRAFTS: usize = 6;
 
 #[derive(Clone)]
 pub(super) struct Applied {
@@ -62,7 +64,7 @@ pub(super) struct Applied {
     pub(super) root: PathBuf,
     pub(super) file: String,
     pub(super) digest: String,
-    pub(super) related: Option<Companion>,
+    pub(super) related: Vec<Companion>,
     pub(super) checked: Vec<super::check::CheckedInputs>,
     pub(super) project: (u64, u64),
 }
@@ -130,14 +132,14 @@ impl DirectoryLocks {
 
 impl Applied {
     pub(super) fn label(&self) -> String {
-        file_label(&self.file, self.related.as_ref())
+        file_label(&self.file, &self.related)
     }
 
     pub(super) fn verify(&self, root: &Path) -> Result<(), String> {
         if root != self.root || !matches_file(root, self.project, &self.file, &self.digest)? {
             return Err(format!("{} changed or could not be verified. Use Cargo tests to check the current project separately.", self.file));
         }
-        if let Some(second) = &self.related {
+        for second in &self.related {
             if !matches_file(root, self.project, &second.file, &second.digest)? {
                 return Err(format!("{} changed or could not be verified.", second.file));
             }
@@ -161,7 +163,7 @@ static NEXT_REVIEW: std::sync::LazyLock<AtomicU64> = std::sync::LazyLock::new(||
 
 pub(super) struct Review {
     correction_target: Option<u64>,
-    related: Option<Box<Review>>,
+    related: Vec<Review>,
     retired: bool,
     pub(super) interrupted: bool,
     pub(super) unchanged: bool,
@@ -774,7 +776,7 @@ impl Edit {
         });
         Ok(Review {
             correction_target: None,
-            related: None,
+            related: Vec::new(),
             retired: false,
             interrupted: false,
             unchanged: false,
@@ -832,37 +834,43 @@ impl Edit {
 }
 
 impl Review {
-    pub(super) fn with_related(mut self, second: Self) -> Result<Self, String> {
-        // A created file goes first so the recovery record can still finish
-        // the second save using the existing-file checks.
-        if second.target.creating() {
+    fn members(&self) -> impl Iterator<Item = &Self> + Clone {
+        std::iter::once(self).chain(&self.related)
+    }
+
+    pub(super) fn with_related(mut self, mut next: Self) -> Result<Self, String> {
+        if self.related.len() + 1 >= MAX_DRAFTS
+            || !next.related.is_empty()
+            || next.retired
+            || !next.checked.is_empty()
+            || self.members().any(|item| {
+                item.target.root != next.target.root
+                    || item.target.file == next.target.file
+                    || item.retired
+                    || !item.checked.is_empty()
+            })
+        {
+            return Err("Review distinct fresh proposals in the same project.".into());
+        }
+        self.check_originals()?;
+        next.target.check()?;
+        // Create first, so a partial save only needs to replace existing files.
+        if next.target.creating() {
             if self.target.creating() {
                 return Err("Only one new source can be proposed.".into());
             }
-            return second.with_related(self);
+            next.related = std::mem::take(&mut self.related);
+            next.related.insert(0, self);
+            return Ok(next);
         }
-        if self.target.root != second.target.root
-            || self.target.file == second.target.file
-            || self.related.is_some()
-            || second.related.is_some()
-            || self.retired
-            || second.retired
-            || !self.checked.is_empty()
-            || !second.checked.is_empty()
-        {
-            return Err("Review two distinct fresh proposals in the same project.".into());
-        }
-        self.target.check()?;
-        second.target.check()?;
-        self.related = Some(Box::new(second));
+        self.related.push(next);
         Ok(self)
     }
 
     // Compare the whole proposed result, independent of the order Qwen
     // chose for its edits. No previous draft or approval needs to survive.
     pub(super) fn proposed_hashes(&self) -> std::collections::BTreeMap<String, String> {
-        std::iter::once(self)
-            .chain(self.related.as_deref())
+        self.members()
             .map(|review| {
                 (
                     review.target.file.clone(),
@@ -873,8 +881,7 @@ impl Review {
     }
 
     pub(super) fn seeds(&self) -> Vec<Seed> {
-        std::iter::once(self)
-            .chain(self.related.as_deref())
+        self.members()
             .map(|review| Seed {
                 file: review.target.file.clone(),
                 original: crate::sha256_hex(review.target.original.as_bytes()),
@@ -989,8 +996,8 @@ impl Review {
     }
 
     pub(super) fn suggested_cargo_suite(&self) -> &'static str {
-        if std::iter::once(self)
-            .chain(self.related.as_deref())
+        if self
+            .members()
             .any(|item| item.target.file.starts_with("tests/"))
             || self
                 .unresolved_checks()
@@ -1002,19 +1009,15 @@ impl Review {
         }
     }
 
-    // A Rust and Swift pair needs two independent input sets.
-    // A same-language pair must still be tested in a single copy.
     pub(super) fn separate_checks(&self) -> bool {
-        self.related.as_ref().is_some_and(|other| {
-            let files = [&self.target.file, &other.target.file];
-            files.iter().any(|file| file.ends_with(".swift"))
-                && files.iter().any(|file| file.ends_with(".rs"))
-        })
+        self.members()
+            .any(|item| item.target.file.ends_with(".swift"))
+            && self.members().any(|item| item.target.file.ends_with(".rs"))
     }
 
     fn replacements(&self, swift: bool) -> Result<Vec<super::check::Replacement<'_>>, String> {
         let mut changes = Vec::new();
-        for review in std::iter::once(self).chain(self.related.as_deref()) {
+        for review in self.members() {
             review.target.check()?;
             if self.separate_checks() && review.target.file.ends_with(".swift") != swift {
                 continue;
@@ -1047,11 +1050,12 @@ impl Review {
 
     // Selection belongs to the preview. Send never takes a new path or index.
     pub(super) fn select_correction(&mut self, member: Option<&str>) -> Result<(), String> {
-        self.correction_target = std::iter::once(&*self)
-            .chain(self.related.as_deref())
+        let target = self
+            .members()
             .find(|item| member.is_some_and(|id| id == item.id.to_string()))
             .map(|item| item.id);
-        if self.correction_target.is_none() && (member.is_some() || self.related.is_some()) {
+        self.correction_target = target;
+        if self.correction_target.is_none() && (member.is_some() || !self.related.is_empty()) {
             return Err("Choose a file from the current proposal.".into());
         }
         Ok(())
@@ -1059,21 +1063,19 @@ impl Review {
 
     fn selected(&self) -> &Self {
         self.related
-            .as_deref()
-            .filter(|other| self.correction_target == Some(other.id))
+            .iter()
+            .find(|other| self.correction_target == Some(other.id))
             .unwrap_or(self)
     }
 
     pub(super) fn draft_originals(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self)
-            .chain(self.related.as_deref())
+        self.members()
             .filter(|r| !r.target.creating())
             .map(|r| r.target.file.as_str())
     }
 
     pub(super) fn has_task_files(&self) -> bool {
-        self.target.task_files.is_some()
-            || self.related.as_deref().is_some_and(Self::has_task_files)
+        self.target.task_files.is_some() || self.related.iter().any(Self::has_task_files)
     }
 
     pub(super) fn task_root(&self, id: &str) -> Result<&Path, String> {
@@ -1092,7 +1094,7 @@ impl Review {
 
     pub(super) fn check_originals(&self) -> Result<(), String> {
         self.target.check()?;
-        if let Some(other) = &self.related {
+        for other in &self.related {
             other.target.check()?;
         }
         Ok(())
@@ -1102,7 +1104,7 @@ impl Review {
         if !self.retired
             || self.selected().target.file != revised.target.file
             || self.target.root != revised.target.root
-            || revised.related.is_some()
+            || !revised.related.is_empty()
         {
             return Err("Correction does not match this proposal.".into());
         }
@@ -1128,7 +1130,7 @@ impl Review {
         self.replace_candidate(revised)?;
         self.local = true;
         self.explanation = None;
-        if let Some(other) = self.related.as_mut() {
+        for other in &mut self.related {
             other.explanation = None;
         }
         Ok(self.fields())
@@ -1141,7 +1143,13 @@ impl Review {
         revised.interrupted = self.interrupted;
         let unchanged = self.selected().proposed.text == revised.proposed.text;
         if self.selected().id != self.id {
-            self.related = Some(Box::new(revised));
+            let id = self.selected().id;
+            let member = self
+                .related
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or("Missing review member.")?;
+            *member = revised;
             // The first file still owns the joint approval and check.
             self.id = NEXT_REVIEW.fetch_add(1, Ordering::Relaxed);
             self.checked.clear();
@@ -1149,7 +1157,7 @@ impl Review {
             self.retired = false;
             self.correction_target = None;
         } else {
-            revised.related = self.related.take();
+            revised.related = std::mem::take(&mut self.related);
             *self = revised;
         }
         self.unchanged = unchanged;
@@ -1174,7 +1182,7 @@ impl Review {
         if self.local {
             return Err("Review a fresh task to share a local revision.".into());
         }
-        if self.related.is_some() && self.correction_target.is_none() {
+        if !self.related.is_empty() && self.correction_target.is_none() {
             return Err("Choose a file from the current proposal.".into());
         }
         if id != self.id.to_string() || note.trim().is_empty() {
@@ -1298,10 +1306,14 @@ impl Review {
                 fields["diagnostic"] = diagnostic.clone();
             }
         }
-        if let Some(other) = &self.related {
-            fields["proposalLabel"] =
-                json!(format!("{} and {}", self.target.file, other.target.file));
-            fields["companion"] = json!(other.fields().to_string());
+        if !self.related.is_empty() {
+            fields["proposalLabel"] = json!(self
+                .members()
+                .map(|m| m.target.file.as_str())
+                .collect::<Vec<_>>()
+                .join(", "));
+            fields["companions"] =
+                json!(json!(self.related.iter().map(Self::fields).collect::<Vec<_>>()).to_string());
             if self.separate_checks() {
                 fields["separateChecks"] = json!("yes");
             }
@@ -1315,12 +1327,12 @@ impl Review {
     }
 
     pub(super) fn apply_in(
-        self,
+        mut self,
         input: &Value,
         profile: &Path,
     ) -> Result<(Value, Applied), String> {
-        if self.related.is_some() && input["approveBoth"] != "yes" {
-            return Err("Review and approve both files together.".into());
+        if !self.related.is_empty() && input["approveAll"] != "yes" {
+            return Err("Review and approve all files together.".into());
         }
         if self.retired {
             return Err("Revision requested. This proposal can no longer be applied.".into());
@@ -1329,7 +1341,7 @@ impl Review {
         for key in [
             "review",
             "newSource",
-            "companion",
+            "companions",
             "instruction",
             "feedback",
             "path",
@@ -1350,11 +1362,11 @@ impl Review {
         let edit = &self.target;
         let root = edit.root.canonicalize().map_err(|e| e.to_string())?;
         let meta = root.metadata().map_err(|e| e.to_string())?;
-        let reviews = std::iter::once(&self).chain(self.related.as_deref());
+        let reviews = self.members();
         // Serialize cooperating writers in every involved directory. Prepare
-        // both files before either rename, including the read-only check.
+        // all files before the first rename, including the read-only check.
         let mut directories = DirectoryLocks::default();
-        if self.related.is_some() {
+        if !self.related.is_empty() {
             directories.add(&root)?;
         }
         for review in reviews.clone() {
@@ -1376,22 +1388,19 @@ impl Review {
         for review in reviews.clone() {
             review.target.check()?;
         }
-        let recovery = self
-            .related
-            .as_ref()
-            .map(|other| {
-                recovery::Record::begin(
-                    profile,
-                    &self,
-                    other,
-                    staged[0].1.file(),
-                    input["keepRemaining"] == "yes",
-                )
-            })
-            .transpose()?;
+        let recovery = if self.related.is_empty() {
+            None
+        } else {
+            Some(recovery::Record::begin(
+                profile,
+                &self,
+                staged.iter().map(|(_, change)| change.file()),
+                input["keepRemaining"] == "yes",
+            )?)
+        };
         for (index, (target, change)) in staged.into_iter().enumerate() {
-            if let (1, Some(record)) = (index, &recovery) {
-                record.check_first(&root)?;
+            if let Some(record) = &recovery {
+                record.check_prefix(&root, index)?;
             }
             if let Err(error) = target
                 .check()
@@ -1400,9 +1409,12 @@ impl Review {
                 return Err(if index == 0 {
                     error
                 } else {
-                    format!("Partial change. Saved {}. Could not save {}. Inspect both before continuing. {error}",edit.file,target.file)
+                    format!("Partial change. Saved {index} files. Could not save {}. Inspect the unfinished save. {error}",target.file)
                 });
             }
+        }
+        if let Some(record) = &recovery {
+            record.check_prefix(&root, self.related.len() + 1)?;
         }
         for review in reviews {
             if super::evidence::source_text(&root, &review.target.file).as_ref()
@@ -1422,20 +1434,29 @@ impl Review {
             root,
             project: (meta.dev(), meta.ino()),
             file: edit.file.clone(),
-            related: self.related.as_ref().map(|other| Companion {
-                file: other.target.file.clone(),
-                digest: crate::sha256_hex(other.proposed.text.as_bytes()),
-            }),
+            related: self
+                .related
+                .iter()
+                .map(|other| Companion {
+                    file: other.target.file.clone(),
+                    digest: crate::sha256_hex(other.proposed.text.as_bytes()),
+                })
+                .collect(),
             digest: crate::sha256_hex(self.proposed.text.as_bytes()),
-            checked: self.checked,
+            checked: std::mem::take(&mut self.checked),
         };
-        let mut progress = if let Some(other) = &self.related {
-            format!("Applied both reviewed changes.\n{} · {}\n{} · {}\nBoth files matched at readback. Applying did not run tests.", edit.file,self.stats,other.target.file,other.stats)
+        let mut progress = if !self.related.is_empty() {
+            let list = self
+                .members()
+                .map(|r| format!("{} · {}", r.target.file, r.stats))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("Applied {} reviewed changes.\n{list}\nAll files matched at readback. Applying did not run tests.", self.related.len()+1)
         } else {
             format!("Applied a change to {}.\nReviewed diff · {}\nThe saved file matched the reviewed proposal at the time. Applying the edit did not run tests.", applied.file, self.stats)
         };
         if clear_failed {
-            progress.push_str("\nCould not clear the recovery record. Compare both files again.");
+            progress.push_str("\nCould not clear the recovery record. Compare the files again.");
         }
         if let Some(warning) = fields["checkWarning"].as_str() {
             progress.push('\n');
@@ -1445,7 +1466,7 @@ impl Review {
             json!({
                 "changeId": applied.id,
                 "verifiedAt": verified_at,
-                "status": if self.related.is_some() {"Applied both files and verified their contents. Applying did not run tests."} else {"Applied. File contents match the reviewed change. Applying did not run tests."},
+                "status": if !self.related.is_empty() {"Applied all files and verified their contents. Applying did not run tests."} else {"Applied. File contents match the reviewed change. Applying did not run tests."},
                 "progress": progress,
                 "instruction": edit.instruction,
                 "file": applied.label(),
@@ -1534,7 +1555,7 @@ mod tests {
             };
             let review = make("a.rs").with_related(make("nested/b.rs")).unwrap();
             let mut approval = review.fields();
-            approval["approveBoth"] = json!("yes");
+            approval["approveAll"] = json!("yes");
             let second = root.join("nested/b.rs");
             match case {
                 "stale" => fs::write(&second, "unrelated").unwrap(),
@@ -1544,9 +1565,9 @@ mod tests {
                     fs::set_permissions(&second, permissions).unwrap();
                 }
                 "changed diff" => {
-                    approval["companion"] = json!(make("nested/b.rs").fields().to_string())
+                    approval["companions"] = json!(make("nested/b.rs").fields().to_string())
                 }
-                "partial approval" => approval["approveBoth"] = json!("no"),
+                "partial approval" => approval["approveAll"] = json!("no"),
                 _ => {}
             }
             let outcome = review.apply(&approval);
@@ -1643,14 +1664,10 @@ mod tests {
                 },
             );
             let mut previous = pair.fields();
-            previous["approveBoth"] = json!("yes");
+            previous["approveAll"] = json!("yes");
             assert!(pair.select_correction(None).is_err());
             assert!(pair.select_correction(Some("stale")).is_err());
-            let member = if second {
-                pair.related.as_ref().unwrap().id
-            } else {
-                pair.id
-            };
+            let member = if second { pair.related[0].id } else { pair.id };
             pair.select_correction(Some(&member.to_string())).unwrap();
             let (file, value, other, untouched) = if second {
                 ("b.txt", "second private", "a.txt", "first private")
@@ -1684,7 +1701,7 @@ mod tests {
                 assert!(pair.checked.is_empty());
                 assert!(pair.check_warning().unwrap().contains("Not rechecked"));
                 let mut next = pair.fields();
-                next["approveBoth"] = json!("yes");
+                next["approveAll"] = json!("yes");
                 if old_approval {
                     assert!(pair.apply(&previous).is_err());
                 } else {

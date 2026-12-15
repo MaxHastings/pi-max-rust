@@ -439,6 +439,7 @@ fn names_can_guide_the_first_lookup_without_sharing_bodies() {
         id: "1".into(),
         purpose: Purpose::Question,
         allow_related: false,
+        draft_set: false,
         project: (0, 0),
         folders: HashSet::new(),
     };
@@ -1851,7 +1852,7 @@ fn related_drafts_need_consent_and_two_inspected_targets_before_either_edit() {
         let (fields, review) = result.unwrap();
         assert!(fields.as_object().unwrap().values().all(Value::is_string));
         if mode == "paired" {
-            assert!(fields["companion"].as_str().unwrap().contains("+other"));
+            assert!(fields["companions"].as_str().unwrap().contains("+other"));
             let review = review.unwrap();
             assert!(review
                 .revision(fields["review"].as_str().unwrap(), "revise", "")
@@ -2607,7 +2608,7 @@ fn one_interruption_grant_spans_investigation_and_both_drafts() {
         if matches!(mode, "twice" | "stale") {
             assert!(review.is_none() && interrupted.is_some());
         } else {
-            assert!(review.is_some() && fields["companion"].as_str().unwrap().contains("+other"));
+            assert!(review.is_some() && fields["companions"].as_str().unwrap().contains("+other"));
         }
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "old\n");
     }
@@ -2684,10 +2685,10 @@ fn follow_up_hint_requires_every_saved_file_in_the_new_grant_with_identical_byte
         project: snapshot.project,
         file: "b.rs".into(),
         digest: crate::sha256_hex(b"// beta\n"),
-        related: Some(Companion {
+        related: vec![Companion {
             file: "a.rs".into(),
             digest: crate::sha256_hex(b"// alpha\n"),
-        }),
+        }],
         checked: vec![],
     };
     let hint = |snapshot: &Snapshot, write: &Applied| {
@@ -2839,7 +2840,8 @@ fn iterative_task_revisits_a_draft_after_inspecting_a_second_file() {
     assert!(replies.next().is_none());
     assert_eq!(fields["proposed"], "fn added() {}\n");
     assert_eq!(
-        serde_json::from_str::<Value>(fields["companion"].as_str().unwrap()).unwrap()["proposed"],
+        serde_json::from_str::<Value>(fields["companions"].as_str().unwrap()).unwrap()[0]
+            ["proposed"],
         "fn use_added() { added() }\n"
     );
     assert!(review
@@ -3364,7 +3366,7 @@ fn an_iterative_task_can_only_create_at_the_reserved_path_and_revise_by_version(
         .as_str()
         .unwrap()
         .contains("#[test] fn extra()"));
-    fields["approveBoth"] = json!("yes");
+    fields["approveAll"] = json!("yes");
     let (_, receipt) = review.apply(&fields).unwrap();
     receipt.verify(&root).unwrap();
     assert_eq!(
@@ -3609,7 +3611,7 @@ fn one_file_can_be_enough_after_reviewing_the_whole_task() {
             };
             Ok(reply.into())
         }).unwrap();
-        assert_eq!(fields["companion"].is_string(), !complete);
+        assert_eq!(fields["companions"].is_string(), !complete);
         let log = fields["activity"].as_str().unwrap();
         assert_eq!(log.matches("Staged a.rs · version 1").count(), 1);
         assert!(!log.contains("unauthorized.rs"));
@@ -3724,7 +3726,7 @@ fn narrowed_task_can_read_both_files_but_only_draft_in_the_grant() {
             Ok(reply.into())
         })
         .unwrap();
-    assert!(result["companion"].is_null());
+    assert!(result["companions"].is_null());
     assert_eq!(result["proposed"], "fn allowed() {}\n");
     let (mut fresh, prompt, fresh_scope) = iterative_task(&root, true);
     let mut details = json!({"prompt":prompt});
@@ -4015,6 +4017,76 @@ fn repeated_reads_do_not_crowd_out_other_current_evidence() {
 }
 
 #[test]
+fn task_reviews_the_whole_set_including_a_reserved_file_before_one_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn b() {}\n").unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    snapshot.purpose = Purpose::Task;
+    snapshot.draft_set = true;
+    assert_eq!(snapshot.draft_limit(), 1);
+    snapshot.allow_related = true;
+    let mut details = snapshot.preview_mode("goal", "", true).unwrap();
+    assert_eq!(details["draftLimit"], "6");
+    assert!(details["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("up to 6 approved files"));
+    let mut task = Pending::new(
+        snapshot,
+        Evidence::default(),
+        &mut details,
+        root.clone(),
+        "goal",
+        "",
+        String::new(),
+    );
+    task.reserve_source("tests/new.rs", &mut details).unwrap();
+    let mut replies = [
+        r#"{"lookups":[["read",1,1],["read",2,1]]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new_a() {}"]}]}"#,
+        r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new_b() {}"]}]}"#,
+        r#"{"create":"fn extra() {}","summary":"Added a third file."}"#,
+    ]
+    .into_iter();
+    let (mut result, review) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |_, _, _| Ok(replies.next().unwrap().into()),
+        )
+        .unwrap();
+    assert!(!root.join("tests/new.rs").exists());
+    let review = review.unwrap();
+    assert_eq!(review.seeds().len(), 3);
+    assert_eq!(review.suggested_cargo_suite(), "project");
+    assert_eq!(review.seeds()[0].file, "tests/new.rs");
+    let members: Vec<Value> = serde_json::from_str(result["companions"].as_str().unwrap()).unwrap();
+    assert_eq!(members.len(), 2);
+    result["approveAll"] = json!("yes");
+    let (_, receipt) = review.apply(&result).unwrap();
+    receipt.verify(&root).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn new_a() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("b.rs")).unwrap(),
+        "fn new_b() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("tests/new.rs"))
+            .unwrap()
+            .trim(),
+        "fn extra() {}"
+    );
+    fs::write(root.join("b.rs"), "changed").unwrap();
+    assert!(receipt.verify(&root).is_err());
+}
+
+#[test]
 fn reserved_source_and_existing_edits_share_the_same_draft_limit() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -4242,7 +4314,7 @@ fn returning_a_draft_to_original_can_continue_without_submitting_or_reusing_stal
             };
             Ok(reply.into())
         }).unwrap();
-        assert!(review.is_some() && out["companion"].is_null());
+        assert!(review.is_some() && out["companions"].is_null());
         assert_eq!(out["draftPath"], if switch { "b.rs" } else { "a.rs" });
         assert_eq!(out["proposed"], "fn right() {}\n");
     }
