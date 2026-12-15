@@ -3303,13 +3303,15 @@ fn malformed_lookup_discards_the_whole_group_and_stops_on_a_second_invalid_actio
     let (mut task, prompt, scope) = iterative_task(&root, false);
     let malformed = r#"{"lookups":[["read",1,1],["search","private term"]]}"#;
     let mut calls = 0;
-    let result = task.run(&prompt, &scope, |sent, _, _| {
+    let result = task.run(&prompt, &scope, |sent, activity, _| {
         calls += 1;
         assert!(!sent.contains("private term") && !sent.contains("fn undisclosed()"));
         if calls == 1 {
             return Ok(malformed.into());
         }
         assert!(sent.contains("Invalid action discarded") && sent.contains("Lookup forms"));
+        assert!(activity.contains("Invalid action discarded"));
+        assert!(!activity.contains("Lookup forms") && !activity.contains("private term"));
         Ok("invalid again".into())
     });
     assert!(result.is_err());

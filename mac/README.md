@@ -1003,6 +1003,12 @@ guidance without copying provider error text. Other stream errors may
 have an unknown cause. Unknown errors stop the request. An error cannot tell you
 whether the provider processed a request before the failure.
 
+During a task, the composer shows elapsed time and bytes of response
+text received for the current request. Both reset on each call.
+Only validated actions affect the task. Incomplete action text stays out
+of the conversation. A read error is labeled a timeout only when the
+transport identifies it as one.
+
 The conversation shows actual response progress and provisional answer text.
 Scroll up to pause following, then use Jump to latest to catch up. You can type
 during a run. Stop reply discards the active turn locally and lets you continue

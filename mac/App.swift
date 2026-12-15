@@ -1206,10 +1206,6 @@ private struct Workspace: View {
                                         Spacer()
                                         Button("Use as plan…") { editingPlan = PlanDraft(text: turn.response) }.disabled(busy)
                                     }
-                                    if active {
-                                        ProgressView().controlSize(.small)
-                                        Text(taskProgress["checkpoint"] != nil ? "Paused" : (turn.reviewObjective != nil || ["Investigate", "Task"].contains(turn.label)) ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
-                                    }
                                 }.font(.callout).padding(.top, 5)
                                 if let suggestion = turn.suggestion {
                                     Text(verbatim: "Suggested search in ." + suggestion.suffix + " files for “" + suggestion.query + "”")
@@ -1474,6 +1470,13 @@ private struct Workspace: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if busy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(turns.last?.response.isEmpty == false ? "Writing…" : phase)
+                        .monospacedDigit()
+                }.font(.callout).foregroundStyle(.secondary)
+            }
             if editingFile && !busy {
                 HStack {
                     TextField("Project-relative file path", text: $target).accessibilityLabel("Edit file path")

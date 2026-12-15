@@ -44,6 +44,7 @@ struct Session {
     running: Option<Arc<()>>,
     steering: Option<investigation::Steering>,
     receiving: bool,
+    action: Option<(std::time::Instant, usize)>,
     delta: String,
     investigation_request: String,
 }
@@ -95,12 +96,52 @@ impl Session {
         true
     }
 
+    // Report transport progress for tool requests without ever publishing
+    // a fragment of a draft, tool action or unvalidated response.
+    fn begin_action(&mut self, run: &Arc<()>, activity: &str, prompt: &str) -> bool {
+        if !self.owns(run) {
+            return false;
+        }
+        self.delta.push_str(activity);
+        self.investigation_request = prompt.to_owned();
+        self.action = Some((std::time::Instant::now(), 0));
+        true
+    }
+
+    fn action_progress(&mut self, run: &Arc<()>, received: usize) -> bool {
+        if !self.owns(run) {
+            return false;
+        }
+        let Some((_, count)) = self.action.as_mut() else {
+            return false;
+        };
+        *count += received;
+        true
+    }
+
+    fn phase(&self) -> String {
+        if let Some((start, bytes)) = self.action {
+            let seconds = start.elapsed().as_secs();
+            if bytes == 0 {
+                return format!("Waiting for Qwen · {seconds}s");
+            }
+            return format!("Received {bytes} bytes · {seconds}s elapsed");
+        }
+        if self.receiving {
+            "Receiving response"
+        } else {
+            "Waiting for Qwen"
+        }
+        .into()
+    }
+
     fn stop(&mut self) {
         if let Some(control) = self.steering.take() {
             control.stop();
         }
         self.running = None;
         self.receiving = false;
+        self.action = None;
         self.delta.clear();
         self.investigation_request.clear();
     }
@@ -217,7 +258,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "progress" {
         let mut progress = json!({"delta":std::mem::take(&mut state.delta),
                   "evidence":std::mem::take(&mut state.investigation_request),
-                  "phase":if state.receiving{"Receiving response"}else{"Waiting for Qwen"}});
+                  "phase":state.phase()});
         if let Some(control) = &state.steering {
             control.progress(&mut progress);
         }
@@ -910,15 +951,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.running = Some(run.clone());
         drop(state);
         let scoped_request = |next: &str, update: &str, reply: Reply| {
-            {
-                let mut current = session()?;
-                if !current.update(&run, update) {
-                    return Err("Stopped.".into());
-                }
-                current.investigation_request = next.to_owned();
+            if !session()?.begin_action(&run, update, next) {
+                return Err("Stopped.".into());
             }
-            chat::stream::stream(URL, MODEL, token, next, reply, |_| {
-                session().is_ok_and(|current| current.owns(&run))
+            chat::stream::stream(URL, MODEL, token, next, reply, |chunk| {
+                session().is_ok_and(|mut current| current.action_progress(&run, chunk.len()))
             })
         };
         let scoped_result = if let Some(task) = &mut pending {
@@ -1342,6 +1379,34 @@ mod tests {
         assert!(!state.update(&old, "late"));
         assert!(state.update(&new, "new"));
         assert_eq!(state.delta, "new");
+    }
+
+    #[test]
+    fn scoped_progress_counts_only_the_current_request_and_never_streams_actions() {
+        let run = Arc::new(());
+        let mut state = Session {
+            running: Some(run.clone()),
+            ..Default::default()
+        };
+        assert!(state.begin_action(&run, "step 1", "approved"));
+        assert!(state.action_progress(&run, 0));
+        assert!(state.phase().starts_with("Waiting for Qwen"));
+        assert!(state.action_progress(&run, 7));
+        assert!(state.action_progress(&run, 8));
+        assert!(state.phase().contains("15 bytes"));
+        assert_eq!(state.delta, "step 1");
+        assert!(state.begin_action(&run, "step 2", "second"));
+        assert!(!state.phase().contains("bytes"));
+        assert_eq!(state.investigation_request, "second");
+        state.stop();
+        assert!(state.action.is_none());
+        let new_run = Arc::new(());
+        state.running = Some(new_run.clone());
+        assert!(state.begin_action(&new_run, "new", "new prompt"));
+        assert!(!state.action_progress(&run, 99));
+        assert!(!state.begin_action(&run, "late", "wrong"));
+        assert_eq!(state.delta, "new");
+        assert!(!state.phase().contains("bytes"));
     }
 
     #[test]

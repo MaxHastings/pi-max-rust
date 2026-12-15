@@ -13,6 +13,7 @@ pub(super) const TURNS: usize = 24;
 pub(super) const WINDOW: Duration = Duration::from_secs(300);
 const LIMIT: usize = super::INVESTIGATION_BYTES;
 const RESULT: usize = 6000;
+const INVALID_ACTION: &str = "Invalid action discarded. Requesting a new action.";
 
 pub(super) fn instructions(related: bool) -> String {
     let targets = if related {
@@ -547,10 +548,15 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             } else {
                 self.initial.as_deref().unwrap_or(initial)
             };
+            let feedback = if status == INVALID_ACTION {
+                r#"Invalid action discarded. Return one JSON object only. Lookup forms: {"lookup":["find","literal"]} or {"lookup":["read",1,1,20]}. Use positive integer file and line numbers, last line at least first. For an edit use edit (file number), version and spans (first, last, lines). Keep it small. Do not combine files, lookups or finish with an edit. Optional summary submits all staged work."#
+            } else {
+                &status
+            };
             let prompt = work.prompt(
                 &format!("{base}{guidance}"),
                 attempt + 1,
-                &status,
+                feedback,
                 self.retrying_failure && work.matches(&self.previous),
             )?;
             // Keep JSON validation local for larger replies containing source.
@@ -633,7 +639,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 _ if !was_repairing && repairs < ACTION_REPAIRS && attempt < TURNS => {
                     repairs += 1;
                     repairing = true;
-                    ("Invalid action discarded. Return one JSON object only. Lookup forms: {\"lookup\":[\"find\",\"literal\"]} or {\"lookup\":[\"read\",1,1,20]}. Use positive integer file and line numbers, last line at least first. For an edit use edit (file number), version and spans (first, last, lines). Keep it small. Do not combine files, lookups or finish with an edit. Optional summary submits all staged work.".into(), None)
+                    (INVALID_ACTION.into(), None)
                 }
                 _ => {
                     break (

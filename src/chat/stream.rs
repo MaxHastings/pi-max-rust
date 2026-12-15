@@ -132,6 +132,15 @@ fn decode(input: impl Read, mut update: impl FnMut(&str) -> bool) -> Result<Stri
         line.clear();
         let n = reader.read_line(&mut line).map_err(|e| match e.kind() {
             std::io::ErrorKind::InvalidData => failure(BODY_UNREADABLE),
+            std::io::ErrorKind::TimedOut => interrupted(TIMED_OUT),
+            _ if matches!(
+                e.get_ref()
+                    .and_then(|inner| inner.downcast_ref::<ureq::Error>()),
+                Some(ureq::Error::Timeout(_))
+            ) =>
+            {
+                interrupted(TIMED_OUT)
+            }
             _ => interrupted(BODY_UNREADABLE),
         })?;
         if n == 0 {
@@ -360,6 +369,24 @@ mod tests {
             Value::Null
         )));
         assert!(!retryable(&chunk(json!({}), json!("length"))));
+    }
+
+    #[test]
+    fn a_timed_out_stream_is_distinct_from_an_unknown_read_failure() {
+        struct Broken(std::io::ErrorKind);
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(self.0, "sensitive details"))
+            }
+        }
+        for (kind, label) in [
+            (std::io::ErrorKind::TimedOut, TIMED_OUT),
+            (std::io::ErrorKind::Other, BODY_UNREADABLE),
+        ] {
+            let failure = decode(Broken(kind), |_| true).unwrap_err();
+            assert!(matches!(failure, Failure::Interrupted(_)));
+            assert_eq!(failure.to_string(), sanitize(label).to_string());
+        }
     }
 
     #[test]
