@@ -18,9 +18,15 @@ struct SavedTask: Codable {
     }
 }
 
+private struct SearchLocation: Decodable {
+    let kind: String
+    let turn: Int?
+}
+
 private struct SearchHit: Decodable {
     let entry: Int
     let title: String
+    var hits: [SearchLocation]?
 }
 
 private struct LocalConversation: Encodable {
@@ -51,6 +57,8 @@ struct ConversationLibrary: View {
     @State private var entry: Int?
     @State private var title = ""
     @State private var turns: [String] = []
+    @State private var navigation = UUID()
+    @State private var landing: Int?
     @State private var selected: Set<Int> = []
     @State private var includeDraft = false
     @State private var question = ""
@@ -99,7 +107,7 @@ struct ConversationLibrary: View {
         matches = hits
     }
 
-    private func choose(_ index: Int?) {
+    private func choose(_ index: Int?, turn: Int? = nil) {
         if let entry { edits[entry] = question }
         var retry: SavedTask?
         var rows = current
@@ -118,8 +126,11 @@ struct ConversationLibrary: View {
         savedTask = retry
         turns = rows
         question = text
+        // Navigating within the same snapshot must keep manual choices.
+        if index == nil || entry != index { selected = [] }
         entry = index
-        selected = []
+        landing = turn
+        navigation = UUID()
         includeDraft = false
         rememberTask = false
         error = ""
@@ -168,7 +179,7 @@ struct ConversationLibrary: View {
                 Text("Saved on this Mac").font(.headline)
                 TextField("Title, draft or turn", text: $phrase)
                     .onSubmit(search).accessibilityLabel("Search saved conversations")
-                    .onChange(of: phrase) { matches = nil }
+                    .onChange(of: phrase) { matches = nil; landing = nil }
                 HStack {
                     Button("Search", action: search)
                         .disabled(phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -179,32 +190,59 @@ struct ConversationLibrary: View {
                 }
                 let entries = matches ?? titles.enumerated().map { SearchHit(entry: $0.offset, title: $0.element) }
                 ForEach(entries.reversed(), id: \.entry) { hit in
-                    Button { choose(hit.entry) } label: {
-                        Text(verbatim: hit.title).multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.plain)
-                        .foregroundStyle(entry == hit.entry ? Color.accentColor : Color.primary)
-                        .accessibilityLabel("Open \(hit.title)")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Button { choose(hit.entry) } label: {
+                            Text(verbatim: hit.title).multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain)
+                            .foregroundStyle(entry == hit.entry ? Color.accentColor : Color.primary)
+                            .accessibilityLabel("Open \(hit.title)")
+                        if let locations = hit.hits {
+                            let labels = locations.compactMap { item in
+                                item.kind == "title" ? "Title" : item.kind == "draft" ? "Draft" : nil
+                            }
+                            if !labels.isEmpty {
+                                Text(verbatim: labels.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), alignment: .leading)]) {
+                                ForEach(locations.compactMap(\.turn), id: \.self) { turn in
+                                    Button("Turn \(turn + 1)") { choose(hit.entry, turn: turn) }
+                                        .controlSize(.small)
+                                        .accessibilityLabel("Open \(hit.title) at turn \(turn + 1)")
+                                }
+                            }
+                        }
+                    }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.frame(width: 176)
     }
 
     private var rows: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                ForEach(turns.indices, id: \.self) { i in
-                    Toggle("Turn \(i + 1)", isOn: Binding(get: { selected.contains(i) }, set: { on in
-                        if on { selected.insert(i) } else { selected.remove(i) }
-                        rememberTask = false
-                        saved = false
-                    })).font(.headline)
-                    Text(verbatim: turns[i]).font(.callout).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Divider()
-                }
-            }.padding(12)
-        }.background(.background).id(entry)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(turns.indices, id: \.self) { i in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Toggle("Turn \(i + 1)", isOn: Binding(get: { selected.contains(i) }, set: { on in
+                                    if on { selected.insert(i) } else { selected.remove(i) }
+                                    rememberTask = false
+                                    saved = false
+                                })).font(.headline)
+                                if landing == i { Label("Search match", systemImage: "magnifyingglass").font(.caption) }
+                            }
+                            Text(verbatim: turns[i]).font(.callout).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Divider()
+                        }.id(i)
+                    }
+                }.padding(12)
+            }.background(.background)
+            .onAppear {
+                if let landing { proxy.scrollTo(landing, anchor: .top) }
+            }.id(navigation)
+        }
     }
 
     @ViewBuilder private var saveControls: some View {

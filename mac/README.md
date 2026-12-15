@@ -97,7 +97,10 @@ include code, output and paths.
 
 In **Project conversations**, enter a phrase under **Saved on this Mac** and
 press Return or **Search**. Native checks titles, saved drafts and turns on
-this Mac, ignoring case. Results open the original snapshot. **Clear**
+this Mac, ignoring case. Results show title and draft matches and numbered
+turns. Choose a turn to jump to it in the original snapshot. Jumping
+preserves manual selections within that snapshot and selects nothing
+automatically. **Clear**
 restores the full list. Searching grants no model access.
 
 If you saved retry details, use **Retry saved task** on the reopened turn

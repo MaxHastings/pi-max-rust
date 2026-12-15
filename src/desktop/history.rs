@@ -211,15 +211,23 @@ pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| {
-                    entry.title.to_lowercase().contains(&needle)
-                        || entry.draft.to_lowercase().contains(&needle)
-                        || entry
-                            .turns
-                            .iter()
-                            .any(|turn| turn.to_lowercase().contains(&needle))
+                .filter_map(|(index, entry)| {
+                    // Return positions only. Opening the snapshot requires its revision.
+                    let mut hits = Vec::new();
+                    if entry.title.to_lowercase().contains(&needle) {
+                        hits.push(json!({"kind": "title", "turn": null}));
+                    }
+                    if entry.draft.to_lowercase().contains(&needle) {
+                        hits.push(json!({"kind": "draft", "turn": null}));
+                    }
+                    for (position, turn) in entry.turns.iter().enumerate() {
+                        if turn.to_lowercase().contains(&needle) {
+                            hits.push(json!({"kind": "turn", "turn": position}));
+                        }
+                    }
+                    (!hits.is_empty())
+                        .then(|| json!({"entry": index, "title": entry.title, "hits": hits}))
                 })
-                .map(|(index, entry)| json!({"entry": index, "title": entry.title}))
                 .collect();
             Ok(json!({"matches":json!(matches).to_string(),"historyRevision":history.revision}))
         }
@@ -396,7 +404,7 @@ mod tests {
         let profile = base.join("profile");
         let list = handle(&profile, &root, &json!({"op":"conversations"})).unwrap();
         let save = json!({"op":"save_conversation","historyRevision":list["historyRevision"],
-            "selection":json!({"title":"Deploy Notes","turns":["Rebuild the cache"],"draft":""}).to_string()});
+            "selection":json!({"title":"Deploy Notes","turns":["Rebuild the cache", "Deploy completed", "Rebuild failed"],"draft":""}).to_string()});
         let saved = handle(&profile, &root, &save).unwrap();
         let save_draft = json!({"op":"save_conversation","historyRevision":saved["historyRevision"],
             "selection":json!({"title":"Rollback Plan","turns":["Confirm the backup"],"draft":"Flush the cache later"}).to_string()});
@@ -412,28 +420,33 @@ mod tests {
             let result = search(phrase).unwrap();
             serde_json::from_str(result["matches"].as_str().unwrap()).unwrap()
         };
+        let hit = |kind: &str, turn: Option<i64>| json!({"kind":kind,"turn":turn});
         assert_eq!(
             matches("deploy"),
-            vec![json!({"entry":0,"title":"Deploy Notes"})]
+            vec![
+                json!({"entry":0,"title":"Deploy Notes","hits":[hit("title",None),hit("turn",Some(1))]})
+            ]
         );
         assert_eq!(
             matches("DEPLOY notes"),
-            vec![json!({"entry":0,"title":"Deploy Notes"})]
+            vec![json!({"entry":0,"title":"Deploy Notes","hits":[hit("title",None)]})]
         );
         assert_eq!(
             matches("rebuild"),
-            vec![json!({"entry":0,"title":"Deploy Notes"})]
+            vec![
+                json!({"entry":0,"title":"Deploy Notes","hits":[hit("turn",Some(0)),hit("turn",Some(2))]})
+            ]
         );
         // A phrase in the draft matches too, at a nonzero index.
         assert_eq!(
             matches("FLUSH"),
-            vec![json!({"entry":1,"title":"Rollback Plan"})]
+            vec![json!({"entry":1,"title":"Rollback Plan","hits":[hit("draft",None)]})]
         );
         assert_eq!(
             matches("cache"),
             vec![
-                json!({"entry":0,"title":"Deploy Notes"}),
-                json!({"entry":1,"title":"Rollback Plan"})
+                json!({"entry":0,"title":"Deploy Notes","hits":[hit("turn",Some(0))]}),
+                json!({"entry":1,"title":"Rollback Plan","hits":[hit("draft",None)]})
             ]
         );
         assert!(search("  ").is_err());
