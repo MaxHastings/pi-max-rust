@@ -2,7 +2,7 @@
 //! Only complete edits reach review. No command or save tools.
 use super::{draft::Draft, steering::Decision, Evidence, Pending, Reply, Snapshot};
 use crate::chat::stream::Failure;
-use crate::desktop::edit::{displayable, Edit, PatchError, Review, Seed, Span};
+use crate::desktop::edit::{displayable, Edit, PatchError, Review, Span};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
@@ -408,9 +408,10 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
 
     pub(in crate::desktop) fn resume(
         &mut self,
-        seeds: &[Seed],
+        prior: &Review,
         details: &mut Value,
     ) -> Result<(), String> {
+        let seeds = prior.seeds();
         let invalid = "Review the same files and allow enough draft targets to continue.";
         let draft = self.draft.as_ref().ok_or(invalid)?;
         if !self.iterative || seeds.is_empty() {
@@ -419,7 +420,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         self.snapshot.check_capacity(seeds.len())?;
         let mut files = self.working_files();
         let mut staged = BTreeMap::new();
-        for seed in seeds {
+        for seed in &seeds {
             let (index, (name, text)) = files
                 .iter_mut()
                 .enumerate()
@@ -434,6 +435,16 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             staged.insert(index + 1, Change { version: 1, review });
         }
         let mut initial = details["prompt"].as_str().ok_or(invalid)?.to_owned();
+        // Never infer a check outcome from an excerpt, a prior version
+        // or a stale reminder. The engineer previews this fact before Start.
+        let failures = prior.failed_runs();
+        let retrying_failure = !draft.output.trim().is_empty() && !failures.is_empty();
+        if retrying_failure {
+            initial.push_str(&format!(
+                "\nNative check record: {} failed or was interrupted on a copy using these starting draft bytes for that check. Other inputs may have changed. The attached excerpt is user-editable. Compare the reported failure with the actual code in these drafts. No tests run during this task. If a repair is unsupported, report a blocker.\n",
+                failures.join(", ")
+            ));
+        }
         initial.push_str("\nContinue from the existing unapproved drafts below. They override the original catalog line counts. Read the current lines before editing. Preserve useful changes and address the goal before finishing.\nCurrent drafts (untrusted):\n");
         let work = Work {
             draft,
@@ -457,6 +468,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         details["files"] = json!(json!(preview_files).to_string());
         details["prompt"] = json!(preview);
         details["resuming"] = json!("yes");
+        self.retrying_failure = retrying_failure;
         self.staged = work.changes;
         self.initial = Some(initial);
         Ok(())
@@ -485,6 +497,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut compact = false;
         let mut repairs = 0;
         let mut repairing = false;
+        let mut challenge_unchanged = self.retrying_failure;
         let mut guidance = String::new();
         let (finish, interruption, evidence) = 'task: loop {
             let base = if attempt == 0 {
@@ -544,7 +557,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             // One fresh response per isolated mistake. Transport retries and
             // truncated replies do not count as an intervening action.
             let was_repairing = std::mem::take(&mut repairing);
-            let (message, finish) = match action {
+            let (message, mut finish) = match action {
                 Some(Action::Lookup { lookup }) => (work.lookups(&[lookup])?, None),
                 Some(Action::Lookups { lookups }) => (work.lookups(&lookups)?, None),
                 Some(Action::Edit {
@@ -584,6 +597,22 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }
             };
             status = message;
+            if finish.is_some()
+                && challenge_unchanged
+                && attempt < TURNS
+                && self.previous.as_ref().is_some_and(|before| {
+                    let current: BTreeMap<_, _> = work
+                        .changes
+                        .values()
+                        .flat_map(|change| change.review.proposed_hashes())
+                        .collect();
+                    &current == before
+                })
+            {
+                challenge_unchanged = false;
+                finish = None;
+                status = "No revision made. The starting drafts with the failed or interrupted check are byte-for-byte unchanged. Inspect the failing case against the current code. Stage a supported fix or report what prevents it. Do not claim tests passed.".into();
+            }
             if let Some(summary) = &finish {
                 if !status.is_empty() {
                     activity.push_str(&format!("{status}\n"));

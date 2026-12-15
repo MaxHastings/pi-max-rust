@@ -2631,18 +2631,26 @@ fn repeats_use_remaining_slots_and_preserve_final_answer_mode() {
 }
 
 fn iterative_task(root: &Path, related: bool) -> (Pending, String, String) {
+    iterative_task_with_output(root, related, "")
+}
+
+fn iterative_task_with_output(
+    root: &Path,
+    related: bool,
+    output: &str,
+) -> (Pending, String, String) {
     let mut snapshot = Snapshot::read(root, ".", "rs", None).unwrap();
     assert!(snapshot.preview_mode("goal", "", true).is_err());
     snapshot.purpose = Purpose::Task;
     snapshot.allow_related = related;
-    let mut details = snapshot.preview_mode("goal", "", true).unwrap();
+    let mut details = snapshot.preview_mode("goal", output, true).unwrap();
     let task = Pending::new(
         snapshot,
         Evidence::default(),
         &mut details,
         root.into(),
         "goal",
-        "",
+        output,
         String::new(),
     );
     assert!(!task.accepts(details["scope"].as_str().unwrap()));
@@ -2824,10 +2832,9 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
         .contains("Unfinished"));
     assert!(partial["explanation"].is_null());
     let staged = staged.unwrap();
-    let drafts = staged.seeds();
     let (mut same, initial, grant) = iterative_task(&root, false);
     let mut original = json!({"prompt":initial});
-    same.resume(&drafts, &mut original).unwrap();
+    same.resume(&staged, &mut original).unwrap();
     let previous = staged.proposed_hashes();
     same.previous = Some(previous.clone());
     let (identical, review) = same
@@ -2842,10 +2849,9 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
     assert!(review.unwrap().apply(&incomplete).is_err());
     let mut missing = partial.clone();
     missing["checkWarning"] = Value::Null;
-    assert!(staged.apply(&missing).is_err());
     let (mut next, initial, grant) = iterative_task(&root, false);
     let mut details = json!({"prompt":initial});
-    next.resume(&drafts, &mut details).unwrap();
+    next.resume(&staged, &mut details).unwrap();
     next.previous = Some(previous);
     let prompt = details["prompt"].as_str().unwrap();
     assert!(prompt.contains("File 1 version 1") && prompt.contains("added()"));
@@ -2882,7 +2888,8 @@ fn interrupted_work_resumes_from_exact_bytes_without_restoring_permissions() {
     );
     fs::write(root.join("a.rs"), "fn changed() {}\n").unwrap();
     let (mut stale, _, _) = iterative_task(&root, false);
-    assert!(stale.resume(&drafts, &mut details).is_err());
+    assert!(stale.resume(&staged, &mut details).is_err());
+    assert!(matches!(staged.apply(&missing), Err(e) if e.contains("approval does not match")));
 }
 
 #[test]
@@ -3165,9 +3172,9 @@ fn an_iterative_task_can_only_create_at_the_reserved_path_and_revise_by_version(
     );
     let (mut retry, prompt, _) = iterative_task(&root, true);
     let mut details = json!({"prompt":prompt});
-    assert!(retry.resume(&review.seeds(), &mut details).is_err());
+    assert!(retry.resume(&review, &mut details).is_err());
     retry.reserve_source(name, &mut details).unwrap();
-    retry.resume(&review.seeds(), &mut details).unwrap();
+    retry.resume(&review, &mut details).unwrap();
     assert!(details["prompt"]
         .as_str()
         .unwrap()
@@ -3476,9 +3483,7 @@ fn narrowed_task_can_read_both_files_but_only_draft_in_the_grant() {
     assert_eq!(result["proposed"], "fn allowed() {}\n");
     let (mut fresh, prompt, fresh_scope) = iterative_task(&root, true);
     let mut details = json!({"prompt":prompt});
-    fresh
-        .resume(&review.unwrap().seeds(), &mut details)
-        .unwrap();
+    fresh.resume(&review.unwrap(), &mut details).unwrap();
     let mut resumed = details["prompt"].as_str().unwrap().to_owned();
     assert!(fresh
         .restrict_draft(&mut resumed, &fresh_scope, "[1]", false)
@@ -3938,5 +3943,80 @@ fn invalid_lookup_positions_retry_without_using_the_rest_of_the_group() {
             })
             .unwrap();
         assert!(actions.next().is_none() && review.is_some());
+    }
+}
+
+#[test]
+fn a_failed_draft_retry_distinguishes_actual_checks_from_pasted_or_inherited_claims() {
+    use crate::desktop::check::CheckedInputs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut replies = [
+        LOOK,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn proposed() {}"]}]}"#,
+        FINISH,
+    ]
+    .into_iter();
+    let (_, review) = task
+        .run(&prompt, &scope, |_, _, _| {
+            Ok(replies.next().unwrap().into())
+        })
+        .unwrap();
+    let mut prior = review.unwrap();
+    prior.prior_failures.insert("Project tests");
+    let record = |success| CheckedInputs {
+        digest: "a".repeat(64),
+        library_only: true,
+        success,
+        swift: false,
+    };
+    let fields = prior.fields();
+    let id = fields["review"].as_str().unwrap();
+    for step in ["inherited", "no excerpt", "failed", "passed"] {
+        if step == "no excerpt" {
+            prior.record_check(id, record(false));
+        }
+        if step == "passed" {
+            prior.record_check(id, record(true));
+        }
+        let excerpt = if step == "no excerpt" {
+            ""
+        } else {
+            "Edited excerpt: Project tests failed"
+        };
+        let (mut retry, prompt, grant) = iterative_task_with_output(&root, false, excerpt);
+        let mut details = json!({"prompt":prompt});
+        retry.resume(&prior, &mut details).unwrap();
+        retry.previous = Some(prior.proposed_hashes());
+        let initial = details["prompt"].as_str().unwrap();
+        assert_eq!(
+            initial.contains("Native check record: Library only"),
+            step == "failed"
+        );
+        assert_eq!(
+            initial.contains("Edited excerpt: Project tests failed"),
+            !excerpt.is_empty()
+        );
+        assert!(!initial
+            .lines()
+            .any(|s| s.starts_with("Native check record:") && s.contains("Project tests")));
+        assert!(!initial.contains(&record(false).digest));
+        let mut calls = 0;
+        let (out, _) = retry
+            .run(initial, &grant, |sent, _, _| {
+                calls += 1;
+                if calls > 1 {
+                    assert!(
+                        sent.contains("byte-for-byte unchanged")
+                            && sent.contains("Native check record: Library only")
+                    );
+                }
+                Ok(FINISH.into())
+            })
+            .unwrap();
+        assert_eq!(calls, if step == "failed" { 2 } else { 1 });
+        assert_eq!(out["unchanged"], "yes");
     }
 }

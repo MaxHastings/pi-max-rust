@@ -734,7 +734,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 .ok_or("Review the original task files first.")?;
             let review = state.review.as_ref().ok_or("No draft to continue.")?;
             review.task_root(&task.id)?;
-            pending.resume(&review.seeds(), &mut details)?;
+            pending.resume(review, &mut details)?;
         }
         if let Some(targets) = targets {
             pending.limit_retry(&mut details, targets)?;

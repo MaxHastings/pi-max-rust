@@ -920,6 +920,11 @@ impl Review {
         }
     }
 
+    // Never attribute inherited reminders to the current proposal.
+    pub(super) fn failed_runs(&self) -> Vec<&'static str> {
+        self.failed_checks.iter().copied().collect()
+    }
+
     // A new candidate inherits outstanding questions, never an earlier result.
     pub(super) fn unresolved_checks(&self) -> std::collections::BTreeSet<&'static str> {
         self.failed_checks

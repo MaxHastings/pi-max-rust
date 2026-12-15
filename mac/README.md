@@ -423,7 +423,14 @@ If a proposal check fails, inspect an excerpt and choose **Use excerpt**.
 For a live task, **Fix failed check** starts with the unapproved drafts,
 including both files in a pair. Review or change the objective and output.
 Choose **Read same files locally** and inspect the originals, drafts and
-first request. **Start from drafts** authorizes a fresh iterative attempt.
+first request. If you include check output, the preview also identifies
+checks that failed or were interrupted on these starting drafts. This
+record comes from Native. The excerpt is editable and other inputs
+may have changed. Previous versions and pasted output alone cannot add
+a check record. **Start from drafts** authorizes a fresh iterative attempt.
+If Qwen tries to finish with the same files after such a failure, Native
+flags the unchanged contents once and asks for a supported repair or
+blocker within the remaining request budget. Check the result independently.
 **Restart from disk** leaves the proposed edits out. A single-file
 correction is also available through **Review correction**.
 
