@@ -2749,6 +2749,33 @@ const STAGE: &str =
 const FINISH: &str = r#"{"finish":"Change both APIs. Check the project."}"#;
 
 #[test]
+fn an_early_test_request_cannot_create_its_own_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    task.enable_steering(&scope).unwrap();
+    let mut actions = [
+        LOOK,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
+        r#"{"test":true}"#,
+        FINISH,
+    ]
+    .into_iter();
+    let (fields, _) = task
+        .run(&prompt, &scope, |_, _, _| {
+            Ok(actions.next().unwrap().into())
+        })
+        .unwrap();
+    assert!(actions.next().is_none());
+    assert!(fields["activity"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid action discarded"));
+    assert!(fields["taskCheck"].is_null() && fields["taskTested"].is_null());
+}
+
+#[test]
 fn only_a_submitted_change_can_request_a_supported_check_without_running_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

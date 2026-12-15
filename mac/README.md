@@ -122,7 +122,9 @@ an in-memory draft. Ordinary Start grants no permission to run commands.
 For a trusted Cargo project, select **Test and fix** to preview local
 test inputs. Inspect the command, file list and digest before **Start & test**.
 This authorizes up to two runs of `cargo test --offline --locked --all-features`
-on distinct Rust-only drafts submitted in this task. Each run uses the
+on distinct Rust-only drafts in this task. Qwen can request a run while
+working. Submission checks the latest draft if needed and within the same
+budget. Each run uses the
 proposal sandbox described below. Build scripts, dependencies and tests
 can execute. Private temporary copies and build files remain on this Mac.
 Stopping the task may leave helpers running. Apply still requires approval.

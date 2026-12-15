@@ -86,6 +86,9 @@ enum Action {
         finish: String,
         check: Option<RequestedCheck>,
     },
+    Test {
+        test: bool,
+    },
     Blocked {
         blocked: String,
     },
@@ -791,6 +794,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 _ => None,
             };
             let mut update = None;
+            let mut test_now = false;
             let (message, mut finish) = match action {
                 Some(Action::Lookup { lookup, note }) => {
                     update = note;
@@ -834,6 +838,22 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }
                 Some(Action::Finish { finish: text, .. }) if valid(&text) => {
                     (String::new(), Some(text))
+                }
+                Some(Action::Test { test: true }) if tests.is_some() && self.steering.is_some() => {
+                    let message = if !tests.as_ref().is_some_and(|t| t.available()) {
+                        "Test budget used. Submit or report what remains."
+                    } else if work.changes.is_empty()
+                        || work
+                            .changes
+                            .keys()
+                            .any(|file| !work.files[file - 1].0.ends_with(".rs"))
+                    {
+                        "Testing requires a staged Rust-only draft."
+                    } else {
+                        test_now = true;
+                        "Qwen requested project tests on the draft"
+                    };
+                    (message.into(), None)
                 }
                 Some(Action::Blocked { blocked: text }) if valid(&text) => {
                     let message = format!("Qwen needs input · {text}");
@@ -946,8 +966,11 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }
                 break (None, Some(format!("Qwen needs input · {text}")), prompt);
             }
-            if finish.is_some() {
+            if finish.is_some() || test_now {
                 if let (Some(tests), Some(control)) = (&mut tests, &self.steering) {
+                    if test_now {
+                        activity.push_str(&format!("{status}\n"));
+                    }
                     let start = Instant::now();
                     let tested = (|| {
                         let mut replacements = Vec::new();
@@ -959,8 +982,20 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                         })
                     })();
                     control.testing(None);
-                    match tested {
-                        Ok(Some(feedback)) if attempt < TURNS && started.elapsed() < WINDOW => {
+                    let result = match tested {
+                        Ok(Some(feedback)) => Some(feedback),
+                        Ok(None) if test_now => Some(tests.outcome().to_owned()),
+                        Err(error) => {
+                            tests.unavailable(&error);
+                            test_now.then(|| {
+                                "Could not run Cargo. Finish with the evidence available."
+                                    .to_owned()
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(feedback) = result {
+                        if attempt < TURNS && started.elapsed() < WINDOW {
                             activity.push_str(&format!("{}\n", tests.status()));
                             // Pause may have been requested while Cargo was
                             // running. Resolve it before disclosing any output.
@@ -982,13 +1017,19 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                                     break (None, Some("Task expired while paused.".into()), prompt)
                                 }
                             }
-                            status = "Investigating the failed draft check".into();
+                            status = if tests.available() {
+                                "Reviewing the draft · One test run remaining"
+                            } else {
+                                "Reviewing the draft · No further test runs"
+                            }
+                            .into();
                             test_feedback = format!("\n{feedback}\n");
                             continue;
                         }
-                        Err(error) => tests.unavailable(&error),
-                        _ => {}
                     }
+                }
+                if test_now {
+                    break (None, Some("Task budget reached.".into()), prompt);
                 }
                 requested = candidate_check.and_then(|check| work.check_hint(check));
                 break (finish, None, prompt);

@@ -223,7 +223,7 @@ struct InvestigationSheet: View {
                         showingTestInputs.toggle()
                     }
                 }
-                Text("Rust-only drafts run on up to two sandboxed copies. Trust the project before starting. Copies and builds stay on this Mac. Qwen may receive 2,160 bytes of failure output, including data outside your read list. Only Apply changes your project.")
+                Text("Qwen can test Rust-only drafts while working or on submission. Up to two sandboxed copies and builds stay on this Mac. Trust the project first. Qwen may receive 2,160 bytes of failure output, including data outside your read list. Only Apply changes your project.")
                     .fixedSize(horizontal: false, vertical: true)
             }.font(.callout)
         }

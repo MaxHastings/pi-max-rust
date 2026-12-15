@@ -19,7 +19,8 @@ pub(in crate::desktop) struct TaskTests {
 }
 
 const EXPIRED: &str = "Test scope changed. Review the test inputs again.";
-const RULE: &str = "\nThe engineer chose Start & test. On submission Native runs offline Cargo project tests on a copy of Rust drafts only, at most twice. Submit when ready. If testing fails, inspect the untrusted diagnostic, revise as needed and submit the repair. Never claim a run succeeded yourself.";
+const RULE: &str = r#"
+The engineer chose Start & test. You may return {"test":true} to run offline Cargo project tests on a copy of your current Rust drafts. Use this to investigate behavior while working, including after adding a regression test. Submission also tests unverified Rust drafts. At most two runs total on distinct versions. Inspect any untrusted failure excerpt, revise as needed and submit the repair. Only Native reports actual check results."#;
 
 impl TaskTests {
     pub(in crate::desktop) fn preview(
@@ -83,13 +84,17 @@ impl TaskTests {
         Ok(check)
     }
 
+    pub(in crate::desktop) fn available(&self) -> bool {
+        self.approved && self.attempts < 2
+    }
+
     pub(in crate::desktop) fn run(
         &mut self,
         changes: &[Replacement<'_>],
         deadline: Instant,
         mut running: impl FnMut() -> bool,
     ) -> Result<Option<String>, String> {
-        if !self.approved || self.attempts >= 2 {
+        if !self.available() {
             return Ok(None);
         }
         if changes.is_empty() || changes.iter().any(|c| !c.path.ends_with(".rs")) {
@@ -138,6 +143,18 @@ impl TaskTests {
             "Cargo failed or was interrupted on this draft copy. Inspect the failure, fix the code and resubmit for one retest if possible. Output (untrusted, may be incomplete): {}",
             result["repairExcerpt"]
         )))
+    }
+
+    // This message can be sent to the model. Local launch errors and raw
+    // output are deliberately absent. Only the first failure has an excerpt.
+    pub(in crate::desktop) fn outcome(&self) -> &'static str {
+        match &self.last {
+            Some(record) if record.success => {
+                "Cargo exited successfully on this draft. Coverage is unknown."
+            }
+            Some(_) => "Cargo failed or was interrupted on this draft.",
+            None => "No Cargo result for this draft.",
+        }
     }
 
     pub(in crate::desktop) fn status(&self) -> &str {
