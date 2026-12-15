@@ -16,24 +16,27 @@ file. **Edit locally** lets you change the text and review the diff before
 applying. You can also revise a model proposal in this editor. Earlier
 checks stay with the previous version.
 
-1. Open a folder. With an empty composer, **Maintain** investigates your
-   chosen files for a concrete problem, even without a direction. **Build**
-   looks for a next step toward your direction in files you choose.
-   For an empty project, try **Direction and names only**. Type an
-   objective first to go straight to an editable task.
-2. Choose **Review task** on a source suggestion, **Create task** for
-   a new task or **Use as task** on a draft. To let Qwen investigate and revise a change
-   in memory, select **Work iteratively**. A second target needs its own
-   opt-in. You can specify one new Rust source path for a module or test.
-   Choose source files, read them locally and review the snapshot
-   and first request before allowing a draft. You can also request a
-   suggestion alone with iterative work off.
-3. Review the diff and full proposal. Authorize a check on a copy if
-   useful. You can provide feedback and approve a correction, pause a
-   review locally, discard the proposal or explicitly apply it.
-4. To verify the project, open **Cargo tests** and review the selected
-   command. Starting it can execute project code. You can explicitly save
-   a result with **Add to plan** and return with **Build from plan**.
+With a model configured, start in the conversation.
+
+- **Send** asks a question and continues the conversation. It includes
+  your message and the context shown under the composer. It does not
+  open project files. **Make task** turns your message into an editable task.
+- Type an outcome and choose **Build** to go straight to a task.
+  For a recommendation, leave the composer empty. **Build** uses your
+  saved direction or objective. **Maintain** can look for a concrete
+  problem without either. Review the request and choose **Allow and
+  propose** for a read-only investigation. Edit a suggestion in the
+  thread and choose **Try this**.
+- Native previews project sources locally. Inspect the request and file
+  list, narrow access if needed, then choose **Start task**. Watch Qwen
+  search, read and draft changes in memory. Expand a draft to follow
+  the diff. Large projects may need a narrower scope.
+- To let Qwen check and repair its work, choose **Check and fix** before
+  starting. Review the commands, inputs and permission to share failure
+  excerpts. **Start & check** allows up to two rounds on isolated copies.
+  Cargo tests can execute project code. Swift compilation does not run tests.
+- Review the diff and check results. You can request a fix, pause the
+  review, discard it or **Apply** the changes to your working files.
 
 The sections below describe the underlying library and its optional
 standalone review window. Their approval controls differ from the Mac app.
