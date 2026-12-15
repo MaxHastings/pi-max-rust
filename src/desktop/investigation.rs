@@ -229,6 +229,56 @@ impl TaskRecord {
             .join("\n")
     }
 
+    fn unchanged(&self, snapshot: &Snapshot) -> Vec<bool> {
+        self.files
+            .iter()
+            .zip(&snapshot.files)
+            .map(|((path, digest), (name, text))| {
+                path == name && crate::sha256_hex(text.as_bytes()) == *digest
+            })
+            .collect()
+    }
+
+    // Navigation only. Retry still starts with no editable lines. Never
+    // replay earlier source, claims, search terms or partial responses.
+    pub(super) fn retry_reads(&self, snapshot: &Snapshot, details: &mut Value) {
+        if self.purpose != Purpose::Task
+            || self.project != snapshot.project
+            || snapshot.purpose != Purpose::Task
+            || details["iterative"] != "yes"
+        {
+            return;
+        }
+        let unchanged = self.unchanged(snapshot);
+        let mut ranges = Vec::new();
+        let mut labels = Vec::new();
+        for row in self.evidence.excerpts[..self.evidence.completed]
+            .iter()
+            .rev()
+        {
+            let range = [row.file, row.first, row.last];
+            if !row.direct_read || row.nonblank.is_empty() || ranges.contains(&range) {
+                continue;
+            }
+            if unchanged.get(row.file - 1) != Some(&true) {
+                continue;
+            }
+            ranges.push(range);
+            labels.push(format!("{}  {}–{}", row.path, row.first, row.last));
+            if ranges.len() == GROUP_SIZE {
+                break;
+            }
+        }
+        let Some(prompt) = details["prompt"].as_str() else {
+            return;
+        };
+        let next = format!("{prompt}\nRecent reads in the last attempt [file,first,last]: {}. These locations are hints only. Choose what to inspect and read the current lines before editing.", json!(ranges));
+        if !ranges.is_empty() && next.len() + LOOKUP_RESERVE <= MAX_PROMPT {
+            details["prompt"] = json!(next);
+            details["retryReads"] = json!(labels.join("\n"));
+        }
+    }
+
     // Keep file numbers stable even when a folder was appended at review.
     // No old prompt, recommendation or model text carries over.
     pub(super) fn reuse(
@@ -247,12 +297,7 @@ impl TaskRecord {
         {
             return Err("Review the same task files first.".into());
         }
-        let unchanged: Vec<_> = self
-            .files
-            .iter()
-            .zip(&snapshot.files)
-            .map(|((_, digest), (_, text))| crate::sha256_hex(text.as_bytes()) == *digest)
-            .collect();
+        let unchanged = self.unchanged(snapshot);
         let mut prompt = details["prompt"]
             .as_str()
             .ok_or("Missing task.")?

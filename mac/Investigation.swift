@@ -807,6 +807,10 @@ struct InvestigationSheet: View {
                     Text("Qwen can read \(reading). Your request, attachments, names, matching words, declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
                 }
                 if working {
+                    if let locations = review["retryReads"] {
+                        Text("Includes recent read locations from the previous attempt")
+                            .font(.callout).foregroundStyle(.secondary).help(locations)
+                    }
                     if let recent = review["recentChange"] {
                         Text(verbatim: "Last change in this thread · " + recent.replacingOccurrences(of: "\n", with: ", "))
                             .font(.callout).foregroundStyle(.secondary).lineLimit(2).help(recent)

@@ -4720,6 +4720,62 @@ fn alternatives_read_current_files_without_granting_draft_or_consuming_the_first
 }
 
 #[test]
+fn live_retry_can_locate_recent_reads_without_copying_code_or_permissions() {
+    use crate::desktop::{dispatch, tests::DISPATCH_TEST, Session, SESSION};
+    let _guard = DISPATCH_TEST.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "// alpha\n// beta\n// gamma\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut replies = [
+        r#"{"lookup":["read",1,2,2]}"#,
+        r#"{"lookup":["read",1,3,3]}"#,
+    ]
+    .into_iter();
+    assert!(task
+        .run(&prompt, &scope, |_, _, _| {
+            replies
+                .next()
+                .map(String::from)
+                .ok_or_else(|| "interrupted".into())
+        })
+        .is_err());
+    let (id, retry) = task.retry_task().unwrap();
+    let mut request = json!({"op":"snapshot","root":root,"scope":"","purpose":"task","answer":"goal",
+        "refresh":"","carry":"","iterative":"yes","liveRetry":id,"retryPaths":json!(retry.paths).to_string()});
+    {
+        let mut state = SESSION.lock().unwrap();
+        *state = Session::default();
+        state.open_threads(&root).unwrap();
+        state.thread.retries.insert(id.to_owned(), retry);
+        state.thread.last_task = Some(task.into_record());
+    }
+    let details = dispatch(&request).unwrap();
+    let prompt = details["prompt"].as_str().unwrap();
+    assert_eq!(details["retryReads"], "a.rs  2–2");
+    assert!(prompt.contains("[[1,2,2]]") && !prompt.contains("beta") && !prompt.contains("gamma"));
+    assert_ne!(details["draftScope"], scope);
+    assert!(SESSION
+        .lock()
+        .unwrap()
+        .investigation
+        .as_ref()
+        .unwrap()
+        .rows
+        .excerpts
+        .is_empty());
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    request["answer"] = json!("Changed goal");
+    assert!(dispatch(&request).unwrap()["retryReads"].is_null());
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    request["answer"] = json!("goal");
+    fs::write(root.join("a.rs"), "// edited\n").unwrap();
+    assert!(dispatch(&request).unwrap()["retryReads"].is_null());
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    *SESSION.lock().unwrap() = Session::default();
+}
+
+#[test]
 fn prior_turn_retry_is_thread_bound_and_reopens_only_the_displayed_inputs() {
     use crate::desktop::{dispatch, tests::DISPATCH_TEST, Session, SESSION};
     let _guard = DISPATCH_TEST.lock().unwrap();

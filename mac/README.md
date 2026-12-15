@@ -674,7 +674,10 @@ list, read current files locally, and review before sharing. Earlier edit
 limits still apply. The retry starts without earlier turns, plan, check
 output or permission to create files. After a failed live task without
 attachments, **Review retry** reads the same paths locally and goes
-straight to a fresh preview with the earlier draft limit. Check the
+straight to a fresh preview with the earlier draft limit. For the same
+task, it can point Qwen to the last four ranges it read in unchanged
+files. These are locations only, available from the latest task in
+that live thread. Editing still requires a fresh read. Check the
 scope before starting. Change request lets you edit it. Use **Create task** to choose a
 different scope. Explain evidence sends a
 separately reviewed explanation request using the existing evidence only.

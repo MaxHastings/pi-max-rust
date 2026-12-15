@@ -874,6 +874,16 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         {
             snapshot.recent_change(&root, applied, &mut details);
         }
+        if let Some(prior) = state.thread.last_task.as_ref().filter(|task| {
+            input["liveRetry"] == task.id
+                && state
+                    .thread
+                    .retries
+                    .get(&task.id)
+                    .is_some_and(|saved| saved.goal == goal)
+        }) {
+            prior.retry_reads(&snapshot, &mut details);
+        }
         if !reopening && input["historyRevision"].is_string() {
             if !iterative || state.review.is_some() {
                 return Err("Choose a new iterative task with saved turns.".into());
