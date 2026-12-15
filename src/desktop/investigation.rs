@@ -192,6 +192,7 @@ pub(super) struct Snapshot {
 
 // The reminder names suites only. Output for a retry comes from the new request.
 pub(super) struct TaskRecord {
+    pub(super) purpose: Purpose,
     pub(super) allow_related: bool,
     // One-based indices in the exact ordered list, never a grant.
     pub(super) targets: Option<Vec<usize>>,
@@ -557,6 +558,7 @@ fn read_file(
 impl Snapshot {
     pub(super) fn into_record(self, evidence: Evidence) -> TaskRecord {
         TaskRecord {
+            purpose: self.purpose,
             allow_related: self.allow_related,
             targets: None,
             rechecks: Default::default(),
@@ -768,16 +770,18 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
              Return one JSON object. Search for matching lines with {{\"lookup\":[\"find\",\"literal\"]}} (ASCII case insensitive) or read consecutive lines from a starting line with {{\"lookup\":[\"read\",file_number,first_line]}}. Numbers start at 1. For crowded searches add a file number after the literal to narrow results. Locations alone are not source evidence.\n\
              You have up to {} lookups. Choose terms from the question or the evidence. {conclusion}", REQUESTS - 1)
         };
+        let discovery = if self.purpose == Purpose::Discovery {
+            "\nThis list contains metadata, not file contents. Start by reading an implementation or test file you choose. Inspect the source before drawing conclusions. Only the listed files are in scope."
+        } else {
+            ""
+        };
         let mut prompt = format!(
-            "{instructions}\nQuestion: {}{evidence}\nFiles [number,path,line_count]: {}",
+            "{instructions}{discovery}\nQuestion: {}{evidence}\nFiles [number,path,line_count]: {}",
             json!(question),
             json!(self.catalog())
         );
         if !anchors.is_empty() {
             prompt.push_str(&format!("\nSelected Rust declaration names matching question or check output words [file number, line and name only]: {}",json!(anchors)));
-        }
-        if self.purpose == Purpose::Discovery {
-            prompt.push_str("\nThis list contains metadata, not file contents. Start by reading an implementation or test file you choose. Inspect the source before drawing conclusions. Only the listed files are in scope.");
         }
         if prompt.len() + 2 * LOOKUP_RESERVE > MAX_PROMPT {
             return Err("Shorten the question or choose a narrower scope.".into());

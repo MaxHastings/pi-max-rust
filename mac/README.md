@@ -382,6 +382,11 @@ may have reached the provider. The repeat discards partial text and uses
 the same snapshot and response format. Activity shows each attempt.
 One retry is shared across the investigation and any authorized drafts.
 It consumes a remaining request within the same time and byte limits.
+
+If the latest read-only Build or Maintain review fails, **Retry Build**
+or **Retry Maintain** opens a fresh preview with the original focus.
+Native rereads the same paths and drops the old excerpts. No model call
+runs until you approve the preview.
 A slot reserved for the final answer cannot be used to repeat a lookup.
 Stop, refusals, unknown errors, rate limits and invalid replies do not
 trigger this repeat. No permission carries over to another task.

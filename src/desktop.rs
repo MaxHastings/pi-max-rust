@@ -784,7 +784,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else if let Some(id) = input["refresh"].as_str().filter(|id| !id.is_empty()) {
             if previous.is_some()
                 || catalog.is_some()
-                || input["purpose"] != "task"
+                || !matches!(input["purpose"].as_str(), Some("task" | "discovery"))
                 || state.preview.is_some()
             {
                 return Err("Finish reviewing the current request first.".into());
@@ -795,6 +795,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 .as_ref()
                 .filter(|task| task.id == id)
                 .ok_or("Earlier file list expired. Start a new task.")?;
+            if input["purpose"] == "discovery" && task.purpose != investigation::Purpose::Discovery
+            {
+                return Err("Retry a read-only review with its own file list.".into());
+            }
             targets.clone_from(&task.targets);
             rechecks.get_or_insert_with(|| task.rechecks.clone());
             task.refresh(&root)?
@@ -1144,8 +1148,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 }
                 pending.rows.retain_completed();
                 let has_draft = reply["review"].is_string();
-                if pending.snapshot.purpose != investigation::Purpose::Question
-                    && (has_draft || (!replacing && pending.rows.reusable()))
+                // A failed discovery still has a reviewed list, even when
+                // the first call failed before returning any source lines.
+                if pending.snapshot.purpose == investigation::Purpose::Discovery
+                    || (pending.snapshot.purpose == investigation::Purpose::Task
+                        && (has_draft || (!replacing && pending.rows.reusable())))
                 {
                     let record = pending.into_record();
                     reply["taskEvidence"] = json!(record.id);
@@ -1676,6 +1683,39 @@ mod tests {
         }
         let state = SESSION.lock().unwrap();
         assert!(state.preview.is_none() && state.catalog.is_none());
+    }
+
+    #[test]
+    fn retry_discovery_rereads_only_the_original_list_without_granting_edits() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        *SESSION.lock().unwrap() = Session::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("a.rs"), "old").unwrap();
+        SESSION.lock().unwrap().open_threads(&root).unwrap();
+        let mut input = json!({"op":"snapshot","root":root,"folder":".","suffix":"rs","scope":"",
+            "answer":"Review this project","purpose":"discovery","iterative":"no","related":"no"});
+        let first = dispatch(&input).unwrap();
+        {
+            let mut session = SESSION.lock().unwrap();
+            let pending = session.investigation.take().unwrap();
+            session.preview = None;
+            session.thread.last_task = Some(pending.into_record());
+        }
+        fs::write(root.join("a.rs"), "fresh bytes").unwrap();
+        fs::write(root.join("b.rs"), "outside list").unwrap();
+        input["refresh"] = first["scope"].clone();
+        input["iterative"] = json!("yes");
+        assert!(dispatch(&input).is_err());
+        input["iterative"] = json!("no");
+        let retry = dispatch(&input).unwrap();
+        assert_ne!(retry["scope"], first["scope"]);
+        assert!(retry["draftScope"].is_null());
+        let files = retry["files"].as_str().unwrap();
+        assert!(files.contains("fresh bytes"));
+        assert!(!files.contains("outside list") && !files.contains("old"));
+        assert!(!retry["prompt"].as_str().unwrap().contains("fresh bytes"));
+        dispatch(&json!({"op":"cancel"})).unwrap();
     }
 
     #[test]

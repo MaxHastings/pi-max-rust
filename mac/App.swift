@@ -1654,7 +1654,15 @@ private struct Workspace: View {
                                     }
                                     if !turn.failure.isEmpty {
                                         Text(verbatim: turn.failure).foregroundStyle(.red)
-                                        if !turn.shared.isEmpty && turn.label != "Edit" {
+                                        if let kind = Discovery(rawValue: turn.label), let objective = turn.reviewObjective,
+                                           turn.id == latestTask, let scope = turn.taskEvidence {
+                                            Button("Retry \(kind.rawValue)…") {
+                                                investigation = InvestigationDraft(text: turn.message, task: true, reuse: scope,
+                                                    planRevision: turn.taskPlan, discovery: kind, priorObjective: objective,
+                                                    previewSameFiles: true)
+                                            }.disabled(busy || editingFile || !answer.isEmpty)
+                                            Text("Preview the same files again. Read only.").font(.caption).foregroundStyle(.secondary)
+                                        } else if !turn.shared.isEmpty && turn.label != "Edit" {
                                             Button(turn.label == "Task" ? "Explain evidence…" : "Retry answer…") { explain(turn) }
                                                 .disabled(busy || editingFile || (!answer.isEmpty && answer != turn.message))
                                             Text("Review the existing evidence before sending. No new searches.").font(.caption).foregroundStyle(.secondary)

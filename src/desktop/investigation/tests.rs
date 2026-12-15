@@ -3840,7 +3840,11 @@ fn maintenance_discovery_can_cite_a_problem_but_has_no_edit_grant() {
     ]
     .into_iter();
     let (reply, review) = pending
-        .run(prompt, scope, |_, _, _| {
+        .run(prompt, scope, |request, _, _| {
+            assert_eq!(
+                request.contains("Start by reading"),
+                !request.starts_with("No more lookups")
+            );
             Ok(responses.next().unwrap().into())
         })
         .unwrap();
