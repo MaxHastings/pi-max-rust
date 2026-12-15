@@ -177,7 +177,7 @@ private struct ReviewEditor: View {
         if separateChecks || !swiftFile {
             parts.append("Cargo reads package files, build.rs, Rust and .sb sources under src, tests, examples and benches.")
         }
-        if separateChecks || swiftFile { parts.append("Swift reads this folder’s Swift files and bridging header.") }
+        if separateChecks || swiftFile { parts.append("Swift reads the module folder’s Swift files, bridging header and proposed files in its tests folder.") }
         parts.append("Local preview only, up to 8 MiB per check.")
         return parts.joined(separator: " ")
     }

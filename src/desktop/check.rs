@@ -209,7 +209,16 @@ impl Check {
             } => json!({"suite":match suite { Suite::Library=>"library",Suite::Project=>"project"},
                 "command":format!("cargo {}",suite.args().join(" ")),"toolchain":toolchain,"registry":registry}),
             Runner::Swift => {
-                json!({"suite":"swift","command":"swiftc -typecheck · one module, listed Swift files and any listed bridging header"})
+                let command = if self
+                    .proposal
+                    .as_ref()
+                    .is_some_and(proposal::Proposal::swift_with_tests)
+                {
+                    "swiftc -typecheck · per file with proposed test sources and any listed bridging header. No whole-module check or test execution."
+                } else {
+                    "swiftc -typecheck · one module, listed Swift files and any listed bridging header"
+                };
+                json!({"suite":"swift","command":command})
             }
         };
         let (change, revision, file) = match &self.reference {
@@ -325,13 +334,19 @@ impl Check {
                         "-Xfrontend",
                         "-disable-sandbox",
                         "-parse-as-library",
-                        "-whole-module-optimization",
                         "-module-name",
                         "Reviewed",
                         "-module-cache-path",
                     ])
                     .arg(scratch.join("cache"))
                     .env("PATH", format!("{tools}:/usr/bin:/bin"));
+                // A standalone test can have its own entry point. Ask
+                // Swift to check each primary file with its peers visible.
+                if copy.swift_with_tests() {
+                    cmd.args(["-j", "2"]);
+                } else {
+                    cmd.arg("-whole-module-optimization");
+                }
                 if let Some(header) = copy.files.keys().find(|name| name.ends_with(".h")) {
                     cmd.arg("-import-objc-header").arg(format!("./{header}"));
                 }
@@ -504,9 +519,9 @@ impl CheckedInputs {
         }
     }
 
-    pub fn current_digest(&self, root: &Path, file: &str) -> Result<String, String> {
+    pub fn current_digest(&self, root: &Path, swift_targets: &[&str]) -> Result<String, String> {
         if self.swift {
-            return proposal::Proposal::swift_digest(root, file);
+            return proposal::Proposal::swift_digest(root, swift_targets);
         }
         proposal::Proposal::current_digest(root)
     }
@@ -1139,13 +1154,22 @@ mod tests {
             success: true,
             digest: proposal.digest(),
         };
-        assert_ne!(checked.current_digest(&root, name).unwrap(), checked.digest);
+        assert_ne!(
+            checked.current_digest(&root, &[name]).unwrap(),
+            checked.digest
+        );
         std::fs::write(&path, "after").unwrap();
-        assert_eq!(checked.current_digest(&root, name).unwrap(), checked.digest);
+        assert_eq!(
+            checked.current_digest(&root, &[name]).unwrap(),
+            checked.digest
+        );
         std::fs::write(root.join("Other.swift"), "more").unwrap();
-        assert_ne!(checked.current_digest(&root, name).unwrap(), checked.digest);
+        assert_ne!(
+            checked.current_digest(&root, &[name]).unwrap(),
+            checked.digest
+        );
         symlink(&path, root.join("Link.swift")).unwrap();
-        assert!(checked.current_digest(&root, name).is_err());
+        assert!(checked.current_digest(&root, &[name]).is_err());
         assert!(proposal::Proposal::swift(
             &root,
             "1",

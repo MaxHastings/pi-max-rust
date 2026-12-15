@@ -94,23 +94,41 @@ impl Proposal {
         Self::read_inputs(root, paths, changes)
     }
 
-    // One flat module. No manifests, package plugins, recursive search or
-    // project-supplied build options. A solitary header is the bridge.
+    // Read peers of the app files. Include only explicitly proposed test
+    // files in a direct tests subfolder, never a recursive directory walk.
     fn swift_inputs(
         root: &Path,
-        target: &str,
+        targets: &[&str],
         changes: &[Replacement<'_>],
     ) -> Result<BTreeMap<String, Vec<u8>>, String> {
-        evidence::check_path(target)?;
-        if !target.ends_with(".swift") {
-            return Err("Choose a Swift proposal.".into());
-        }
-        let parent = target.rsplit_once('/').map_or("", |(dir, _)| dir);
-        let folder = evidence::directory(root, parent)?;
+        let parent = targets
+            .iter()
+            .map(|target| target.rsplit_once('/').map_or("", |(dir, _)| dir))
+            .min_by_key(|dir| Path::new(dir).components().count())
+            .ok_or("Review a Swift proposal first.")?;
         let mut paths = Vec::new();
+        for &target in targets {
+            evidence::check_path(target)?;
+            if !target.ends_with(".swift") || !super::super::edit::displayable(target) {
+                return Err("Choose only Swift targets for this check.".into());
+            }
+            let dir = target.rsplit_once('/').map_or("", |(dir, _)| dir);
+            if dir != parent {
+                let child = Path::new(dir)
+                    .strip_prefix(parent)
+                    .ok()
+                    .and_then(Path::to_str);
+                if !matches!(child, Some("tests" | "Tests")) {
+                    return Err("Check Swift files in one folder and proposed files directly under its tests folder.".into());
+                }
+                paths.push(target.to_owned());
+            }
+        }
+        let folder = evidence::directory(root, parent)?;
+        let nested = paths.len();
         let mut header = false;
         for (index, entry) in fs::read_dir(folder).map_err(|e| e.to_string())?.enumerate() {
-            if index >= 512 {
+            if index + nested >= 512 {
                 return Err(TOO_LARGE.into());
             }
             let name = entry.map_err(|e| e.to_string())?.file_name();
@@ -133,26 +151,29 @@ impl Proposal {
             }
             paths.push(path);
         }
-        if !paths.iter().any(|p| p == target) {
+        if targets
+            .iter()
+            .any(|&target| !paths.iter().any(|p| p == target))
+        {
             return Err("Swift target missing from the folder.".into());
         }
         Self::read_inputs(root, paths, changes)
     }
 
     pub fn swift(root: &Path, id: &str, changes: &[Replacement<'_>]) -> Result<Self, String> {
-        let target = changes
-            .first()
-            .ok_or("Review a Swift proposal first.")?
-            .path;
-        if !changes.iter().all(|change| change.path.ends_with(".swift")) {
-            return Err("Choose only Swift targets for this check.".into());
-        }
-        let files = Self::swift_inputs(root, target, changes)?;
+        let targets: Vec<_> = changes.iter().map(|c| c.path).collect();
+        let files = Self::swift_inputs(root, &targets, changes)?;
         Self::new(id, changes, files)
     }
 
-    pub fn swift_digest(root: &Path, file: &str) -> Result<String, String> {
-        Ok(Self::fingerprint(&Self::swift_inputs(root, file, &[])?))
+    pub fn swift_with_tests(&self) -> bool {
+        self.targets
+            .windows(2)
+            .any(|pair| Path::new(&pair[0]).parent() != Path::new(&pair[1]).parent())
+    }
+
+    pub fn swift_digest(root: &Path, targets: &[&str]) -> Result<String, String> {
+        Ok(Self::fingerprint(&Self::swift_inputs(root, targets, &[])?))
     }
 
     fn read_inputs(
@@ -320,6 +341,54 @@ mod tests {
         assert_ne!(proposal.digest(), Proposal::current_digest(&root).unwrap());
         fs::write(root.join(new().path), "other").unwrap();
         assert!(Proposal::capture(&root, "review", &[new()]).is_err());
+    }
+
+    #[test]
+    fn swift_proposed_tests_travel_with_the_module_without_reading_other_tests() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("ui/tests")).unwrap();
+        let file = "ui/View.swift";
+        let test = "ui/tests/ViewTests.swift";
+        let peer = "ui/Model.swift";
+        for name in [file, test, peer, "ui/tests/Other.swift", "ui/tests/Other.h"] {
+            fs::write(root.join(name), "before").unwrap();
+        }
+        let capture = || {
+            Proposal::swift(
+                &root,
+                "2",
+                &[
+                    replacement(test, "before", "checks"),
+                    replacement(file, "before", "view"),
+                ],
+            )
+        };
+        let copy = capture().unwrap();
+        assert!(copy.swift_with_tests());
+        assert_eq!(copy.files.len(), 3);
+        assert_eq!(copy.files[test], b"checks");
+        assert_eq!(copy.files[file], b"view");
+        assert_eq!(copy.files[peer], b"before");
+        let applied = root.join("applied");
+        copy.stage(&applied).unwrap();
+        let fresh = || Proposal::swift_digest(&applied, &[file, test]);
+        assert_eq!(copy.digest(), fresh().unwrap());
+        fs::write(applied.join(test), "different").unwrap();
+        assert_ne!(copy.digest(), fresh().unwrap());
+        fs::write(root.join(test), "raced").unwrap();
+        assert!(capture().is_err());
+        let link = "ui/tests/Link.swift";
+        symlink(root.join(peer), root.join(link)).unwrap();
+        assert!(Proposal::swift(
+            &root,
+            "3",
+            &[
+                replacement(file, "before", "view"),
+                replacement(link, "before", "other"),
+            ]
+        )
+        .is_err());
     }
 
     #[test]

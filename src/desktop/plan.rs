@@ -262,19 +262,13 @@ impl<'a> Plan<'a> {
                 "{status}\nInput comparison skipped. Review the saved files first."
             ));
         }
-        let target = if inputs.swift && !comparison.file.ends_with(".swift") {
-            &comparison
-                .related
-                .iter()
-                .find(|r| r.file.ends_with(".swift"))
-                .ok_or("Missing Swift file.")?
-                .file
-        } else {
-            &comparison.file
-        };
+        let swift_targets: Vec<_> = std::iter::once(comparison.file.as_str())
+            .chain(comparison.related.iter().map(|r| r.file.as_str()))
+            .filter(|name| name.ends_with(".swift"))
+            .collect();
         // Both Cargo suites read the same input set. Compare one observation
         // against each saved fingerprint, even when the earlier suite failed.
-        let digest = inputs.current_digest(root, target)?;
+        let digest = inputs.current_digest(root, &swift_targets)?;
         let matches = checks().all(|check| check.digest == digest);
         let status = checks()
             .map(|check| {

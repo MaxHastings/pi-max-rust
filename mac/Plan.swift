@@ -168,7 +168,7 @@ struct PlanComparison: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: summary).bold().textSelection(.enabled)
             Text(swift
-                 ? "Visible Swift files and up to one bridging header in the Swift folder."
+                 ? "Visible Swift files, up to one bridging header and any proposed files in the tests subfolder."
                  : "Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches.")
                 .font(.callout)
             Button(swift ? "Compare Swift inputs" : "Compare Cargo inputs") {

@@ -777,11 +777,15 @@ individual preview. Neither check links or launches the app.
 ### Swift proposals
 
 Choose **Check Swift** to inspect
-the proposed file’s folder. This supports a single flat module of visible
-.swift files with at most one visible .h file as the bridging header.
+the proposed file’s folder. Native checks the visible .swift files together
+with at most one visible .h file as the bridging header. If the proposal
+also changes Swift files directly inside that folder’s `tests` or `Tests`
+subfolder, Native includes just those proposed tests. In that case Swift
+type-checks each file with its peers visible. A standalone test can have its
+own entry point. This does not check whole-module constraints or run tests.
 Native reads up to 512 entries and 8 MiB of inputs. It skips hidden
-entries and subfolders and rejects linked inputs. No package resolution,
-custom build flags, linking, app launch or tests are included.
+entries, avoids recursive scans and rejects linked inputs. No package
+resolution, custom build flags, linking or app launch are included.
 
 Review the file list. **Keep copy and type-check** rechecks the proposal
 and input digest before running Xcode’s Swift compiler. Use trusted inputs
