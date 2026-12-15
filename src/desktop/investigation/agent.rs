@@ -348,6 +348,11 @@ impl Work<'_> {
         original.completed = original.excerpts.len();
     }
 
+    fn new_target_rejection(&self) -> Option<Stage> {
+        self.snapshot.check_capacity(self.changes.len() + self.restored.len() + 1)
+            .err().map(|reason| Stage::Rejected(format!("Edit rejected · {reason} Keep working within the existing targets or report a blocker.")))
+    }
+
     fn create(&mut self, text: String) -> Result<Stage, String> {
         let (path, target) = self
             .draft
@@ -360,8 +365,9 @@ impl Work<'_> {
                 "Already staged. Read file {file} and use edit to revise."
             )));
         }
-        self.snapshot
-            .check_capacity(self.changes.len() + self.restored.len() + 1)?;
+        if let Some(rejected) = self.new_target_rejection() {
+            return Ok(rejected);
+        }
         let review = target
             .clone()
             .create(text, &self.draft.plan, &self.snapshot.id)?;
@@ -376,10 +382,6 @@ impl Work<'_> {
 
     fn stage(&mut self, file: usize, version: usize, spans: &[Span]) -> Result<Stage, String> {
         let current = self.version(file);
-        let (name, source) = self
-            .files
-            .get_mut(file.checked_sub(1).ok_or("Invalid file.")?)
-            .ok_or("File outside reviewed scope.")?;
         if self
             .draft
             .targets
@@ -392,9 +394,14 @@ impl Work<'_> {
         }
         let prior = self.changes.get(&file);
         if current == 0 {
-            self.snapshot
-                .check_capacity(self.changes.len() + self.restored.len() + 1)?;
+            if let Some(rejected) = self.new_target_rejection() {
+                return Ok(rejected);
+            }
         }
+        let (name, source) = self
+            .files
+            .get_mut(file.checked_sub(1).ok_or("Invalid file.")?)
+            .ok_or("File outside reviewed scope.")?;
         if version != current {
             return Ok(Stage::Rejected(format!(
                 "Edit rejected · Read the latest version of file {file}."

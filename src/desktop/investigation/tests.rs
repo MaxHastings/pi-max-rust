@@ -2869,14 +2869,27 @@ fn iterative_authority_requires_current_reads_and_scope() {
     let root = dir.path().canonicalize().unwrap();
     fs::write(root.join("a.rs"), "fn old() {}").unwrap();
     fs::write(root.join("b.rs"), "fn private() {}").unwrap();
+    let (mut single, prompt, scope) = iterative_task(&root, false);
+    let mut sequence = [
+        LOOK,
+        STAGE,
+        r#"{"lookup":["read",2,1]}"#,
+        r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
+    ]
+    .into_iter();
+    let (partial, review) = single
+        .run(&prompt, &scope, |sent, _, _| {
+            if let Some(next) = sequence.next() {
+                return Ok(next.into());
+            }
+            assert!(sent.contains("Edit rejected") && sent.contains("fn added()"));
+            Err("Stopped".into())
+        })
+        .unwrap();
+    assert_eq!(partial["interruption"], "Stopped");
+    assert!(review.unwrap().proposed_hashes().keys().eq(["a.rs"]));
     for script in [
         vec![r#"{"lookup":["find","old"]}"#, STAGE, FINISH],
-        vec![
-            LOOK,
-            STAGE,
-            r#"{"lookup":["read",2,1]}"#,
-            r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
-        ],
         vec![LOOK, r#"{"finish":"ok","command":"run"}"#],
         vec![LOOK, r#"{"finish":"ok","finish":"duplicate"}"#],
         vec![LOOK, STAGE, r#"{"lookup":["read",3,1]}"#],
@@ -4144,10 +4157,29 @@ fn reserved_source_and_existing_edits_share_the_same_draft_limit() {
         let mut details = json!({"prompt":prompt});
         task.reserve_source("tests/new.rs", &mut details).unwrap();
         let mut replies = actions.into_iter();
-        let result = task.run(details["prompt"].as_str().unwrap(), &scope, |_, _, _| {
-            Ok(replies.next().unwrap().into())
-        });
-        assert!(matches!(result, Err(e) if e.contains("another draft file")));
+        let (fields, staged) = task
+            .run(
+                details["prompt"].as_str().unwrap(),
+                &scope,
+                |prompt, _, _| {
+                    if let Some(action) = replies.next() {
+                        return Ok(action.into());
+                    }
+                    assert!(prompt.contains("No permission for another draft file"));
+                    assert!(!prompt.contains("Added a third file"));
+                    Ok(r#"{"blocked":"Additional work needs another target."}"#.into())
+                },
+            )
+            .unwrap();
+        let proposed = staged.unwrap().proposed_hashes();
+        assert_eq!(proposed.len(), 2);
+        assert!(proposed.contains_key("a.rs"));
+        assert_eq!(proposed.contains_key("b.rs"), actions[1] == a);
+        assert_eq!(proposed.contains_key("tests/new.rs"), actions[1] == create);
+        assert!(fields["interruption"]
+            .as_str()
+            .unwrap()
+            .contains("Additional work"));
         assert!(replies.next().is_none());
         assert!(!root.join("tests/new.rs").exists());
         assert_eq!(
