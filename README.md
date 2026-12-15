@@ -37,7 +37,7 @@ With a model configured, start in the conversation.
   Qwen can get failure excerpts from the first two rounds to repair the draft.
   Cargo tests can execute project code. Swift compiles by default. If a
   standalone test is available, you can also approve linking and running
-  it with the other proposed Swift files when that test changes.
+  it against Swift drafts, even when the test stays unchanged.
 - Review the diff and check results. You can request a fix, pause the
   review, discard it or **Apply** the changes to your working files.
 

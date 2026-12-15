@@ -163,11 +163,13 @@ builds stay on this Mac. Stopping may leave helpers running.
 
 By default Swift compiles the module and proposed tests. If the module
 has one listed test under `tests` or `Tests` with `@main` on its own line,
-you can also approve running it. When that test is edited, Native links
-the proposed Swift objects and runs the resulting program in a separate
-sandbox. Unchanged module objects are excluded, so a test that needs them
-may fail to link. This runs project and draft code. Review distinguishes
-compilation, linking and program exit. A later successful compile leaves
+you can also approve running it against Swift drafts. Native links the
+named test and the proposed Swift objects and runs the program in a
+separate sandbox. No test edit is required. Other unchanged objects
+are excluded, so a test that needs them may fail to link. This runs
+project and draft code. Review identifies an existing or revised test
+and distinguishes compilation, linking and program exit. Saved input
+comparisons include the test even when it had no edits. A later successful compile leaves
 a failed program unresolved until that same test runs successfully.
 
 Review the commands, inputs and digests. The list can include files outside

@@ -178,13 +178,14 @@ impl Proposal {
 
     // A task authorizes one fixed module. Revalidate the entire preview
     // before each compilation, including tests that may be edited later.
-    // As with manual checks, only proposed tests accompany the module.
+    // Keep the selected program even when the agent only edits production
+    // files. It is an input, never an additional draft or write target.
     pub(super) fn swift_task(
         root: &Path,
         id: &str,
         scope: &[String],
         changes: &[Replacement<'_>],
-        digest: Option<&str>,
+        approved: Option<(&str, Option<&str>)>,
     ) -> Result<Self, String> {
         let targets: Vec<_> = scope.iter().map(String::as_str).collect();
         if changes.iter().any(|c| !targets.contains(&c.path)) {
@@ -196,7 +197,7 @@ impl Proposal {
             targets: scope.to_vec(),
             files,
         };
-        if let Some(expected) = digest {
+        if let Some((expected, program)) = approved {
             if expected != copy.original_digest(changes) {
                 return Err("Swift inputs changed. Review the check again.".into());
             }
@@ -207,7 +208,9 @@ impl Proposal {
                 .unwrap();
             copy.targets = changes.iter().map(|c| c.path.to_owned()).collect();
             copy.files.retain(|name, _| {
-                name.matches('/').count() == depth || copy.targets.contains(name)
+                name.matches('/').count() == depth
+                    || copy.targets.contains(name)
+                    || program == Some(name.as_str())
             });
         }
         Ok(copy)

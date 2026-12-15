@@ -1,5 +1,5 @@
 //! Optional standalone Swift regression program. The choice comes from
-//! the preflight source list. Only the matching proposed objects can link.
+//! the preflight source list. Link only that program and the proposed Swift objects.
 use super::{proposal::Proposal, sandbox, spawn_check, swift_tools, Run};
 use std::path::Path;
 
@@ -58,7 +58,7 @@ pub(super) fn excerpt(output: &str) -> &str {
 impl Run {
     // The compiler emitted one object per source into its private
     // scratch folder. Neither a model nor a file supplies command text.
-    pub(super) fn standalone(&mut self, stage: Stage) -> Result<(), String> {
+    pub(super) fn standalone(&mut self, stage: Stage, program: &str) -> Result<(), String> {
         let copy = self
             .candidate
             .as_ref()
@@ -77,7 +77,8 @@ impl Run {
                     .arg(policy)
                     .arg(format!("{tools}/swiftc"))
                     .env("PATH", format!("{tools}:/usr/bin:/bin"));
-                for file in copy.file.lines() {
+                let existing = (!copy.file.lines().any(|path| path == program)).then_some(program);
+                for file in copy.file.lines().chain(existing) {
                     let stem = Path::new(file).file_stem().ok_or(failed)?;
                     let mut object = stem.to_os_string();
                     object.push(".o");

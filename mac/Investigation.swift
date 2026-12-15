@@ -263,7 +263,7 @@ struct InvestigationSheet: View {
                     Toggle(isOn: Binding(get: { tests["runProgram"] == "yes" }, set: {
                         previewTests(true, checks: tests["selected"], run: $0)
                     })) {
-                        Text(verbatim: "Run \(file) with other Swift drafts if this test changes")
+                        Text(verbatim: "Run \(file) against Swift drafts")
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -910,7 +910,7 @@ struct InvestigationSheet: View {
                         if tests["selected"] != "cargo" {
                             Text("Swift compiles the module and proposed tests. Xcode and macro helpers share the outer sandbox.")
                             if tests["runProgram"] == "yes" {
-                                Text("When the named test changes, Native links only the proposed Swift objects and runs the result in a separate sandbox. This executes project and draft code.")
+                                Text("Native links the named test with your Swift drafts and runs it in a separate sandbox. This executes project and draft code, including any edits to the test.")
                             } else {
                                 Text("No Swift linking or test execution.")
                             }

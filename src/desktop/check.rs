@@ -572,7 +572,13 @@ impl CheckedInputs {
 
     pub fn current_digest(&self, root: &Path, swift_targets: &[&str]) -> Result<String, String> {
         if self.swift {
-            return proposal::Proposal::swift_digest(root, swift_targets, self.parent_module);
+            let mut targets = swift_targets.to_vec();
+            if let Some(test) = self.standalone.as_deref() {
+                if !targets.contains(&test) {
+                    targets.push(test);
+                }
+            }
+            return proposal::Proposal::swift_digest(root, &targets, self.parent_module);
         }
         proposal::Proposal::current_digest(root)
     }

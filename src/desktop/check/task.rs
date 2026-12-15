@@ -64,7 +64,7 @@ impl Grant {
                 id,
                 &self.swift,
                 changes,
-                Some(&self.digest),
+                Some((&self.digest, self.program.as_deref())),
             )?);
             check
         };
@@ -162,8 +162,8 @@ impl TaskTests {
                 let file = program
                     .as_deref()
                     .ok_or("No single standalone Swift test in the approved sources.")?;
-                add(check, swift, "swiftc -c · link and run if test edited",
-                    &format!("Swift compilation, then link and run {file} with the other proposed Swift files only if that test is edited. Preserve its @main entry and test assertions"))?;
+                add(check, swift, "swiftc -c · link and run test",
+                    &format!("Swift compilation, then link and run {file} with the proposed Swift files even when the test is unchanged. No test edit is needed to run it. Preserve its @main entry and test assertions"))?;
                 grants.last_mut().unwrap().program.clone_from(&program);
             } else {
                 add(
@@ -297,11 +297,10 @@ impl TaskTests {
             let check = grant.candidate(&self.home, &self.root, &self.id, &edits)?;
             let copy = check.proposal.as_ref().ok_or(EXPIRED)?;
             let parent_module = !grant.swift.is_empty() && copy.uses_parent_module();
-            let program = grant
-                .program
+            let program = grant.program.clone();
+            let revised = program
                 .as_ref()
-                .filter(|file| copy.targets.contains(file))
-                .cloned();
+                .is_some_and(|file| copy.targets.contains(file));
             if program.is_some() && standalone::program(copy) != program {
                 return Err(
                     "Standalone Swift test entry point changed. No program launched.".into(),
@@ -326,8 +325,7 @@ impl TaskTests {
             let mut run = Run::start(check, &approved)?;
             let mut completed = None;
             let mut result = wait(&mut run, tool, deadline, running)?;
-            let mut standalone = None;
-            if let Some(file) = program {
+            if let Some(file) = &program {
                 for next in [Stage::Link, Stage::Execute] {
                     if result["failed"] != "false" {
                         break;
@@ -336,20 +334,21 @@ impl TaskTests {
                     if Instant::now() >= deadline || !running(stage) {
                         return Err("Task stopped before standalone verification.".into());
                     }
-                    run.standalone(next)?;
+                    run.standalone(next, file)?;
                     completed = Some(next);
-                    standalone = Some(file.clone());
                     result = wait(&mut run, stage, deadline, running)?;
                 }
             }
             let stage = completed.map(Stage::label).unwrap_or(tool);
             let success = result["failed"] == "false";
-            if let Some(file) = &standalone {
+            if let Some(file) = &program {
                 grant.unresolved_test =
                     (!success).then(|| format!("{}{file}", CheckedInputs::TEST));
             }
             grant.last = Some(CheckedInputs {
-                standalone: standalone.clone(),
+                // The suite name binds every input even on a compiler
+                // failure. The receipt names the stage actually reached.
+                standalone: program.clone(),
                 digest,
                 success,
                 library_only: false,
@@ -364,8 +363,18 @@ impl TaskTests {
                     "Failed or interrupted"
                 }
             );
-            if let Some(file) = &standalone {
-                grant.status.push_str(&format!(" · {stage} · {file}"));
+            if let Some(file) = &program {
+                let source = if revised {
+                    "Revised test"
+                } else {
+                    "Existing test"
+                };
+                if !matches!(completed, Some(Stage::Execute)) {
+                    grant.status.push_str(" · Test did not run");
+                }
+                grant
+                    .status
+                    .push_str(&format!(" · {stage} · {source} · {file}"));
             } else if !grant.swift.is_empty() {
                 grant.status.push_str(" · Compilation only");
             }
@@ -385,7 +394,7 @@ impl TaskTests {
                 None => approved["command"].as_str().unwrap_or_default(),
             };
             grant.receipt = json!({
-                "swift": !grant.swift.is_empty(), "command": command, "program":standalone,
+                "swift": !grant.swift.is_empty(), "command": command, "program":program,
                 "status": grant.status, "output": result["output"], "scratch":result["scratch"],
                 "partial": result["partial"] == "true",
                 "repair": if success || repair.is_empty() { String::new() } else {
@@ -581,7 +590,39 @@ mod tests {
         };
         let mut compile = start(false);
         let mut tests = start(true);
+        let mut existing = start(true);
         let deadline = Instant::now() + Duration::from_secs(90);
+        // Running an existing regression must not require editing its assertions.
+        let production = |suite: &mut TaskTests, line: &str| {
+            suite
+                .run(
+                    &[super::super::replacement(src, "let order = 0", line)],
+                    deadline,
+                    |_| true,
+                )
+                .unwrap()
+        };
+        assert!(production(&mut compile, "let order = 1").is_none());
+        assert!(compile.status().contains("Compilation only"));
+        let failure = production(&mut existing, "let order = 1").expect("unchanged test must fail");
+        assert!(
+            failure.contains("Swift test") && failure.contains("wrong order"),
+            "{failure}"
+        );
+        assert!(existing.status().contains("Existing test"));
+        assert!(production(&mut existing, "let order = 2").is_none());
+        assert!(
+            existing.status().contains("Swift test")
+                && existing.status().contains("Exited successfully")
+        );
+        assert!(existing.grants[0].unresolved_test.is_none());
+        assert_eq!(std::fs::read_to_string(root.join(test)).unwrap(), entry);
+        assert!(production(&mut existing, "let order =").is_none());
+        assert!(
+            existing.status().contains("Test did not run")
+                && !existing.status().contains("Exited successfully")
+        );
+
         let run = |checks: &mut TaskTests, line: &str| {
             let changes = [
                 super::super::replacement(src, "let order = 0", line),
@@ -614,6 +655,7 @@ mod tests {
             tests.status()
         );
         assert!(tests.grants[0].unresolved_test.is_none());
+        assert!(tests.status().contains("Revised test"));
         assert!(!tests.available());
         assert_eq!(
             std::fs::read_to_string(root.join(src)).unwrap(),
@@ -744,7 +786,7 @@ mod tests {
         let digest = preview.digest();
         assert_eq!(preview.files.len(), 5);
         let run = |changes: &[Replacement<'_>]| {
-            Proposal::swift_task(&root, "check", &names, changes, Some(&digest))
+            Proposal::swift_task(&root, "check", &names, changes, Some((&digest, None)))
         };
         let pair = [
             super::super::replacement(app, "old", "view"),

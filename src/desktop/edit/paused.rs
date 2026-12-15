@@ -921,7 +921,9 @@ mod tests {
             success,
         };
         let file = "ui/tests/First.swift";
+        review.record_task_check(check(None, false));
         review.record_task_check(check(Some(file), false));
+        assert!(review.unresolved_checks().contains(CheckedInputs::SWIFT));
         let saved = review.unresolved_checks();
         review = draft(&root, "B.swift");
         review.prior_failures = saved.iter().map(|value| label(value).unwrap()).collect();

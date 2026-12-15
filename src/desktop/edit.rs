@@ -984,8 +984,8 @@ impl Review {
         // Command output and failures to start carry no such authority.
         let label = inputs.label();
         self.prior_failures.remove(&label);
-        if inputs.standalone.is_some() {
-            // Linking and execution require a successful compilation.
+        if inputs.standalone.is_some() && inputs.success {
+            // A failed suite may have stopped during compilation.
             self.prior_failures
                 .remove(super::check::CheckedInputs::SWIFT);
             self.failed_checks

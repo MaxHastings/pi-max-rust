@@ -68,6 +68,28 @@ impl Comparison {
         self.inputs.iter().chain(&self.other_inputs)
     }
 
+    // Only one unchanged standalone test can accompany a module. The
+    // saved input permits a local comparison, never execution or a write.
+    fn module_test(&self, file: &str, parent_module: bool) -> bool {
+        let Some(folder) = Path::new(file).parent() else {
+            return false;
+        };
+        if !matches!(
+            folder.file_name().and_then(|n| n.to_str()),
+            Some("tests" | "Tests")
+        ) {
+            return false;
+        }
+        let module = if parent_module {
+            Some(folder)
+        } else {
+            folder.parent()
+        };
+        std::iter::once(&self.file)
+            .chain(self.related.iter().map(|other| &other.file))
+            .any(|target| target.ends_with(".swift") && Path::new(target).parent() == module)
+    }
+
     fn validate(&self) -> Result<(), String> {
         let valid_digest =
             |digest: &str| digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit());
@@ -78,6 +100,7 @@ impl Comparison {
                 && valid_digest(digest)
         };
         let mut suites = std::collections::BTreeSet::new();
+        let mut has_extra_test = false;
         let mut seen = std::collections::BTreeSet::from([&self.file]);
         if !valid(&self.file, &self.digest)
             || self.related.len() >= super::edit::MAX_DRAFTS
@@ -93,7 +116,10 @@ impl Comparison {
                         !i.swift
                             || i.library_only
                             || !file.ends_with(".swift")
-                            || !seen.contains(file)
+                            || !valid(file, &i.digest)
+                            || (!seen.contains(file)
+                                && (std::mem::replace(&mut has_extra_test, true)
+                                    || !self.module_test(file, i.parent_module)))
                     })
             })
         {
@@ -279,18 +305,27 @@ impl<'a> Plan<'a> {
         // Both Cargo suites read the same input set. Compare one observation
         // against each saved fingerprint, even when the earlier suite failed.
         let digest = inputs.current_digest(root, &swift_targets)?;
-        let matches = checks().all(|check| check.digest == digest);
-        let status = checks()
-            .map(|check| {
-                let observation = if check.digest == digest {
-                    "Inputs match the saved copy"
-                } else {
-                    "Inputs differ from the saved copy"
-                };
-                format!("{} · {observation}", check.label())
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut matches = true;
+        let mut lines = Vec::new();
+        for check in checks() {
+            // A separate compile can omit an unchanged test that was
+            // included in a standalone run on the same proposal.
+            let observed = if check.standalone == inputs.standalone
+                && check.parent_module == inputs.parent_module
+            {
+                &digest
+            } else {
+                &check.current_digest(root, &swift_targets)?
+            };
+            let observation = if &check.digest == observed {
+                "Inputs match the saved copy"
+            } else {
+                matches = false;
+                "Inputs differ from the saved copy"
+            };
+            lines.push(format!("{} · {observation}", check.label()));
+        }
+        let status = lines.join("\n");
         Ok(json!({"status":status,"matches":matches.to_string()}))
     }
 
@@ -426,6 +461,65 @@ mod tests {
         plan.save("resume", revision).unwrap();
         assert!(open().comparison.is_none());
         assert!(compare().is_err());
+    }
+
+    #[test]
+    fn a_standalone_test_can_be_an_input_without_becoming_an_applied_file() {
+        use std::os::unix::fs::MetadataExt;
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let meta = root.metadata().unwrap();
+        let app = "ui/Order.swift";
+        let test = "ui/tests/OrderTest.swift";
+        std::fs::create_dir_all(root.join("ui/tests")).unwrap();
+        std::fs::write(root.join(app), "view").unwrap();
+        std::fs::write(root.join(test), "test").unwrap();
+        let mut plan = Plan::open(profile.path(), &root).unwrap();
+        let mut compile = CheckedInputs {
+            digest: String::new(),
+            library_only: false,
+            success: true,
+            swift: true,
+            standalone: None,
+            parent_module: false,
+        };
+        compile.digest = compile.current_digest(&root, &[app]).unwrap();
+        let mut run = compile.clone();
+        run.standalone = Some(test.into());
+        run.digest = compile.current_digest(&root, &[app, test]).unwrap();
+        let mut comparison = Comparison {
+            project: (meta.dev(), meta.ino()),
+            file: app.into(),
+            digest: crate::sha256_hex(b"view"),
+            related: vec![],
+            inputs: Some(compile),
+            other_inputs: vec![run],
+        };
+        for invalid in [
+            "other/tests/Test.swift",
+            "ui/Test.swift",
+            "ui/tests/../Test.swift",
+            "ui/tests/wrong.txt",
+        ] {
+            comparison.other_inputs[0].standalone = Some(invalid.into());
+            assert!(comparison.validate().is_err());
+        }
+        comparison.other_inputs[0].standalone = Some(test.into());
+        comparison.validate().unwrap();
+        plan.comparison = Some(comparison);
+        let observe = || {
+            plan.compare_inputs(&root, &plan.note.revision, app, "swift")
+                .unwrap()
+        };
+        assert_eq!(observe()["matches"], "true");
+        std::fs::write(root.join(test), "updated").unwrap();
+        assert!(plan.matches(&root, &plan.note.revision, app).unwrap());
+        let result = observe();
+        assert_eq!(result["matches"], "false");
+        let status = result["status"].as_str().unwrap();
+        assert!(status.contains("Swift check · Inputs match"));
+        assert!(status.contains("OrderTest.swift · Inputs differ"));
     }
 
     #[test]
