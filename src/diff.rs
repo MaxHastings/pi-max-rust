@@ -79,6 +79,12 @@ pub(crate) struct DiffStats {
     pub(crate) proposed_rows: Vec<std::ops::Range<usize>>,
 }
 
+impl DiffStats {
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (self.added.count, self.removed.count)
+    }
+}
+
 impl std::fmt::Display for DiffStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

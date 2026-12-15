@@ -882,6 +882,10 @@ impl Review {
         edit
     }
 
+    pub(super) fn counts(&self) -> (usize, usize) {
+        self.stats.counts()
+    }
+
     pub(super) fn staged_text(&self) -> &str {
         &self.proposed.text
     }
@@ -1211,8 +1215,11 @@ impl Review {
     }
 
     pub(super) fn fields(&self) -> Value {
+        let (added, removed) = self.counts();
         let mut fields = json!({
             "review": self.id.to_string(),
+            "added": added.to_string(),
+            "removed": removed.to_string(),
             "instruction": self.target.instruction,
             "draftPath": self.target.file,
             "proposalLabel": format!("{} · proposal {}", self.target.file, self.target.feedback.len() + 1),

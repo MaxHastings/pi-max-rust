@@ -588,7 +588,7 @@ pub(in crate::desktop) fn draft_edit(
             if let Some(allowed) = &mut target.read_ranges {
                 allowed.extend(ranges);
             }
-            step = summaries.join(" · ");
+            step = summaries.join("\n");
             continue;
         }
         let (outcome, label, error) = match target.clone().review_draft(&reply) {

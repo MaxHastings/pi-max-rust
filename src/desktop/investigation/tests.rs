@@ -3312,10 +3312,13 @@ fn grouped_reads_can_authorize_disjoint_spans_but_search_cannot_fill_a_gap() {
         FINISH,
     ].into_iter().enumerate();
     let (fields, review) = task
-        .run(&prompt, &scope, |sent, _, _| {
+        .run(&prompt, &scope, |sent, progress, _| {
             let (i, reply) = replies.next().unwrap();
             assert!(!sent.contains("fn lost"));
             if i == 1 {
+                assert_eq!(progress.lines().count(), 4);
+                assert!(progress.contains("\nSearch · a.rs · 1 line\nRead a.rs"));
+                assert!(!progress.contains("hidden"));
                 assert!(sent.contains(r#"[3,"fn a() {}"]"#));
                 assert!(sent.contains("Read file 2 version 0"));
             }
@@ -3323,12 +3326,15 @@ fn grouped_reads_can_authorize_disjoint_spans_but_search_cannot_fill_a_gap() {
                 assert!(sent.contains("Edit rejected"));
             }
             if i == 3 {
+                assert!(progress.contains("Staged a.rs · version 1 · +2 −2"));
                 assert!(!sent.contains("Read file 1 version 0"));
             }
             Ok(reply.into())
         })
         .unwrap();
     assert!(review.is_some());
+    assert_eq!(fields["added"], "2");
+    assert_eq!(fields["removed"], "2");
     assert_eq!(
         fields["proposed"],
         "fn left() {}\nfn hidden() {}\nfn right() {}\n"

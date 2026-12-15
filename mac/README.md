@@ -28,8 +28,10 @@ earlier answers, copying and **Use as plan**.
 
 Use **Maintain** for a read-only project review or **Tools** for project
 files, investigation and individual edits. Tasks, progress, diffs and
-proposal checks appear in the thread. Scroll back while deciding, or
-open **Activity** for all recorded steps. A draft edit is in memory.
+proposal checks appear in the thread. Each read, search and draft edit
+appears as the task proceeds. Scroll up to stop following new activity.
+Draft line counts compare the current version with the original file.
+A draft edit is in memory.
 Only Apply writes a proposal to the project.
 
 Use **Refine direction** to review a single request with only the current

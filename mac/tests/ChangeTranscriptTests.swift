@@ -18,6 +18,10 @@ struct ChangeTranscriptTests {
         let read = AgentActivity.Step("Task 4 of 24 · Read mac/App.swift from line 32")
         precondition(!read.draft && read.icon == "doc.text")
         precondition(!AgentActivity.Step("Edit rejected · Read the latest version.").draft)
+        precondition(AgentActivity.Step("Edit rejected · Read the latest version.").warning)
+        precondition(AgentActivity.Step("Task interrupted · Provider error").warning)
+        let syntax = AgentActivity.Step("Task 3 of 24 · Staged lib.rs · version 1 · +4 −2 · Syntax error")
+        precondition(syntax.warning && syntax.draft && syntax.detail.contains("+4 −2"))
         let old = "@@ -1,1 +1,1 @@\n-old\n+new\n"
         let second = "@@ -8,0 +9,1 @@\n+new file content\n\\ No newline at end of file\n"
         let check = "Proposal check · Failed\n  1 failed\n+ Keep this receipt visible"

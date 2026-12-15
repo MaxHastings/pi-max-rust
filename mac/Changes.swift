@@ -38,55 +38,70 @@ struct AssistantText: View {
     }
 }
 
-// Display only completed actions from the runtime. The original transcript
-// stays available for details, including grouped reads and truncated output.
+// Keep the trail in the same scroll view as the messages. A batch of
+// lookups from the runtime has one line per operation, even within a turn.
 struct AgentActivity: View {
     let text: String
     let running: Bool
+    @State private var collapsed = false
 
     struct Step {
         let detail: String
         let icon: String
         let draft: Bool
+        let warning: Bool
 
         init(_ line: Substring) {
-            let entry = String(line)
             let status: String
-            if let prefix = entry.firstMatch(of: #/^(Task|Request) [0-9]+ of [0-9]+ · /#) {
-                status = String(entry[prefix.range.upperBound...])
-            } else { status = entry }
+            if let prefix = line.firstMatch(of: #/^(Task|Request) [0-9]+ of [0-9]+ · /#) {
+                status = String(line[prefix.range.upperBound...])
+            } else { status = String(line) }
             draft = status.hasPrefix("Staged ")
-            if draft {
-                detail = "Drafted " + status.dropFirst(7)
-                icon = "pencil.line"
-            } else {
-                detail = status
-                if status.hasPrefix("Read ") { icon = "doc.text" }
-                else if status.hasPrefix("Search") { icon = "magnifyingglass" }
-                else { icon = "circle.dotted" }
-            }
+            warning = ["Edit rejected", "Invalid action", "Task interrupted", "Output limit", "Retrying interrupted"]
+                .contains(where: status.hasPrefix) || (draft && status.hasSuffix(" · Syntax error"))
+            detail = draft ? "Drafted " + status.dropFirst(7) : status
+            if warning { icon = "exclamationmark.triangle" }
+            else if draft { icon = "pencil.line" }
+            else if status.hasPrefix("Read ") { icon = "doc.text" }
+            else if status.hasPrefix("Search") { icon = "magnifyingglass" }
+            else { icon = "circle.dotted" }
         }
+    }
+
+    private func row(_ step: Step) -> some View {
+        let pieces = step.detail.components(separatedBy: " · ")
+        let label = pieces.first ?? step.detail
+        let detail = pieces.dropFirst().joined(separator: " · ")
+        let color = step.warning ? Color.orange : step.draft ? Color.accentColor : Color.secondary
+        let title = Text(verbatim: label).fontWeight(step.draft ? .semibold : .regular)
+            .foregroundColor(step.warning || step.draft ? color : .primary)
+        let tail = Text(verbatim: detail.isEmpty ? "" : "  " + detail).foregroundColor(.secondary)
+        return HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Image(systemName: step.icon).frame(width: 16).foregroundStyle(color)
+                .accessibilityHidden(true)
+            Text("\(title)\(tail)")
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     var body: some View {
         let steps = text.split(separator: "\n").map(Step.init)
-        let drafts = steps.filter(\.draft).count
-        VStack(alignment: .leading, spacing: 7) {
-            if running {
-                ForEach(steps.indices.suffix(3), id: \.self) { index in
-                    let step = steps[index]
-                    Label {
-                        Text(verbatim: step.detail).lineLimit(2).truncationMode(.tail)
-                            .help(step.detail).textSelection(.enabled)
-                    } icon: {
-                        Image(systemName: step.icon).frame(width: 16)
-                    }.foregroundStyle(step.draft ? Color.accentColor : .secondary)
-                }
+        VStack(alignment: .leading, spacing: 9) {
+            if !running && steps.count > 4 {
+                Button {
+                    collapsed.toggle()
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down").frame(width: 16)
+                        Text("Activity · \(steps.count) steps")
+                    }
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
-            DisclosureGroup(drafts == 0 ? "Activity" : "Activity · drafted \(drafts) \(drafts == 1 ? "edit" : "edits")") {
-                Text(verbatim: text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            ForEach(steps.indices, id: \.self) { index in
+                let step = steps[index]
+                if !collapsed || step.warning || step.draft { row(step) }
             }
-        }.font(.callout)
+        }.font(.system(size: 13)).padding(.vertical, 3)
     }
 }
 

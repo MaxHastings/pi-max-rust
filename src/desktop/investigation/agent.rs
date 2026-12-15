@@ -263,7 +263,7 @@ impl Work<'_> {
                 summaries.push(summary);
             }
         }
-        Ok(summaries.join(" · "))
+        Ok(summaries.join("\n"))
     }
 
     // A whole lookup can expire before it fits in a request. Only record
@@ -301,9 +301,10 @@ impl Work<'_> {
             .create(text, &self.draft.plan, &self.snapshot.id)?;
         self.files[file - 1].1 = review.staged_text().to_owned();
         self.lookups.retain(|lookup| !lookup.search);
+        let (added, removed) = review.counts();
         self.changes.insert(file, Change { version: 1, review });
         Ok(Stage::Accepted(format!(
-            "Staged new file {file} · {path} · version 1"
+            "Staged new file {file} · {path} · version 1 · +{added} −{removed}"
         )))
     }
 
@@ -371,6 +372,7 @@ impl Work<'_> {
         self.lookups.retain(|result| {
             !result.search && !result.rows.excerpts.iter().any(|row| row.file == file)
         });
+        let (added, removed) = review.counts();
         let outcome = if review.diagnostic().is_some() {
             " · Syntax error"
         } else {
@@ -384,7 +386,7 @@ impl Work<'_> {
             },
         );
         Ok(Stage::Accepted(format!(
-            "Staged {name} · version {}{outcome}",
+            "Staged {name} · version {} · +{added} −{removed}{outcome}",
             version + 1
         )))
     }
