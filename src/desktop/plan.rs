@@ -1,6 +1,7 @@
 //! One user-chosen note per project. This record is neither a Direction nor
 //! an approved task. No model turn creates it or grants permission to act.
 use super::{
+    check::CheckedInputs,
     edit::{displayable, file_label, Applied, Companion},
     evidence,
 };
@@ -27,7 +28,10 @@ struct Comparison {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     related: Option<Companion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    inputs: Option<super::check::CheckedInputs>,
+    inputs: Option<CheckedInputs>,
+    // Keep single-check records compatible with earlier plans.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    other_inputs: Vec<CheckedInputs>,
 }
 
 struct Reading<'a> {
@@ -40,6 +44,10 @@ impl Comparison {
         file_label(&self.file, self.related.as_ref())
     }
 
+    fn checks(&self) -> impl Iterator<Item = &CheckedInputs> {
+        self.inputs.iter().chain(&self.other_inputs)
+    }
+
     fn validate(&self) -> Result<(), String> {
         let valid_digest =
             |digest: &str| digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit());
@@ -49,15 +57,16 @@ impl Comparison {
                 && path.len() <= 1024
                 && valid_digest(digest)
         };
+        let mut suites = std::collections::BTreeSet::new();
         if !valid(&self.file, &self.digest)
             || self
                 .related
                 .as_ref()
                 .is_some_and(|other| other.file == self.file || !valid(&other.file, &other.digest))
+            || (self.inputs.is_none() && !self.other_inputs.is_empty())
             || self
-                .inputs
-                .as_ref()
-                .is_some_and(|i| !valid_digest(&i.digest))
+                .checks()
+                .any(|i| !valid_digest(&i.digest) || !suites.insert(i.label()))
         {
             return Err("Invalid local file comparison.".into());
         }
@@ -129,19 +138,22 @@ impl<'a> Plan<'a> {
             json!({"path":self.path,"text":self.note.text,"revision":self.note.revision});
         if let Some(c) = &self.comparison {
             result["comparison"] = json!(c.label());
-            if let Some(inputs) = &c.inputs {
-                let suite = inputs.label();
-                if inputs.swift {
-                    result["swiftInputs"] = json!("yes");
+            for (swift, key) in [(false, "cargoCheck"), (true, "swiftCheck")] {
+                let summaries: Vec<_> = c
+                    .checks()
+                    .filter(|check| check.swift == swift)
+                    .map(|check| {
+                        let outcome = match (check.success, swift) {
+                            (false, _) => "Failed or interrupted",
+                            (true, true) => "Compiler exited successfully",
+                            (true, false) => "Cargo exited successfully",
+                        };
+                        format!("{} · {outcome}", check.label())
+                    })
+                    .collect();
+                if !summaries.is_empty() {
+                    result[key] = json!(summaries.join("\n"));
                 }
-                let outcome = if inputs.swift && inputs.success {
-                    "Compiler exited successfully"
-                } else if inputs.success {
-                    "Cargo exited successfully"
-                } else {
-                    "Failed or interrupted"
-                };
-                result["inputCheck"] = json!(format!("{suite} · {outcome}"));
             }
         }
         result
@@ -154,20 +166,21 @@ impl<'a> Plan<'a> {
     ) -> Result<(), String> {
         self.comparison = match applied {
             Some(a) if a.root == root => {
+                let mut checks = if remember_inputs {
+                    if a.checked.is_empty() {
+                        return Err("No completed proposal copy check for this edit.".into());
+                    }
+                    a.checked.clone()
+                } else {
+                    Vec::new()
+                };
                 let c = Comparison {
                     file: a.file.clone(),
                     digest: a.digest.clone(),
                     related: a.related.clone(),
                     project: a.project,
-                    inputs: if remember_inputs {
-                        Some(
-                            a.checked
-                                .clone()
-                                .ok_or("No completed proposal copy check for this edit.")?,
-                        )
-                    } else {
-                        None
-                    },
+                    inputs: checks.pop(),
+                    other_inputs: checks,
                 };
                 c.validate()?;
                 Some(c)
@@ -211,12 +224,16 @@ impl<'a> Plan<'a> {
         root: &Path,
         revision: &str,
         file: &str,
+        kind: &str,
     ) -> Result<Value, String> {
+        let swift = match kind {
+            "swift" => true,
+            "cargo" => false,
+            _ => return Err("Choose Cargo or Swift inputs.".into()),
+        };
         let comparison = self.comparison.as_ref().ok_or("No comparison saved.")?;
-        let inputs = comparison
-            .inputs
-            .as_ref()
-            .ok_or("No input fingerprint saved.")?;
+        let checks = || comparison.checks().filter(|check| check.swift == swift);
+        let inputs = checks().next().ok_or("No input fingerprint saved.")?;
         let (matched, status) = self.file_status(root, revision, file)?;
         if !matched {
             return Err(format!(
@@ -232,20 +249,24 @@ impl<'a> Plan<'a> {
         } else {
             &comparison.file
         };
-        let matches = inputs.matches(root, target)?;
-        let status = if inputs.swift {
-            if matches {
-                "Swift inputs match the saved copy fingerprint."
-            } else {
-                "Swift inputs differ from the saved copy."
-            }
-        } else if matches {
-            "Cargo input names and contents match the saved copy fingerprint."
-        } else {
-            "Cargo inputs differ from the saved copy. Check the current project before relying on the old result."
-        };
+        // Both Cargo suites read the same input set. Compare one observation
+        // against each saved fingerprint, even when the earlier suite failed.
+        let digest = inputs.current_digest(root, target)?;
+        let matches = checks().all(|check| check.digest == digest);
+        let status = checks()
+            .map(|check| {
+                let observation = if check.digest == digest {
+                    "Inputs match the saved copy"
+                } else {
+                    "Inputs differ from the saved copy"
+                };
+                format!("{} · {observation}", check.label())
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         Ok(json!({"status":status,"matches":matches.to_string()}))
     }
+
     pub(super) fn compare(&self, root: &Path, revision: &str, file: &str) -> Result<Value, String> {
         let (matches, result) = self.file_status(root, revision, file)?;
         Ok(json!({"status":result,"matches":matches.to_string()}))
@@ -339,7 +360,7 @@ mod tests {
             project: (meta.dev(), meta.ino()),
             digest: crate::sha256_hex(b"approved source"),
             related: None,
-            checked: None,
+            checked: Vec::new(),
         };
         let old = open().save("resume", &open().note.revision).unwrap();
         let old = old["revision"].as_str().unwrap();
@@ -396,7 +417,8 @@ mod tests {
                 file: "second.rs".into(),
                 digest: crate::sha256_hex(b"two"),
             }),
-            inputs: Some(super::super::check::CheckedInputs {
+            other_inputs: Vec::new(),
+            inputs: Some(CheckedInputs {
                 digest: crate::sha256_hex(b"checked inputs"),
                 library_only: false,
                 success: true,
@@ -410,7 +432,7 @@ mod tests {
             assert_eq!(result["matches"], matched.to_string());
             if !matched {
                 let error = plan
-                    .compare_inputs(&root, &plan.note.revision, label)
+                    .compare_inputs(&root, &plan.note.revision, label, "cargo")
                     .unwrap_err();
                 assert!(error.contains(expected) && error.contains("Input comparison skipped"));
             }

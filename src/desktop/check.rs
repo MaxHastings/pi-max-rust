@@ -484,11 +484,11 @@ impl CheckedInputs {
         }
     }
 
-    pub fn matches(&self, root: &Path, file: &str) -> Result<bool, String> {
+    pub fn current_digest(&self, root: &Path, file: &str) -> Result<String, String> {
         if self.swift {
-            return Ok(proposal::Proposal::swift_digest(root, file)? == self.digest);
+            return proposal::Proposal::swift_digest(root, file);
         }
-        Ok(proposal::Proposal::current_digest(root)? == self.digest)
+        proposal::Proposal::current_digest(root)
     }
 }
 
@@ -737,17 +737,17 @@ mod tests {
             .save("note", start["revision"].as_str().unwrap())
             .unwrap();
         let old = first["revision"].as_str().unwrap();
-        assert!(open().compare_inputs(&root, old, file).is_err());
+        assert!(open().compare_inputs(&root, old, file, "cargo").is_err());
         let mut plan = open();
         plan.select(&root, Some(&applied), true).unwrap();
         let saved = plan.save("note", old).unwrap();
-        assert_eq!(saved["inputCheck"], "Library only · Failed or interrupted");
+        assert_eq!(saved["cargoCheck"], "Library only · Failed or interrupted");
         let revision = saved["revision"].as_str().unwrap();
-        assert!(open().compare_inputs(&root, old, file).is_err());
+        assert!(open().compare_inputs(&root, old, file, "cargo").is_err());
         let mut prompt = String::new();
         open().include(&mut prompt, revision).unwrap();
         assert!(!prompt.contains(&digest) && !saved.to_string().contains(&digest));
-        let compare = || open().compare_inputs(&root, revision, file);
+        let compare = || open().compare_inputs(&root, revision, file, "cargo");
         assert_eq!(compare().unwrap()["matches"], "true");
         fs::write(root.join(file), "changed after comparison").unwrap();
         let stale = compare().unwrap_err();
@@ -766,6 +766,114 @@ mod tests {
     }
 
     #[test]
+    fn reopened_pair_compares_each_suite_without_replaying_permissions() {
+        use super::super::edit::Edit;
+        use std::fs;
+        for swift_first in [true, false] {
+            let profile = tempfile::tempdir().unwrap();
+            let project = tempfile::tempdir().unwrap();
+            let root = project.path().canonicalize().unwrap();
+            let rs = "src/lib.rs";
+            let swift = "mac/Window.swift";
+            for dir in ["src", "mac"] {
+                fs::create_dir(root.join(dir)).unwrap();
+            }
+            fs::write(root.join("Cargo.toml"), "manifest").unwrap();
+            fs::write(root.join("Cargo.lock"), "first").unwrap();
+            let make = |file| {
+                fs::write(root.join(file), "before").unwrap();
+                Edit::open(&root, file, "goal", "", "")
+                    .unwrap()
+                    .review(r#"{"first":1,"last":1,"lines":["after"]}"#)
+                    .unwrap()
+            };
+            let (one, two) = if swift_first {
+                (swift, rs)
+            } else {
+                (rs, swift)
+            };
+            let mut pair = make(one).with_related(make(two)).unwrap();
+            let id = pair.fields()["review"].as_str().unwrap().to_owned();
+            let proposal = |library_only, success| CheckedInputs {
+                digest: proposal::Proposal::capture(
+                    &root,
+                    &id,
+                    &[replacement(rs, "before", "after")],
+                )
+                .unwrap()
+                .digest(),
+                library_only,
+                success,
+                swift: false,
+            };
+            pair.record_check(&id, proposal(true, true));
+            pair.record_check(&id, proposal(true, false));
+            fs::write(root.join("Cargo.lock"), "second").unwrap();
+            pair.record_check(&id, proposal(false, true));
+            pair.record_check(
+                &id,
+                CheckedInputs {
+                    digest: proposal::Proposal::swift(
+                        &root,
+                        &id,
+                        &[replacement(swift, "before", "after")],
+                    )
+                    .unwrap()
+                    .digest(),
+                    library_only: false,
+                    success: true,
+                    swift: true,
+                },
+            );
+            let mut acceptance = pair.fields();
+            assert!(acceptance["checkWarning"]
+                .as_str()
+                .unwrap()
+                .contains("Library only"));
+            acceptance["approveBoth"] = json!("yes");
+            let (_, applied) = pair.apply(&acceptance).unwrap();
+            let open = || Plan::open(profile.path(), &root).unwrap();
+            let mut plan = open();
+            let start = plan.fields();
+            plan.select(&root, Some(&applied), true).unwrap();
+            let saved = plan
+                .save("follow up", start["revision"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(open().fields(), saved);
+            assert_eq!(
+                saved["cargoCheck"],
+                "Library only · Failed or interrupted\nProject tests · Cargo exited successfully"
+            );
+            assert_eq!(
+                saved["swiftCheck"],
+                "Swift type check · Compiler exited successfully"
+            );
+            let compare = |kind| {
+                open().compare_inputs(
+                    &root,
+                    saved["revision"].as_str().unwrap(),
+                    &applied.label(),
+                    kind,
+                )
+            };
+            assert!(compare("all").is_err());
+            assert_eq!(compare("swift").unwrap()["matches"], "true");
+            let cargo = compare("cargo").unwrap();
+            assert_eq!(cargo["matches"], "false");
+            assert_eq!(cargo["status"],"Library only · Inputs differ from the saved copy\nProject tests · Inputs match the saved copy");
+            fs::write(root.join("mac/Other.swift"), "extra").unwrap();
+            assert_eq!(compare("swift").unwrap()["matches"], "false");
+            symlink(root.join(swift), root.join("mac/Link.swift")).unwrap();
+            assert!(compare("swift").is_err());
+            assert_eq!(compare("cargo").unwrap(), cargo);
+            fs::write(root.join(swift), "changed").unwrap();
+            assert!(compare("cargo")
+                .unwrap_err()
+                .contains("Input comparison skipped"));
+        }
+    }
+
+    #[test]
     fn saved_reference_is_bound_to_its_file_and_plan_without_becoming_a_receipt() {
         let profile = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
@@ -779,7 +887,7 @@ mod tests {
             project: (meta.dev(), meta.ino()),
             digest: crate::sha256_hex(b"first"),
             related: None,
-            checked: None,
+            checked: Vec::new(),
         };
         let open = || Plan::open(profile.path(), &root).unwrap();
         let mut plan = open();
@@ -913,13 +1021,13 @@ mod tests {
             success: true,
             digest: proposal.digest(),
         };
-        assert!(!checked.matches(&root, name).unwrap());
+        assert_ne!(checked.current_digest(&root, name).unwrap(), checked.digest);
         std::fs::write(&path, "after").unwrap();
-        assert!(checked.matches(&root, name).unwrap());
+        assert_eq!(checked.current_digest(&root, name).unwrap(), checked.digest);
         std::fs::write(root.join("Other.swift"), "more").unwrap();
-        assert!(!checked.matches(&root, name).unwrap());
+        assert_ne!(checked.current_digest(&root, name).unwrap(), checked.digest);
         symlink(&path, root.join("Link.swift")).unwrap();
-        assert!(checked.matches(&root, name).is_err());
+        assert!(checked.current_digest(&root, name).is_err());
         assert!(proposal::Proposal::swift(
             &root,
             "1",

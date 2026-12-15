@@ -1128,7 +1128,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     ) {
         let mut plan = plan::Plan::open(&profile, &root)?;
         if op == "compare_inputs" {
-            return plan.compare_inputs(&root, field("revision")?, field("file")?);
+            return plan.compare_inputs(&root, field("revision")?, field("file")?, field("kind")?);
         }
         if op == "compare_plan" {
             return plan.compare(&root, field("revision")?, field("file")?);

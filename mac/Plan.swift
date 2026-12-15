@@ -73,8 +73,8 @@ struct PlanEditor: View {
                 Toggle("Remember this edit for comparison", isOn: $remember)
                     .onChange(of: remember) { rememberInputs = false }
                 if checkedCopy && remember {
-                    Toggle("Remember inputs of the last proposal copy check", isOn: $rememberInputs)
-                    Text("Also saves one combined fingerprint of the copied files, the suite and exit outcome. No additional reads.").font(.callout)
+                    Toggle("Remember the latest copy check for each suite", isOn: $rememberInputs)
+                    Text("Saves each suite, exit outcome and combined input fingerprint. No additional reads.").font(.callout)
                 }
                 Text(verbatim: file + " · Saves the listed paths, project identity and SHA-256 fingerprints locally. No file contents attached.").font(.callout).textSelection(.enabled)
             }
@@ -145,17 +145,47 @@ struct PlanOverview<Actions: View>: View {
     }
 }
 
+// An applied pair is displayed as two paths. The order of the edits
+// must not decide whether a linked Cargo check is available.
+func offersCargoCheck(_ files: String) -> Bool {
+    files.split(separator: "\n").contains { !$0.hasSuffix(".swift") }
+}
+
 struct PlanComparison: View {
     let root: String
     let file: String
     let revision: String
-    let inputCheck: String?
-    let swiftInputs: Bool
+    let cargoCheck: String?
+    let swiftCheck: String?
     let reviewTests: (Fields) -> Void
-    @State private var inputResult = ""
+    @State private var observations: Fields = [:]
     @State private var matched = false
     @Environment(\.dismiss) private var dismiss
     @State private var result = ""
+
+    private func check(_ summary: String, swift: Bool) -> some View {
+        let kind = swift ? "swift" : "cargo"
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: summary).bold().textSelection(.enabled)
+            Text(swift
+                 ? "Visible Swift files and up to one bridging header in the Swift folder."
+                 : "Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches.")
+                .font(.callout)
+            Button(swift ? "Compare Swift inputs" : "Compare Cargo inputs") {
+                let reply = call(["op":"compare_inputs", "root":root, "file":file, "revision":revision, "kind":kind])
+                if let status = reply["status"], reply["error"] == nil {
+                    observations[kind] = status
+                } else {
+                    matched = false
+                    observations = [:]
+                    result = reply["error"] ?? "Comparison unavailable. Compare locally to try again."
+                }
+            }
+            if let status = observations[kind] {
+                Text(verbatim: status).font(.callout).textSelection(.enabled)
+            }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -167,30 +197,22 @@ struct PlanComparison: View {
                 Text(verbatim: result).bold().textSelection(.enabled)
                 Text("The comparison covers only the listed files at the time of reading. It does not verify the plan or test the project.").foregroundStyle(.secondary)
             }
-            if matched, let inputCheck {
+            if matched, cargoCheck != nil || swiftCheck != nil {
                 Divider()
-                Text(verbatim: "Last saved proposal copy · " + inputCheck).bold()
-                Text(swiftInputs ? "Compare visible Swift files and up to one bridging header in this folder. Reads up to 512 entries and 8 MiB locally. Excludes tools and SDKs." : "Compare Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches. Reads up to 512 entries and 8 MiB locally. Excludes tools and dependencies.")
-                Button(swiftInputs ? "Compare Swift inputs" : "Compare Cargo inputs") {
-                    let reply = call(["op":"compare_inputs", "root":root, "file":file, "revision":revision])
-                    // A successful input comparison rechecked the saved files.
-                    // Only the wider input set may have changed in that case.
-                    if let status = reply["status"], reply["error"] == nil {
-                        inputResult = status
-                    } else {
-                        matched = false
-                        inputResult = ""
-                        result = reply["error"] ?? "Comparison unavailable. Compare locally to try again."
-                    }
-                }
-                if !inputResult.isEmpty {
-                    Text(verbatim: inputResult).bold().textSelection(.enabled)
-                }
+                Text("Saved copy checks · historical").font(.headline)
+                Text("Each comparison reads up to 512 entries and 8 MiB locally. Tools and dependencies are excluded. A match can include a failed check.")
+                    .font(.callout).foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let cargoCheck { check(cargoCheck, swift: false) }
+                        if let swiftCheck { check(swiftCheck, swift: true) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 260)
             }
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                if matched && !file.hasSuffix(".swift") {
+                if matched && offersCargoCheck(file) {
                     Button("Review Cargo tests…") {
                         let preview = call(["op":"check_preview", "root":root, "suite":"library",
                                             "changeId":"", "linkedFile":file, "planRevision":revision])
@@ -203,7 +225,7 @@ struct PlanComparison: View {
                     }
                 }
                 Button("Compare locally") {
-                    inputResult = ""
+                    observations = [:]
                     let reply = call(["op":"compare_plan", "root":root, "file":file, "revision":revision])
                     matched = reply["matches"] == "true"
                     result = reply["status"] ?? reply["error"] ?? "Comparison unavailable."

@@ -63,7 +63,7 @@ pub(super) struct Applied {
     pub(super) file: String,
     pub(super) digest: String,
     pub(super) related: Option<Companion>,
-    pub(super) checked: Option<super::check::CheckedInputs>,
+    pub(super) checked: Vec<super::check::CheckedInputs>,
     pub(super) project: (u64, u64),
 }
 
@@ -168,7 +168,7 @@ pub(super) struct Review {
     pub(super) diff_only: bool,
     pub(super) include_feedback: bool,
     pub(super) include_removed: bool,
-    checked: Option<super::check::CheckedInputs>,
+    checked: Vec<super::check::CheckedInputs>,
     failed_checks: std::collections::BTreeSet<&'static str>,
     pub(super) prior_failures: std::collections::BTreeSet<&'static str>,
     id: u64,
@@ -772,7 +772,7 @@ impl Edit {
             diff_only: false,
             include_feedback: false,
             include_removed: false,
-            checked: None,
+            checked: Vec::new(),
             failed_checks: Default::default(),
             prior_failures: Default::default(),
             id: NEXT_REVIEW.fetch_add(1, Ordering::Relaxed),
@@ -837,8 +837,8 @@ impl Review {
             || second.related.is_some()
             || self.retired
             || second.retired
-            || self.checked.is_some()
-            || second.checked.is_some()
+            || !self.checked.is_empty()
+            || !second.checked.is_empty()
         {
             return Err("Review two distinct fresh proposals in the same project.".into());
         }
@@ -899,7 +899,8 @@ impl Review {
             } else {
                 self.failed_checks.insert(inputs.label());
             }
-            self.checked = Some(inputs);
+            self.checked.retain(|prior| prior.label() != inputs.label());
+            self.checked.push(inputs);
         }
     }
 
@@ -1083,7 +1084,7 @@ impl Review {
             self.related = Some(Box::new(revised));
             // The first file still owns the joint approval and check.
             self.id = NEXT_REVIEW.fetch_add(1, Ordering::Relaxed);
-            self.checked = None;
+            self.checked.clear();
             self.failed_checks.clear();
             self.retired = false;
             self.correction_target = None;
@@ -1580,7 +1581,7 @@ mod tests {
             } else {
                 pair.accept_correction(corrected).unwrap();
                 assert_ne!(pair.id.to_string(), id);
-                assert!(pair.checked.is_none());
+                assert!(pair.checked.is_empty());
                 assert!(pair.check_warning().unwrap().contains("Not rechecked"));
                 let mut next = pair.fields();
                 next["approveBoth"] = json!("yes");
@@ -1686,7 +1687,7 @@ mod tests {
             review.accept_correction(draft).unwrap();
         };
         revise(&mut review, "second");
-        assert!(review.checked.is_none());
+        assert!(review.checked.is_empty());
         let warning = review.check_warning().unwrap();
         assert!(warning.contains("Not rechecked") && warning.contains("Project tests"));
         assert_eq!(review.suggested_cargo_suite(), "project");

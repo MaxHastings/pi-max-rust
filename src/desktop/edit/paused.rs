@@ -557,7 +557,7 @@ mod tests {
             .unwrap()
             .contains("Not rechecked"));
         let pair = active.take().unwrap();
-        assert!(pair.checked.is_none());
+        assert!(pair.checked.is_empty());
         assert!(call(&mut active, open).is_err());
         assert_eq!(
             fs::read_to_string(root.join("b")).unwrap(),
@@ -693,7 +693,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Not rechecked"));
-        assert!(pair.checked.is_none());
+        assert!(pair.checked.is_empty());
         assert_eq!(pair.related.as_ref().unwrap().proposed.text, "my draft\n");
         assert_eq!(fields["proposed"], previous["proposed"]);
         assert!(pair.revise_locally(&change).is_err());

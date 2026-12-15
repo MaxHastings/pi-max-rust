@@ -1177,7 +1177,7 @@ private struct Workspace: View {
                                 }
                                 if let file = turn.appliedFile {
                                     HStack {
-                                        if !file.hasSuffix(".swift") {
+                                        if offersCargoCheck(file) {
                                             Button("Test project…") { reviewTests(turn) }
                                                 .disabled(busy || editingFile || !answer.isEmpty)
                                         }
@@ -1795,7 +1795,7 @@ private struct Workspace: View {
                     if let output = outcome.excerpt { correct(request.file ?? "", output: output, originalRequest: request.originalRequest) }
                 }
             } else if let file = plan["comparison"], let revision = plan["revision"] {
-                PlanComparison(root: root, file: file, revision: revision, inputCheck: plan["inputCheck"], swiftInputs: plan["swiftInputs"] == "yes") { details in
+                PlanComparison(root: root, file: file, revision: revision, cargoCheck: plan["cargoCheck"], swiftCheck: plan["swiftCheck"]) { details in
                     check = CheckRequest(details: details, file: file, originalRequest: nil)
                 }
             }
