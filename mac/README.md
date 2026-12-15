@@ -1408,7 +1408,15 @@ ending in /chat/completions. PI_MAX_PROFILE_NAME optionally separates the local
 directions folder for a test build. They are compiled into the app. Run
 `mac/build.sh "/absolute/new/Pi-Max Rust Alpha.app"` with Xcode command line
 tools, Rust and the locked dependencies cached. The script signs locally and
-refuses existing destinations. The model build reads STRATA_API_KEY from
+refuses existing destinations. Share only unconfigured builds. A configured
+app contains the destination, model and profile name used at build time.
+
+The packaging script uses the Rust host target in `CARGO_TARGET_DIR` (by
+default `target` in this checkout). Packages sharing that directory wait
+for one another through signing. Use separate target directories for
+parallel builds. Avoid editing the sources while packaging.
+
+The model build reads STRATA_API_KEY from
 the existing ~/.config/opencode/strata-remote/serve-web.sh as plain data at
 send time. It never runs the script. The current personal endpoint uses HTTP,
 so only use it on a trusted connection with non-sensitive project information.
