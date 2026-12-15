@@ -811,6 +811,7 @@ private struct Workspace: View {
         unfinishedSave = recovery["unfinished"] == "yes"
         let paused = call(["op":"paused_status", "root":path])
         hasPaused = paused["occupied"] == "yes"
+        openingPaused = hasPaused && !unfinishedSave
         plan = call(["op": "read_plan", "root": path])
         root = path
         showingDirection = false
@@ -866,6 +867,7 @@ private struct Workspace: View {
             return
         }
         otherThreads[threadID] = currentThread
+        openingPaused = false
         let restored = otherThreads.removeValue(forKey: next)
         threadID = next
         threadNumber = restored?.number ?? otherThreads.count + 1
@@ -1336,10 +1338,11 @@ private struct Workspace: View {
                 let syntax = result["syntax"].map { "\nLocal syntax · " + $0 } ?? ""
                 let suggestion = result["reply"].map { "Qwen’s suggestion · " + $0 + "\n\n" } ?? ""
                 let revision = result["unchanged"] == "yes" ? "No revision made · Proposed contents match the previous draft.\n" : ""
-                turns[index].response = revision + (result["interrupted"] == "yes" ? "Unfinished task · Review staged edits.\n" : "") + suggestion + description + (result["path"] ?? "") + "\n" + diff + syntax
+                let stopped = result["interrupted"] == "yes" ? "Qwen stopped before finishing. These edits were ready at the time.\n" : ""
+                turns[index].response = revision + stopped + suggestion + description + (result["draftPath"] ?? result["path"] ?? "") + "\n" + diff + syntax
                 if let other = companion(result) {
                     let explanation = other["explanation"] == result["explanation"] ? "" : other["explanation"].map { "Qwen’s explanation · " + $0 + "\n" } ?? ""
-                    turns[index].response += "\n\n" + explanation + (other["path"] ?? "") + "\n" + (other["diff"] ?? "")
+                    turns[index].response += "\n\n" + explanation + (other["draftPath"] ?? other["path"] ?? "") + "\n" + (other["diff"] ?? "")
                     if let more = other["explanation"], more != result["explanation"] {
                         turns[index].explanation = [result["explanation"], more].compactMap { $0 }.joined(separator: "\n")
                     }
@@ -2280,7 +2283,7 @@ private struct Workspace: View {
                         recoveringSave = true
                     }.foregroundStyle(.orange).disabled(!answer.isEmpty)
                 }
-                if hasPaused {
+                if hasPaused && !showPaused {
                     Button("Paused review…", systemImage: "pause.circle") { openingPaused = true }.disabled(dirty || !answer.isEmpty)
                 }
                 if !sidebarVisible {
@@ -2290,6 +2293,27 @@ private struct Workspace: View {
             }
         }.disabled(busy || editingFile)
             .buttonStyle(.plain).padding(.horizontal, 20).frame(height: 48)
+    }
+
+    private var showPaused: Bool {
+        openingPaused && !reviewing && !busy && !dirty && answer.isEmpty && !editingFile && !composingTask
+    }
+
+    private func openedReview(_ fields: Fields?) {
+        hasPaused = false
+        openingPaused = false
+        guard let fields else { return }
+        var turn = Turn(label: "Resumed review", message: fields["instruction"] ?? "")
+        turn.response = fields["transcript"] ?? ""
+        turn.originalRequest = fields["instruction"]
+        turn.proposalLabel = fields["proposalLabel"]
+        turn.explanation = fields["explanation"]
+        turns.append(turn)
+        canReply = false
+        following = true
+        change = ChangeReview(fields: fields, index: turns.count - 1,
+                              retrySecond: fields["correctionSecond"] == "yes",
+                              diffOnly: fields["diffOnly"] == "yes")
     }
 
     private var workspace: some View {
@@ -2303,7 +2327,10 @@ private struct Workspace: View {
                 if !error.isEmpty {
                     Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled).padding(.horizontal, 20)
                 }
-                if reviewing || !turns.isEmpty {
+                if showPaused {
+                    OpenPausedReview(root: root, back: { openingPaused = false }, finish: openedReview)
+                        .id(root).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if reviewing || !turns.isEmpty {
                     conversation.padding(.horizontal, reviewing ? 12 : 16)
                 } else if !planText.isEmpty {
                     PlanOverview(planText: planText) {
@@ -2329,7 +2356,7 @@ private struct Workspace: View {
                         composerNote
                     }.frame(maxWidth: 710).padding(.horizontal, 24).padding(.bottom, 16)
                         .padding(.top, turns.isEmpty ? 22 : 10)
-                    if turns.isEmpty && planText.isEmpty { Spacer() }
+                    if !showPaused && turns.isEmpty && planText.isEmpty { Spacer() }
                 } else if !reviewing && !answer.isEmpty {
                     Text(verbatim: answer).lineLimit(3).textSelection(.enabled)
                     Button("Clear draft") { answer = "" }
@@ -2438,24 +2465,11 @@ private struct Workspace: View {
                 recoveringSave = false
             }
         }
-        .sheet(isPresented: $openingPaused, onDismiss: {
-            if let restored { change = restored; self.restored = nil }
-        }) {
-            OpenPausedReview(root: root) { result in
-                hasPaused = false
-                openingPaused = false
-                guard let fields = result else { return }
-                var turn = Turn(label: "Resumed review", message: fields["instruction"] ?? "")
-                turn.response = fields["transcript"] ?? ""
-                turn.originalRequest = fields["instruction"]
-                turn.proposalLabel = fields["proposalLabel"]
-                turn.explanation = fields["explanation"]
-                turns.append(turn)
-                canReply = false
-                restored = ChangeReview(fields: fields, index: turns.count - 1,
-                                        retrySecond: fields["correctionSecond"] == "yes",
-                                        diffOnly: fields["diffOnly"] == "yes")
-            }
+        .onChange(of: answer) {
+            if !answer.isEmpty { openingPaused = false }
+        }
+        .onChange(of: reviewing) {
+            if reviewing { openingPaused = false }
         }
         .onChange(of: quit.finishing) {
             if quit.finishing {

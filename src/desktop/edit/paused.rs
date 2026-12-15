@@ -307,6 +307,25 @@ pub(in crate::desktop) fn handle(
         correction.show(&mut context, &file.file);
     }
     if op == "inspect_paused" {
+        if input["summary"] == "yes" {
+            // The landing view needs the exact names and revision to
+            // offer resume. Leave saved text private until opened.
+            if project(root)? != paused.project {
+                return Err(CHANGED.into());
+            }
+            let status = if context["correctionFailure"].is_string() {
+                "Correction interrupted · Earlier draft retired"
+            } else if !paused.unresolved.is_empty() {
+                "Check unresolved"
+            } else if paused.interrupted {
+                "Task interrupted"
+            } else if paused.correction.is_some() {
+                "Correction pending"
+            } else {
+                "Awaiting review"
+            };
+            return Ok(json!({"revision":record.revision,"files":names,"status":status}));
+        }
         context["revision"] = json!(record.revision);
         context["files"] = json!(names);
         context["location"] = json!(path);
@@ -451,9 +470,18 @@ mod tests {
             for secret in ["expired grant", "earlier attempt", "unsent output"] {
                 assert!(!record.contains(secret));
             }
-            let mut open = call(&mut active, json!({"op":"inspect_paused"})).unwrap();
-            assert_eq!(open["correctionFile"], "b");
-            assert_eq!(open["checkExcerpt"], "selected error");
+            let mut open =
+                call(&mut active, json!({"op":"inspect_paused","summary":"yes"})).unwrap();
+            assert_eq!(open.as_object().unwrap().len(), 3);
+            assert_eq!(open["files"], "a\nb");
+            assert_eq!(
+                open["status"],
+                "Correction interrupted · Earlier draft retired"
+            );
+            let details = call(&mut active, json!({"op":"inspect_paused"})).unwrap();
+            assert_eq!(details["revision"], open["revision"]);
+            assert_eq!(details["correctionFile"], "b");
+            assert_eq!(details["checkExcerpt"], "selected error");
             open["op"] = json!("resume_paused");
             fs::write(root.join("a"), "local work").unwrap();
             assert!(call(&mut active, open.clone()).is_err());

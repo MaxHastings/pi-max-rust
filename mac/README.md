@@ -1192,8 +1192,10 @@ the workspace open. It cannot restore a discarded proposal. For an active
 model request, stopping drops the in-progress response and any drafts it
 was preparing. A forced quit bypasses these choices.
 
-After reopening the project, **Paused review** shows the saved transcript
-and names. **Move to review** reads those files locally and verifies their
+After reopening the project, **Paused review** shows the saved filenames
+and status in the workspace. **Saved conversation** reveals the transcript
+and **Not now** leaves the review on disk. An unfinished two-file save
+takes priority. **Resume review** reads the listed files locally and verifies their
 identities and original bytes. If either changed, the saved review stays
 in place. **Forget** clears a saved review after confirmation. Successful
 transfer clears the saved copy and returns both changes to memory, so pause

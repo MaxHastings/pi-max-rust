@@ -162,11 +162,20 @@ struct PauseReview: View {
 
 struct OpenPausedReview: View {
     let root: String
+    let back: () -> Void
     let finish: (Fields?) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var saved: Fields = [:]
     @State private var error = ""
     @State private var forgetting = false
+    @State private var expanded = false
+
+    private func inspect(details: Bool) {
+        let result = call(["op":"inspect_paused", "root":root, "summary":details ? "no" : "yes"])
+        if let issue = result["error"] { error = issue; return }
+        saved = result
+        expanded = details
+        error = ""
+    }
 
     private func decide(_ op: String) {
         let result = call(["op":op, "root":root, "files":saved["files"] ?? "", "revision":saved["revision"] ?? ""])
@@ -175,29 +184,34 @@ struct OpenPausedReview: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Paused review").font(.title2.bold())
-            Text(verbatim: saved["files"] ?? "").font(.headline.monospaced()).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("Paused review", systemImage: "pause.circle").font(.title3.bold())
+                Spacer()
+                Button("Not now", action: back).buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            if let status = saved["status"] { Text(verbatim: status).fontWeight(.medium) }
             ScrollView {
-                CorrectionPreview(fields: saved)
-                Text(verbatim: saved["transcript"] ?? "").font(.callout).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(8).background(.background)
-            Text("Move to review reads the listed project files locally and checks their identity and contents. On success the saved copy is cleared. Pause again before leaving to keep it.")
-            Text("Earlier checks are historical. Nothing is sent, executed or applied.").font(.callout.bold())
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: saved["files"] ?? "").font(.body.monospaced()).textSelection(.enabled)
+                    if expanded {
+                        CorrectionPreview(fields: saved)
+                        Text(verbatim: saved["transcript"] ?? "").font(.callout).textSelection(.enabled)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(minHeight: 44, maxHeight: expanded ? .infinity : 62)
+            Text("Resume checks these files locally and moves the saved copy into this window. Pause again to keep it. Earlier checks are historical. Nothing is sent or applied.")
+                .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
             HStack {
-                Button("Forget…") { forgetting = true }.disabled(saved["revision"] == nil)
+                Button(expanded ? "Hide details" : "Saved conversation") { inspect(details: !expanded) }.buttonStyle(.link)
+                if expanded { Button("Forget…", role: .destructive) { forgetting = true } }
                 Spacer()
-                Button("Back") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Move to review") { decide("resume_paused") }
+                Button("Resume review") { decide("resume_paused") }
                     .disabled(saved["revision"] == nil).buttonStyle(.borderedProminent)
             }
-        }.padding(22).frame(width: 600, height: 515)
-        .onAppear {
-            saved = call(["op":"inspect_paused", "root":root])
-            error = saved["error"] ?? ""
-        }
+        }.frame(maxWidth: 610).padding(24)
+        .onAppear { inspect(details: false) }
         .alert("Forget this paused review and its saved conversation?", isPresented: $forgetting) {
             Button("Cancel", role: .cancel) {}
             Button("Forget paused review", role: .destructive) { decide("forget_paused") }
