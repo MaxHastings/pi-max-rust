@@ -1,6 +1,7 @@
 # Pi-Max Rust Alpha
 
-On first launch, choose **Open project**. Opening the folder stays local.
+On first launch, choose **Open project** or use **Enter path** for a
+folder such as a hidden checkout. Opening the folder stays local.
 Use **Find files** (⌘P) to browse or edit. The local-only build also supports
 Direction, objectives, plans, saved conversations and Cargo checks.
 
@@ -48,7 +49,11 @@ read-only source investigation even with no saved direction. Edit the focus,
 choose files and review the exact prompt and destination. **Allow and
 propose** lets Qwen read and search those snapshots. It can suggest a fix
 at a source line it inspected or explain why the evidence is insufficient.
-No edit grant exists during discovery.
+A name list or an empty search alone cannot support a conclusion. If Qwen
+tries to finish without inspecting a nonblank source line, Native can ask
+once for a lookup within the original request limit. If the evidence stays
+empty, Native reports that the review was inconclusive. No edit grant exists
+during discovery.
 
 Choose **Review task** on a suggestion to edit the proposed work and
 read the same files again. Reusing prior excerpts is optional and requires

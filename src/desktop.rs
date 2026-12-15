@@ -621,8 +621,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if discovery && (input["iterative"] == "yes" || input["related"] == "yes") {
             return Err("Discovery is read-only. Review a separate task to draft changes.".into());
         }
-        snapshot.plan_edit = discovery || input["purpose"] == "task";
-        snapshot.allow_related = snapshot.plan_edit && input["related"] == "yes";
+        use investigation::Purpose;
+        snapshot.purpose = if discovery {
+            Purpose::Discovery
+        } else if input["purpose"] == "task" {
+            Purpose::Task
+        } else {
+            Purpose::Question
+        };
+        snapshot.allow_related = snapshot.purpose == Purpose::Task && input["related"] == "yes";
         let goal = field("answer")?;
         let output = field("output").unwrap_or_default();
         let iterative = input["iterative"] == "yes";
@@ -631,9 +638,6 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else {
             snapshot.preview(goal, output)?
         };
-        if discovery {
-            details["discovery"] = json!("yes");
-        }
         let selected = if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)?
         {
             snapshot.include_plan(&mut details, &plan, revision)?
@@ -920,7 +924,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                     reply["retryTask"] = json!(retry);
                 }
                 pending.rows.retain_completed();
-                if pending.snapshot.plan_edit
+                if pending.snapshot.purpose != investigation::Purpose::Question
                     && (pending.rows.reusable() || reply["review"].is_string())
                 {
                     let record = pending.into_record();
@@ -1229,7 +1233,7 @@ mod tests {
         );
         fs::write(&path, &source).unwrap();
         let mut snap = investigation::Snapshot::read(&root, ".", "txt", None).unwrap();
-        snap.plan_edit = true;
+        snap.purpose = investigation::Purpose::Task;
         let prompt = snap.preview("edit", "").unwrap();
         let mut replies = [
             json!({"lookup":["find","fact"]}),

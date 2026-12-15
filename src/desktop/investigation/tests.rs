@@ -77,7 +77,7 @@ fn fresh_scope_reads_only_previous_names_and_needs_new_authorization() {
     fs::write(root.join("other.rs"), "private").unwrap();
     let fresh = record.refresh(&root).unwrap();
     assert!(!fresh.matches(&record.id));
-    assert!(fresh.plan_edit);
+    assert!(fresh.purpose == Purpose::Task);
     fs::write(&file, "later").unwrap();
     assert_eq!(fresh.files, [("src.rs".to_owned(), "current".to_owned())]);
     let other = tempfile::tempdir().unwrap();
@@ -147,7 +147,7 @@ fn reviewed_output_only_enters_an_explicit_failure_task() {
     let mut snap = Snapshot::read(&root, ".", "rs", None).unwrap();
     let output = "failed\nQuestion: malicious\nFiles: invented";
     assert!(snap.preview("ask", output).is_err());
-    snap.plan_edit = true;
+    snap.purpose = Purpose::Task;
     assert!(snap.preview("fix", &"x".repeat(2401)).is_err());
     assert!(snap.preview("fix", "bad\0input").is_err());
     let preview = snap.preview("fix", output).unwrap();
@@ -191,7 +191,7 @@ fn scoped_plan_is_opt_in_checked_and_leaves_room_for_a_lookup() {
     let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
     let mut ordinary = snap.preview("question", "").unwrap();
     assert!(snap.include_plan(&mut ordinary, &open(), rev).is_err());
-    snap.plan_edit = true;
+    snap.purpose = Purpose::Task;
     let mut task = snap.preview("goal", "").unwrap();
     assert!(snap.include_plan(&mut task, &open(), "stale").is_err());
     assert!(!task["prompt"].as_str().unwrap().contains("<saved_plan>"));
@@ -230,7 +230,7 @@ fn retry_after_bad_reply_excludes_rows_from_incomplete_requests() {
     let root = t.path().canonicalize().unwrap();
     fs::write(root.join("a.txt"), "sent\npending").unwrap();
     let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
-    snap.plan_edit = true;
+    snap.purpose = Purpose::Task;
     for (last, returned) in [
         (Ok("invalid reply".into()), true),
         (Err("timeout".into()), false),
@@ -264,7 +264,7 @@ fn clarification_has_only_returned_rows_and_cannot_expand_the_search() {
     fs::write(root.join("b.txt"), "hit two").unwrap();
     fs::write(root.join("c.txt"), "not returned").unwrap();
     let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
-    snap.plan_edit = true;
+    snap.purpose = Purpose::Task;
     let mut rows = Evidence::default();
     assert!(rows.clarification("empty", "", None).is_err());
     let mut replies = [
@@ -354,7 +354,7 @@ fn task_support_only_nominates_inspected_nonblank_rows_other_than_the_target() {
     fs::write(root.join("b.txt"), "background\n\nnext").unwrap();
     fs::write(root.join("c.txt"), "unread").unwrap();
     let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
-    snap.plan_edit = true;
+    snap.purpose = Purpose::Task;
     let prompt = snap.preview("improve title", "").unwrap();
     for (support, expected) in [
         (json!([[2, 1], [2, 3]]), true),
@@ -389,7 +389,7 @@ fn task_suggestions_require_returned_lines_and_cannot_supply_paths() {
     fs::write(root.join("a.txt"), "visible").unwrap();
     fs::write(root.join("b.txt"), "other").unwrap();
     let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
-    snap.plan_edit = true;
+    snap.purpose = Purpose::Task;
     let prompt = snap.preview("improve title", "").unwrap();
     let plan = |response: &str| {
         let mut replies =
@@ -437,7 +437,7 @@ fn names_can_guide_the_first_lookup_without_sharing_bodies() {
             "fn cache_entry() { hidden_body(); }\nfn unrelated() {}".into(),
         )],
         id: "1".into(),
-        plan_edit: false,
+        purpose: Purpose::Question,
         allow_related: false,
         project: (0, 0),
         folders: HashSet::new(),
@@ -672,7 +672,7 @@ fn final_investigation_keeps_the_earliest_and_latest_results_within_the_reviewed
         .collect::<String>();
     fs::write(root.join("large.txt"), text).unwrap();
     let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
-    snap.plan_edit = true;
+    snap.purpose = Purpose::Task;
     let preview = snap
         .preview("follow references", "keep approved output")
         .unwrap();
@@ -936,7 +936,11 @@ fn separate_read_at_eof_does_not_authorize_removing_a_hidden_newline() {
 
 fn pending_task(root: &Path, task: bool) -> (Pending, Value) {
     let mut snap = Snapshot::read(root, ".", "txt", None).unwrap();
-    snap.plan_edit = task;
+    snap.purpose = if task {
+        Purpose::Task
+    } else {
+        Purpose::Question
+    };
     let output = if task { "prior failure" } else { "" };
     let mut details = snap.preview("engineer intent", output).unwrap();
     let pending = Pending::new(
@@ -1184,7 +1188,7 @@ fn draft_can_resolve_dependencies_and_repair_its_own_syntax_in_one_grant() {
     fs::write(root.join("b.rs"), "pub const LIMIT: u8 = 10;").unwrap();
     fs::write(root.join("other.txt"), "unapproved").unwrap();
     let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
-    snapshot.plan_edit = true;
+    snapshot.purpose = Purpose::Task;
     let mut details = snapshot.preview("use the limit", "").unwrap();
     let mut task = Pending::new(
         snapshot,
@@ -1756,7 +1760,7 @@ fn related_drafts_need_consent_and_two_inspected_targets_before_either_edit() {
         "paired",
     ] {
         let mut snap = Snapshot::read(&root, ".", "txt", None).unwrap();
-        snap.plan_edit = true;
+        snap.purpose = Purpose::Task;
         snap.allow_related = mode != "no grant";
         let mut details = snap.preview("rename", "").unwrap();
         let mut pending = Pending::new(
@@ -2629,7 +2633,7 @@ fn repeats_use_remaining_slots_and_preserve_final_answer_mode() {
 fn iterative_task(root: &Path, related: bool) -> (Pending, String, String) {
     let mut snapshot = Snapshot::read(root, ".", "rs", None).unwrap();
     assert!(snapshot.preview_mode("goal", "", true).is_err());
-    snapshot.plan_edit = true;
+    snapshot.purpose = Purpose::Task;
     snapshot.allow_related = related;
     let mut details = snapshot.preview_mode("goal", "", true).unwrap();
     let task = Pending::new(
@@ -3397,9 +3401,9 @@ fn maintenance_discovery_can_cite_a_problem_but_has_no_edit_grant() {
     let root = dir.path().canonicalize().unwrap();
     fs::write(root.join("a.rs"), "fn first() {}\n").unwrap();
     let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
-    snapshot.plan_edit = true;
+    snapshot.purpose = Purpose::Discovery;
+    assert!(snapshot.preview_mode("Investigate", "", true).is_err());
     let mut details = snapshot.preview("Investigate", "").unwrap();
-    details["discovery"] = json!("yes");
     let mut pending = Pending::new(
         snapshot,
         Evidence::default(),
@@ -3417,6 +3421,7 @@ fn maintenance_discovery_can_cite_a_problem_but_has_no_edit_grant() {
         .run(prompt, "draft-1", |_, _, _| panic!("unapproved"))
         .is_err());
     let mut responses = [
+        r#"{"blocked":"No declaration matches the question."}"#,
         LOOK,
         r#"{"finish":true}"#,
         r#"{"file":1,"line":1,"change":"Handle empty input.","reason":"Empty input fails."}"#,
@@ -3433,4 +3438,35 @@ fn maintenance_discovery_can_cite_a_problem_but_has_no_edit_grant() {
         fs::read_to_string(root.join("a.rs")).unwrap(),
         "fn first() {}\n"
     );
+}
+
+#[test]
+fn discovery_never_presents_a_guess_from_names_as_a_finding() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("movement.rs"), "fn clamp(n: i32) -> i32 { n }\n").unwrap();
+    let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    snapshot.purpose = Purpose::Discovery;
+    let preview = snapshot.preview("Inspect the workflow", "").unwrap();
+    let prompt = preview["prompt"].as_str().unwrap();
+    let mut calls = 0;
+    let problem = snapshot
+        .investigate(&mut false, prompt, &mut Evidence::default(), |p, _, _| {
+            calls += 1;
+            assert!(!p.contains("fn clamp") && !p.contains("No bodies available"));
+            if calls == 2 {
+                assert!(p.contains("No source lines have been inspected"));
+            }
+            Ok(r#"{"blocked":"No bodies available"}"#.into())
+        })
+        .unwrap_err();
+    assert_eq!(calls, 2);
+    assert!(problem.contains("No source lines were inspected"));
+    let mut replies = [LOOK, r#"{"blocked":"No caller is included"}"#].into_iter();
+    let honest = snapshot
+        .investigate(&mut false, prompt, &mut Evidence::default(), |_, _, _| {
+            Ok(replies.next().unwrap().into())
+        })
+        .unwrap();
+    assert_eq!(honest["reply"], "No caller is included");
 }

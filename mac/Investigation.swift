@@ -351,7 +351,7 @@ struct InvestigationSheet: View {
                 .accessibilityLabel("New Rust source path")
                 .help("Choose an unused .rs path under an existing src, tests, examples or benches folder. Counts as one draft.")
         }
-        TextEditor(text: $question).font(.body).frame(height: output.isEmpty ? 86 : 50).accessibilityLabel("Task description")
+        TextEditor(text: $question).font(.body).frame(height: fromSuggestion ? 148 : output.isEmpty ? 100 : 64).accessibilityLabel("Task description")
         if !output.isEmpty {
             Text("Check output · remove private details. Each request can include this excerpt.").bold()
             TextEditor(text: $output).font(.callout.monospaced()).frame(height: 86).accessibilityLabel("Task check output")
@@ -395,6 +395,7 @@ struct InvestigationSheet: View {
                     if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                     HStack {
                         Button("Read same files locally", action: read)
+                            .buttonStyle(.borderedProminent)
                             .disabled(priorNames.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if replacement != nil {
                             Button("Choose different files…") {

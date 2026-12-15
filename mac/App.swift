@@ -505,6 +505,8 @@ private struct Workspace: View {
     @State private var latestSnapshot: (title: String, revision: String, index: Int)?
     @AppStorage("lastProject") private var lastProject = ""
     @State private var root = ""
+    @State private var openingByPath = false
+    @State private var folderPath = ""
     @State private var text = ""
     @State private var saved = ""
     @State private var directionRecord: Fields = [:]
@@ -1124,16 +1126,22 @@ private struct Workspace: View {
                         } else {
                             VStack(alignment: .leading, spacing: 9) {
                                 HStack {
-                                    Text("You").fontWeight(.semibold)
+                                    Text(turn.label == "Maintain" ? "Read-only review" : "You").fontWeight(.semibold)
                                     Text(turn.label).foregroundStyle(.secondary)
                                     if turn.taskPlan != nil { Label("With plan", systemImage: "bookmark").foregroundStyle(.secondary) }
                                     if !["Reply","Revise"].contains(turn.label) {
                                         Text("· New context").foregroundStyle(.secondary)
                                     }
                                 }.font(.callout)
-                                Text(verbatim: turn.message).textSelection(.enabled)
-                                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                                if turn.label == "Maintain" {
+                                    DisclosureGroup("Maintenance focus") {
+                                        Text(verbatim: turn.message).textSelection(.enabled)
+                                    }
+                                } else {
+                                    Text(verbatim: turn.message).textSelection(.enabled)
+                                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                                }
                                 let active = turn.id == activeTurn
                                 HStack(spacing: 8) {
                                     Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.tint)
@@ -1179,7 +1187,13 @@ private struct Workspace: View {
                                     }
                                 }
                                 if !turn.activity.isEmpty {
-                                    Text(verbatim: turn.activity).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                    if active {
+                                        Text(verbatim: turn.activity).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                    } else {
+                                        DisclosureGroup("Investigation steps") {
+                                            Text(verbatim: turn.activity).font(.callout).textSelection(.enabled)
+                                        }
+                                    }
                                 }
                                 if !turn.unsentGuidance.isEmpty {
                                     DisclosureGroup("Unsent guidance · local only") {
@@ -1202,8 +1216,10 @@ private struct Workspace: View {
                                                     planRevision: turn.taskPlan, iterative: true, fromSuggestion: true)
                                             }.buttonStyle(.borderedProminent)
                                         }
-                                        Button("Draft edit…") { draft(turn, file, instruction, []) }
-                                        if !support.isEmpty {
+                                        if turn.label != "Maintain" || turn.id != latestTask {
+                                            Button("Draft edit…") { draft(turn, file, instruction, []) }
+                                        }
+                                        if !support.isEmpty && turn.label != "Maintain" {
                                             Button("Draft with suggested excerpts (\(support.count))…") {
                                                 draft(turn, file, instruction, Set(support.map(\.id)))
                                             }
@@ -1321,8 +1337,24 @@ private struct Workspace: View {
             Label("Pi-Max", systemImage: "square.stack.3d.up.fill").font(.title3.bold()).foregroundStyle(.tint)
             Text("Open a project").font(.largeTitle.bold())
             Text("Choose a folder to explore its files, set a direction or pick up saved work.").font(.title3)
-            Button("Open project…", action: choose).buttonStyle(.borderedProminent)
-                .controlSize(.large).keyboardShortcut("o")
+            if openingByPath {
+                TextField("Absolute folder path", text: $folderPath)
+                    .accessibilityLabel("Project folder path").textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Open folder") {
+                        let path = (folderPath as NSString).expandingTildeInPath
+                        guard path.hasPrefix("/") else { error = "Enter an absolute folder path."; return }
+                        load(URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
+                    }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(folderPath.isEmpty)
+                    Button("Cancel") { openingByPath = false; folderPath = ""; error = "" }.keyboardShortcut(.cancelAction)
+                }
+            } else {
+                HStack(spacing: 18) {
+                    Button("Open project…", action: choose).buttonStyle(.borderedProminent)
+                        .controlSize(.large).keyboardShortcut("o")
+                    Button("Enter path") { openingByPath = true }.buttonStyle(.link)
+                }
+            }
             Text(modelConfigured
                  ? "Opening a folder stays local. Review each request before sharing anything with Qwen."
                  : "Local tools only. No model is configured in this build. You can browse and edit files, save plans and run checks.")
