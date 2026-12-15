@@ -2924,9 +2924,10 @@ fn iterative_task_drops_expired_reads_and_bounds_retries() {
             assert!(sent.len() <= INVESTIGATION_BYTES);
             match calls {
                 1 => Err(Failure::Interrupted("broken stream".into())),
-                2 => Ok(LOOK.into()),
+                2 => Ok(r#"{"lookup":["read",1,1],"note":"Check the original function."}"#.into()),
                 13 => {
                     assert!(!sent.contains("fn old()"));
+                    assert!(sent.contains("Check the original function."));
                     Ok(STAGE.into())
                 }
                 14 => {
@@ -3576,6 +3577,43 @@ fn final_edit_can_submit_only_its_own_validated_version() {
 }
 
 #[test]
+fn reminders_are_bounded_to_three_accepted_notes_in_the_current_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    for _ in 0..2 {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut step = 0;
+        let (fields, _) = task
+            .run(&prompt, &scope, |sent, _, _| {
+                step += 1;
+                assert!(!sent.contains("discarded note"));
+                if step == 1 {
+                    assert!(!sent.contains("Earlier model note"));
+                }
+                match step {
+                    1..=4 => Ok(
+                        json!({"lookup":["read",1,1],"note":format!("finding {step}")}).to_string(),
+                    ),
+                    5 => Ok(r#"{"edit":1,"version":3,"spans":[],"note":"discarded note"}"#.into()),
+                    6 => {
+                        assert!(!sent.contains("finding 1"));
+                        assert!(
+                            sent.contains("finding 2")
+                                && sent.contains("finding 3")
+                                && sent.contains("finding 4")
+                        );
+                        Ok(r#"{"blocked":"Needs input."}"#.into())
+                    }
+                    _ => panic!("unexpected action"),
+                }
+            })
+            .unwrap();
+        assert!(fields["activity"].as_str().unwrap().contains("finding 1"));
+    }
+}
+
+#[test]
 fn one_file_can_be_enough_after_reviewing_the_whole_task() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -3586,7 +3624,9 @@ fn one_file_can_be_enough_after_reviewing_the_whole_task() {
         let mut step = 0;
         let (fields, _) = task.run(&prompt, &scope, |sent, live, _| {
             step += 1;
-            assert!(!sent.contains("Found the old name") && !sent.contains("Renamed one function"));
+            assert_eq!(sent.contains("Found the old name"), step > 1);
+            assert_eq!(sent.contains("Renamed one function"), step > 2);
+            assert!(!sent.contains("unauthorized.rs"));
             let reply = match step {
                 1 => r#"{"lookup":["read",1,1],"note":"Found the old name"}"#,
                 2 => {

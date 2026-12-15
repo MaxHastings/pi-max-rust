@@ -34,6 +34,9 @@ proposal checks appear in the thread. Each read, search and draft edit
 appears as the task proceeds. Scroll up to stop following new activity.
 Qwen can add brief, labeled notes about a finding or an edit. These are
 model statements. They never authorize a change or prove a check passed.
+Within a task, Qwen can see its last three updates again when there is
+room after current evidence. This helps it track unfinished work without
+losing source lines. These reminders expire with the task.
 Repeated lookups with identical summaries share a row and a count.
 Draft line counts compare the current version with the original file.
 A draft edit is in memory.

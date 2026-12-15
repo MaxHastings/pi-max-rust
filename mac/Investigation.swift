@@ -727,7 +727,7 @@ struct InvestigationSheet: View {
                     let repairs = review["actionRepairs"] ?? "0"
                     if !simplePreview { Text("Draft \(targets) in memory. No commands or writes.").bold() }
                     DisclosureGroup("Up to \(requests) requests · \(budget) bytes each · \(seconds) seconds") {
-                        Text("Includes up to \(repairs) retries for invalid actions and 2 for cut-off replies. Requests may repeat results, guidance, drafts, diffs and parser feedback.")
+                        Text("Includes up to \(repairs) retries for invalid actions and 2 for cut-off replies. Requests may repeat results, guidance, the last three Qwen notes, drafts, diffs and parser feedback.")
                     }.font(.callout)
                     if let names = review["targetNames"] {
                         HStack {
