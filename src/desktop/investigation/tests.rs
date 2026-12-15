@@ -3908,3 +3908,35 @@ fn crowded_search_maps_fit_a_group_and_expire_when_a_draft_changes() {
         .unwrap();
     assert!(replies.next().is_none() && review.is_some());
 }
+
+#[test]
+fn invalid_lookup_positions_retry_without_using_the_rest_of_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn original() {}\n// unrelated").unwrap();
+    for malformed in [
+        json!(["read", 1, 0]),
+        json!(["read", "1", 1]),
+        json!(["read", 1, 2, 1]),
+        json!(["find", "term", "a.rs"]),
+    ] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let bad = json!({"lookups":[["read",1,2],malformed]}).to_string();
+        let mut actions = [
+            bad.as_str(),
+            r#"{"lookup":["read",1,1,1]}"#,
+            r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn fixed() {}"]}],"summary":"Renamed."}"#
+        ].into_iter();
+        let (_, review) = task
+            .run(&prompt, &scope, |sent, _, _| {
+                let reply = actions.next().unwrap();
+                if reply.starts_with(r#"{"lookup":"#) {
+                    assert!(sent.contains("positive integer") && !sent.contains("original()"));
+                }
+                assert!(!sent.contains("// unrelated"));
+                Ok(reply.into())
+            })
+            .unwrap();
+        assert!(actions.next().is_none() && review.is_some());
+    }
+}

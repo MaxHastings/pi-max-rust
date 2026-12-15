@@ -573,7 +573,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 _ if !was_repairing && repairs < ACTION_REPAIRS && attempt < TURNS => {
                     repairs += 1;
                     repairing = true;
-                    ("Invalid action discarded. Return one JSON object only. Lookup forms: {\"lookup\":[\"find\",\"literal\"]} or {\"lookup\":[\"read\",1,1,20]}. For an edit use edit (file number), version and spans (first, last, lines). Keep it small. Do not combine files, lookups or finish with an edit. Optional summary submits all staged work.".into(), None)
+                    ("Invalid action discarded. Return one JSON object only. Lookup forms: {\"lookup\":[\"find\",\"literal\"]} or {\"lookup\":[\"read\",1,1,20]}. Use positive integer file and line numbers, last line at least first. For an edit use edit (file number), version and spans (first, last, lines). Keep it small. Do not combine files, lookups or finish with an edit. Optional summary submits all staged work.".into(), None)
                 }
                 _ => {
                     break (

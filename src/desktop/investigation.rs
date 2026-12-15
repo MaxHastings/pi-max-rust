@@ -115,11 +115,14 @@ fn require_proposal_keys(reply: &str) -> Result<(), &'static str> {
 // Check the shape of a whole action before preparing any evidence.
 // File authority and line bounds are checked separately during lookup.
 enum Query<'a> {
-    Find(&'a str, Option<&'a Value>),
-    Read(&'a Value, &'a Value, Option<&'a Value>),
+    Find(&'a str, Option<usize>),
+    Read(usize, usize, usize),
 }
 
 fn query(action: &[Value]) -> Option<Query<'_>> {
+    // Decode one-based positions before processing any member of a
+    // group. A malformed index gets the existing bounded format retry.
+    let index = |v: &Value| usize::try_from(v.as_u64()?).ok()?.checked_sub(1);
     match action {
         [kind, Value::String(term), file @ ..]
             if kind == "find"
@@ -128,10 +131,19 @@ fn query(action: &[Value]) -> Option<Query<'_>> {
                 && term.len() <= 120
                 && !term.chars().any(char::is_control) =>
         {
-            Some(Query::Find(term, file.first()))
+            let only = match file.first() {
+                Some(id) => Some(index(id)?),
+                None => None,
+            };
+            Some(Query::Find(term, only))
         }
         [kind, id, start, end @ ..] if kind == "read" && end.len() <= 1 => {
-            Some(Query::Read(id, start, end.first()))
+            let first = index(start)?;
+            let count = match end.first() {
+                Some(last) => index(last)?.checked_sub(first)? + 1,
+                None => usize::MAX,
+            };
+            Some(Query::Read(index(id)?, first, count))
         }
         _ => None,
     }
@@ -846,14 +858,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
             result.push_str(&row);
             true
         };
-        let index = |v: &Value| {
-            v.as_u64()
-                .and_then(|v| v.checked_sub(1))
-                .and_then(|v| usize::try_from(v).ok())
-                .ok_or("Invalid lookup index.")
-        };
-        let file_index = |v: &Value| {
-            let id = index(v)?;
+        let file_index = |id: usize| {
             (id < files.len())
                 .then_some(id)
                 .ok_or("File outside reviewed scope.")
@@ -870,25 +875,15 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                     }
                     String::from("Search")
                 }
-                Query::Read(id, start, end) => {
+                Query::Read(id, first, count) => {
                     let file = file_index(id)?;
                     let (name, text) = &files[file];
-                    let first = index(start)?;
-                    let count = match end {
-                        Some(last) => {
-                            index(last)?
-                                .checked_sub(first)
-                                .ok_or("Reversed line range.")?
-                                + 1
-                        }
-                        None => usize::MAX,
-                    };
                     for (i, line) in text.lines().enumerate().skip(first).take(count) {
                         if !add(file, i + 1, line) {
                             break;
                         }
                     }
-                    format!("Read {name} from line {start}")
+                    format!("Read {name} from line {}", first + 1)
                 }
             };
         // Activity describes only rows prepared for this request. Search
