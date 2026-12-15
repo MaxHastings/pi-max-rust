@@ -52,6 +52,11 @@ struct AgentActivity: View {
         let warning: Bool
         var repeats = 1
 
+        var emptySearch: Bool {
+            detail == "Search · No lines returned" ||
+            detail == "Search · No lines returned · Already in context · 0 new lines"
+        }
+
         init(_ line: Substring, running: Bool = false) {
             let status: String
             if let prefix = line.firstMatch(of: #/^(Task|Request|Draft|Correction) [0-9]+ of [0-9]+ · /#) {
@@ -83,8 +88,9 @@ struct AgentActivity: View {
         var result = [Step]()
         for line in text.split(separator: "\n") {
             let step = Step(line, running: running)
-            if (step.icon == "magnifyingglass" || step.icon == "doc.text"),
-               result.last?.detail.utf8.elementsEqual(step.detail.utf8) == true {
+            if let previous = result.last,
+               step.icon == "magnifyingglass" || step.icon == "doc.text",
+               (step.emptySearch && previous.emptySearch) || previous.detail.utf8.elementsEqual(step.detail.utf8) {
                 result[result.count - 1].repeats += 1
             } else {
                 result.append(step)

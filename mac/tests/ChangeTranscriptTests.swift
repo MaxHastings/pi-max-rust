@@ -33,6 +33,19 @@ struct ChangeTranscriptTests {
         let trace = "Task 1 of 24 · Search · a.rs · 1 line\nTask 2 of 24 · Search · a.rs · 1 line\nRead b.rs\nSearch · a.rs · 1 line\n"
         let grouped = AgentActivity.steps(trace, running: true)
         precondition(grouped.count == 3 && grouped.map(\.repeats) == [2, 1, 1])
+        let empty = "Search · No lines returned"
+        let repeated = empty + " · Already in context · 0 new lines"
+        let events = ["Task 1 of 24 · " + empty, repeated, empty, "Search · a.rs · 2 lines",
+                      empty, "Staged b.rs · version 1", repeated, empty,
+                      "Cargo on draft copy · Failed or interrupted", empty]
+        for running in [true, false] {
+            let rows = AgentActivity.steps(events.joined(separator: "\n"), running: running)
+            precondition(rows.map(\.repeats) == [3, 1, 1, 1, 2, 1, 1])
+            precondition(rows[1].detail == events[3] && rows[3].draft && rows[5].warning)
+            precondition(rows.reduce(0) { $0 + $1.repeats } == events.count)
+            let names = "Search · a · Already in context.swift · 1 line\nSearch · a · Already in context.rs · 1 line"
+            precondition(AgentActivity.steps(names, running: running).count == 2)
+        }
         let ended = AgentActivity.Step("Correction 1 of 3 · Drafting a change to the proposal")
         precondition(ended.detail == "Requested a change to the proposal" && ended.icon != "circle.dotted")
         let old = "@@ -1,1 +1,1 @@\n-old\n+new\n"
