@@ -16,7 +16,7 @@ use std::time::Instant;
 
 pub(super) const DRAFT_REQUESTS: usize = 5;
 const CREATE_RULE: &str = r#"
-If useful, you may propose ONE new Rust file alongside a listed .rs file under src/ or tests/. It counts toward the same file limit. Use {"create":"complete source with JSON-escaped newlines","destination":{"beside":file_number,"name":"example.rs"}}. Choose an unused basename of ASCII letters, digits and underscores ending in .rs. No paths. Once staged use read and edit with the assigned number. A summary may submit it."#;
+If useful, you may propose ONE new Rust file alongside a listed .rs file under src/ or tests/. It counts toward the same file limit. Use {"create":"complete source with JSON-escaped newlines","destination":{"beside":file_number,"name":"example.rs"}}. Choose an unused basename of ASCII letters, digits and underscores ending in .rs. No paths. Once staged use read and edit with the assigned number. You can include finish to submit it."#;
 pub(super) const GROUPS: &str = "For independent lookups return up to four JSON objects, one per line. They share one result budget.";
 const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":["find","literal"]} or {"lookup":["read",file_number,first_line]}. Only reads of the target extend editable lines. Return {"blocked":"reason"} if you cannot support the change. Files [number,path,line_count]:"#;
 

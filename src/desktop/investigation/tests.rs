@@ -4047,6 +4047,35 @@ fn reordered_task_ranges_still_reject_an_overlap_as_a_whole() {
 }
 
 #[test]
+fn finish_on_an_edit_only_submits_that_edit_after_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut actions = [
+        LOOK,
+        STAGE,
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn wrong() {}"]}],"finish":"Do not submit","summary":"Also wrong"}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn stale() {}"]}],"finish":"Not ready"}"#,
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn fixed() {}"]}],"finish":"Ready to review","check":"project"}"#,
+    ].into_iter();
+    let (fields, _) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            assert!(!sent.contains("fn wrong") && !sent.contains("fn stale"));
+            Ok(actions.next().unwrap().into())
+        })
+        .unwrap();
+    assert!(actions.next().is_none());
+    assert_eq!(fields["proposed"], "fn fixed() {}\n");
+    assert_eq!(fields["explanation"], "Ready to review");
+    assert_eq!(fields["requestedCheck"], "project");
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+}
+
+#[test]
 fn rejected_action_is_never_replayed_and_only_fresh_input_can_finish() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -4169,7 +4198,8 @@ fn a_bad_file_number_or_malformed_reply_does_not_erase_valid_drafts() {
     fs::write(root.join("a.rs"), "fn old() {}\n\n\n\n\n\n// unseen\n").unwrap();
     for (bad, hint) in [
         ("some prose", "Expected one JSON object"),
-        (r#"{"edit":1,"finish":"private"}"#, "Conflicting actions"),
+        (r#"{"edit":1,"finish":"private"}"#, "Invalid edit format"),
+        (r#"{"edit":1,"test":true}"#, "Conflicting actions"),
         (r#"{"test":true}"#, "Invalid or unavailable check"),
         (r#"{"lookup":["read",3,1]}"#, "Invalid lookup"),
         (

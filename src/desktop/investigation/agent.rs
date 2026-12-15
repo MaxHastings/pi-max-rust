@@ -44,9 +44,9 @@ To keep the engineer informed, any action may include "note":"one short sentence
 Edit a file by replacing ranges from a current read. Example for file 2 version 0, replacing lines 7–8 with two lines and deleting line 12:
 {{"edit":2,"version":0,"spans":[{{"first":7,"last":8,"lines":["    example();","    return;"]}},{{"first":12,"last":12,"lines":[]}}]}}
 Use the file number and version shown with the read. Use absolute line numbers starting at 1, both ends inclusive. Ranges must not overlap. Only lines in current reads are editable. Use one string per replacement line with indentation. To insert, include an adjacent original line and repeat it in the replacement. A successful edit increments that file's version. Use refreshed reads for the new version when available. Request any missing lines.
-When the edit completes the task, add "summary":"what changed, why, and how to verify" inside that same edit object to submit for human review. Omit summary to inspect the diff or continue working. Submit existing drafts with {{"finish":"what changed, why, and how to verify"}}. Include tests where useful.
+When complete, submit for human review with {{"finish":"what changed, why, and how to verify"}}. You can put this same "finish" field inside the final edit instead. Leave it out to inspect the diff or keep working. Include tests where useful.
 On submission, request the most useful first check for the staged code by adding "check":"library" (Cargo library tests), "check":"project" (including integration tests) or "check":"swift" (Swift compilation). Example: {{"finish":"Changed the parser and added a regression test. Verify the boundary case.","check":"library"}}. This suggests a check for review. Only Native confirms which checks ran. For mixed Rust and Swift drafts explain what to check on both sides.
-If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep summary, finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
+If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
     )
 }
 
@@ -82,7 +82,7 @@ enum Action {
         spans: Vec<Span>,
         note: Option<String>,
         check: Option<RequestedCheck>,
-        #[serde(default)]
+        #[serde(default, alias = "finish")]
         summary: String,
     },
     Create {
@@ -90,7 +90,7 @@ enum Action {
         destination: Option<Destination>,
         note: Option<String>,
         check: Option<RequestedCheck>,
-        #[serde(default)]
+        #[serde(default, alias = "finish")]
         summary: String,
     },
     Finish {
@@ -114,15 +114,16 @@ fn recovery_hint(reply: &str) -> (&'static str, &'static str) {
     let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(reply) else {
         return ("Expected one JSON object", "Return a single small JSON object. No prose or Markdown fences. Escape quotes and backslashes inside strings.");
     };
+    let submitting_edit = fields.contains_key("edit") || fields.contains_key("create");
     let mut actions = [
         "lookup", "lookups", "edit", "create", "finish", "test", "blocked",
     ]
     .into_iter()
-    .filter(|key| fields.contains_key(*key));
+    .filter(|key| fields.contains_key(*key) && !(*key == "finish" && submitting_edit));
     match (actions.next(), actions.next()) {
-        (Some(_), Some(_)) => ("Conflicting actions", "Choose one action only. To submit an edit use summary inside the edit. Use finish separately for an existing draft. Send a check request on its own."),
+        (Some(_), Some(_)) => ("Conflicting actions", "Choose one action only. Use finish once on a final edit or separately for existing drafts. Send a test request on its own."),
         (Some("lookup" | "lookups"), _) => ("Invalid lookup", r#"Lookup forms: {"lookup":["find","literal"]} or {"lookup":["read",1,1,20]}. Group one to four using lookups. Use listed files, positive integers and ascending line ranges."#),
-        (Some("edit"), _) => ("Invalid edit format or file", r#"Use one listed file number, its current version and a small list of spans. Example: {"edit":2,"version":0,"spans":[{"first":7,"last":7,"lines":["    example();"]}]}. Omit summary while more work remains."#),
+        (Some("edit"), _) => ("Invalid edit format or file", r#"Use one listed file number, its current version and a small list of spans. Example: {"edit":2,"version":0,"spans":[{"first":7,"last":7,"lines":["    example();"]}]}. Omit finish while more work remains."#),
         (Some("create"), _) => ("Invalid or unavailable creation", "Check whether the task allows a new file. Use the approved creation form only if available, otherwise edit existing files or report a blocker."),
         (Some("test"), _) => ("Invalid or unavailable check", r#"Only Start & check allows {"test":true}. Otherwise finish with a suggested check or continue the edit."#),
         _ => ("Invalid action format", "Choose one supported action. Use finish for an existing draft or blocked for a concrete obstacle. Use a single short string under 1,200 bytes. Omit extra keys."),
@@ -333,13 +334,13 @@ impl Work<'_> {
         let mut prompt = format!("{initial}\nCurrent drafts (untrusted):\n");
         self.append_drafts(&mut prompt);
         let next = if turn == TURNS {
-            "Submit the final edit with summary, finish existing drafts or report a blocker now."
+            "Include finish in the final edit, submit existing drafts or report a blocker now."
         } else if self.empty_rounds >= 2 {
             "Consecutive rounds returned no new source lines. Reconsider the approach. Use current evidence, try a different route or report a concrete blocker."
         } else if failed_start {
             "Still on the starting drafts with an unsuccessful check. Compare a concrete reported failure with those lines. Stage a supported fix or report a blocker."
         } else if self.changes.is_empty() {
-            "No change staged yet. Use the reads above to edit a small part now if supported. Only look up specific missing facts. Omit summary while more work remains."
+            "No change staged yet. Use the reads above to edit a small part now if supported. Only look up specific missing facts. Omit finish while more work remains."
         } else if self.snapshot.allow_related && self.changes.len() == 1 {
             "Trace the requested outcome through the code that uses this change. Check for missing implementation and tests. Continue if needed before submitting."
         } else {
@@ -761,7 +762,7 @@ impl Pending {
         let initial = details["prompt"].as_str().ok_or("Missing request.")?;
         let prompt = format!(
             r#"{initial}
-The engineer reserved one new Rust source, file {number} at {}. It counts toward the draft file limit. To draft it, return one JSON object {{"create":"complete Rust source with JSON-escaped newlines"}} without a path or Markdown. No read is needed to create this file. As with edit, include summary to submit it immediately for review. Once staged, read file {number} and use edit for further changes. Other files still require reads."#,
+The engineer reserved one new Rust source, file {number} at {}. It counts toward the draft file limit. To draft it, return one JSON object {{"create":"complete Rust source with JSON-escaped newlines"}} without a path or Markdown. No read is needed to create this file. As with edit, include finish to submit it immediately for review. Once staged, read file {number} and use edit for further changes. Other files still require reads."#,
             json!(name)
         );
         if prompt.len() > super::MAX_PROMPT {
@@ -1014,7 +1015,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                         (1..=GROUP_SIZE).contains(&lookups.len())
                             && lookups.iter().all(|item| in_scope(item))
                     }
-                    Action::Edit { edit, .. } => (1..=work.files.len()).contains(edit),
+                    Action::Edit { edit, spans, .. } => {
+                        !spans.is_empty() && (1..=work.files.len()).contains(edit)
+                    }
                     Action::Create { destination, .. } => match destination {
                         None => work.draft.new_source.is_some(),
                         Some(_) => work.draft.name_source,
@@ -1404,6 +1407,7 @@ fn progress_notes_are_optional_on_all_actions_and_never_select_a_tool() {
     for json in [
         r#"{"test":true,"note":"Checking the updated draft."}"#,
         r#"{"finish":"Done","note":"Updated the callers."}"#,
+        r#"{"create":"fn helper() {}","finish":"Added the helper."}"#,
         r#"{"note":"Two settings conflict.","blocked":"Which value should win?"}"#,
     ] {
         assert!(serde_json::from_str::<Action>(json).is_ok());
@@ -1413,6 +1417,7 @@ fn progress_notes_are_optional_on_all_actions_and_never_select_a_tool() {
         r#"{"test":true,"note":"test","note":"retry"}"#,
         r#"{"test":true,"note":"test","command":"execute"}"#,
         r#"{"test":true,"note":"test","finish":"also finish"}"#,
+        r#"{"create":"fn helper() {}","finish":"first","summary":"second"}"#,
     ] {
         assert!(serde_json::from_str::<Action>(json).is_err());
     }
