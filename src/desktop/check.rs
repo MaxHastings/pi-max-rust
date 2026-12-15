@@ -214,9 +214,9 @@ impl Check {
                     .as_ref()
                     .is_some_and(proposal::Proposal::swift_with_tests)
                 {
-                    "swiftc -typecheck · per file with proposed test sources and any listed bridging header. No whole-module check or test execution."
+                    "swiftc -c · compile each file with proposed test sources and any listed bridging header. No whole-module check, linking or test execution."
                 } else {
-                    "swiftc -typecheck · one module, listed Swift files and any listed bridging header"
+                    "swiftc -c · compile one module with the listed Swift files and any listed bridging header. No linking or test execution."
                 };
                 json!({"suite":"swift","command":command})
             }
@@ -328,7 +328,7 @@ impl Check {
                     .arg(policy)
                     .arg(format!("{tools}/swiftc"))
                     .args([
-                        "-typecheck",
+                        "-c",
                         "-diagnostic-style",
                         "llvm",
                         "-Xfrontend",
@@ -345,19 +345,23 @@ impl Check {
                 if copy.swift_with_tests() {
                     cmd.args(["-j", "2"]);
                 } else {
-                    cmd.arg("-whole-module-optimization");
+                    cmd.arg("-whole-module-optimization")
+                        .arg("-o")
+                        .arg(scratch.join("Reviewed.o"));
                 }
                 if let Some(header) = copy.files.keys().find(|name| name.ends_with(".h")) {
-                    cmd.arg("-import-objc-header").arg(format!("./{header}"));
+                    cmd.arg("-import-objc-header").arg(project.join(header));
                 }
                 for file in copy.files.keys().filter(|name| name.ends_with(".swift")) {
-                    cmd.arg(format!("./{file}"));
+                    cmd.arg(project.join(file));
                 }
             }
         }
         let (mut reader, writer) = io::pipe()?;
+        // The Swift driver writes one object per primary file in its
+        // working directory. Keep all outputs away from the proposal.
         let child = cmd
-            .current_dir(&project)
+            .current_dir(if swift { &scratch } else { &project })
             .env("MACOSX_DEPLOYMENT_TARGET", "26.0")
             .env(
                 "SDKROOT",
@@ -507,11 +511,14 @@ pub(super) struct CheckedInputs {
 }
 
 impl CheckedInputs {
+    // Legacy records cover type checking alone. The command in the
+    // current receipt identifies the stronger compilation check.
+    pub(super) const SWIFT: &'static str = "Swift check";
     pub(super) const PROJECT: &'static str = "Project tests";
 
     pub fn label(&self) -> &'static str {
         if self.swift {
-            "Swift type check"
+            Self::SWIFT
         } else if self.library_only {
             "Library only"
         } else {
@@ -605,7 +612,7 @@ impl Run {
         }
         let mut output = self.output.lock().unwrap();
         let tool = if self.swift {
-            "Swift type check"
+            "Swift compilation"
         } else {
             "Cargo"
         };
@@ -642,7 +649,7 @@ impl Run {
                     warning = review.check_warning();
                 }
                 if self.swift {
-                    format!("Swift type check on a copy with the proposal for {}. No linking, app launch or tests. Working files may differ.",copy.file)
+                    format!("Swift compilation on a copy with the proposal for {}. No linking, app launch or tests. Working files may differ.",copy.file)
                 } else {
                     format!("Cargo ran on a copy with the proposal for {}. Working files may differ. Coverage is unknown.", copy.file)
                 }
@@ -979,7 +986,7 @@ mod tests {
             );
             assert_eq!(
                 saved["swiftCheck"],
-                "Swift type check · Compiler exited successfully"
+                "Swift check · Compiler exited successfully"
             );
             let compare = |kind| {
                 open().compare_inputs(
@@ -1125,6 +1132,15 @@ mod tests {
         };
         let details = prepare().consent();
         assert_eq!(details["suite"], "swift");
+        assert!(details["command"]
+            .as_str()
+            .unwrap()
+            .starts_with("swiftc -c "));
+        let mut old = details.clone();
+        old["command"] = json!(
+            "swiftc -typecheck · one module, listed Swift files and any listed bridging header"
+        );
+        assert!(matches!(Run::start(prepare(), &old), Err(e) if e.contains("changed")));
         assert_eq!(
             details["inputs"],
             "UI/Other.swift\nUI/Screen.swift\nUI/Shared.h"

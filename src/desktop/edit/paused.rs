@@ -207,7 +207,10 @@ fn project(root: &Path) -> Result<(u64, u64), String> {
 }
 
 fn label(value: &str) -> Result<&'static str, String> {
-    [CheckedInputs::PROJECT, "Library only", "Swift type check"]
+    if value == "Swift type check" {
+        return Ok(CheckedInputs::SWIFT);
+    }
+    [CheckedInputs::PROJECT, "Library only", CheckedInputs::SWIFT]
         .into_iter()
         .find(|s| *s == value)
         .ok_or_else(|| INVALID.into())
@@ -890,6 +893,13 @@ mod tests {
             .unwrap()["files"],
             "a"
         );
+    }
+
+    #[test]
+    fn earlier_swift_failures_keep_their_reminder_until_a_new_check() {
+        assert_eq!(label("Swift type check").unwrap(), CheckedInputs::SWIFT);
+        assert_eq!(label(CheckedInputs::SWIFT).unwrap(), CheckedInputs::SWIFT);
+        assert!(label("Unknown check").is_err());
     }
 
     #[test]

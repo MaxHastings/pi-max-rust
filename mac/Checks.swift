@@ -153,7 +153,7 @@ struct CheckSheet: View {
                 if update["swiftStarted"] == "yes" {
                     firstReceipt = receipt(update, preview, .now)
                     cargo = update
-                    current = ["status":"Starting Swift type check…"]
+                    current = ["status":"Starting Swift compilation…"]
                     continue
                 }
                 current = update
@@ -190,14 +190,14 @@ struct CheckSheet: View {
 
     private var startLabel: String {
         if paired { return "Keep copies and run both" }
-        if swiftCheck { return "Keep copy and type-check" }
+        if swiftCheck { return "Keep copy and compile" }
         if proposal { return "Keep copy and run tests" }
         return details["suite"] == "project" ? "Run project tests" : "Run library tests"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(paired ? "Check Rust and Swift drafts" : swiftCheck ? "Type-check a proposal copy" : proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
+            Text(paired ? "Check Rust and Swift drafts" : swiftCheck ? "Compile a proposal copy" : proposal ? "Test a proposal copy" : "Local Cargo tests").font(.title2.bold())
             if result.isEmpty && !running && !swiftCheck {
                 Picker("Tests", selection: suite) {
                     Text("Library only").tag("library")
@@ -233,7 +233,7 @@ struct CheckSheet: View {
                 if paired {
                     if let swiftDetails {
                         Text(verbatim: swiftDetails["command"] ?? "").font(.body.monospaced()).textSelection(.enabled)
-                        Text("Run Cargo once, then type-check Swift once, even if tests fail. Separate copies with the listed inputs. No linking or app launch.").fontWeight(.medium)
+                        Text("Run Cargo once, then compile Swift once, even if tests fail. Separate copies with the listed inputs. No linking or app launch.").fontWeight(.medium)
                         HStack(alignment: .top) {
                             inputs(details)
                             inputs(swiftDetails)

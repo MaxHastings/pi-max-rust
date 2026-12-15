@@ -751,7 +751,7 @@ failures outstanding. Each check clears its warning only after a successful
 rerun of the same suite. A library check cannot clear a failed project
 check. If a new check never starts, the previous result still applies.
 A revision starts a new review with no check results. Before a completed
-copy check, Apply names the missing test or Swift type-check result.
+copy check, Apply names the missing test or Swift compiler result.
 A local syntax parse does not count. Errors starting a check or losing
 its status cannot clear an earlier result. Warnings about a failed check
 or a syntax error take priority on the button.
@@ -765,7 +765,7 @@ in the current review only. A successful exit cannot establish coverage.
 
 **Check both** shows the Cargo suite and the Swift command with both
 input lists. **Keep copies and run both** approves one Cargo run followed
-by one Swift type check of the same proposal, even if tests fail. Each
+by one Swift compilation of the same proposal, even if tests fail. Each
 uses its own retained copy and sandbox as described below. Native checks
 both input sets again before each launch. Stop, a change in either set
 or losing the first check's status cancels the remaining launch.
@@ -781,14 +781,16 @@ the proposed file’s folder. Native checks the visible .swift files together
 with at most one visible .h file as the bridging header. If the proposal
 also changes Swift files directly inside that folder’s `tests` or `Tests`
 subfolder, Native includes just those proposed tests. In that case Swift
-type-checks each file with its peers visible. A standalone test can have its
+compiles each file with its peers visible. A standalone test can have its
 own entry point. This does not check whole-module constraints or run tests.
 Native reads up to 512 entries and 8 MiB of inputs. It skips hidden
 entries, avoids recursive scans and rejects linked inputs. No package
 resolution, custom build flags, linking or app launch are included.
 
-Review the file list. **Keep copy and type-check** rechecks the proposal
-and input digest before running Xcode’s Swift compiler. Use trusted inputs
+Review the file list. **Keep copy and compile** rechecks the proposal
+and input digest before running Xcode’s Swift compiler. It compiles to
+object files in scratch storage so it can also catch missing initializers.
+Old saved Swift checks may cover type checking alone. Use trusted inputs
 only. The compiler and macro helpers run together inside one deny-default
 macOS sandbox. Native turns off Swift’s nested subprocess sandbox inside
 that boundary because the two cannot nest. The tools can read the staged
@@ -804,7 +806,7 @@ same files with this excerpt and the unapproved drafts. Check the exact
 contents before sharing. For a different selection, use **Choose other
 lines**. **Prepare correction** starts with the first 16 lines for Swift.
 **Add later lines** extends that draft. Review the excerpt and the request
-separately before sending. A successful type check cannot establish
+separately before sending. A successful compilation cannot establish
 runtime behavior. After applying, verify the built app independently.
 
 ### Cargo proposals

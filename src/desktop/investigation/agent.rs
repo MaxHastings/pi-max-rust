@@ -43,7 +43,7 @@ Edit a file by replacing ranges from a current read. Example for file 2 version 
 {{"edit":2,"version":0,"spans":[{{"first":7,"last":8,"lines":["    example();","    return;"]}},{{"first":12,"last":12,"lines":[]}}]}}
 Use the file number and version shown with the read. Use absolute line numbers starting at 1, both ends inclusive, in ascending order without overlap. Only lines in current reads are editable. Use one string per replacement line with indentation. To insert, include an adjacent original line and repeat it in the replacement. A successful edit increments that file's version. Use refreshed reads for the new version when available. Request any missing lines.
 When the edit completes the task, add "summary":"what changed, why, and how to verify" inside that same edit object to submit for human review. Omit summary to inspect the diff or continue working. Submit existing drafts with {{"finish":"what changed, why, and how to verify"}}. Include tests where useful.
-On submission, request the most useful first check for the staged code by adding "check":"library" (Cargo library tests), "check":"project" (including integration tests) or "check":"swift" (Swift type-check). Example: {{"finish":"Changed the parser and added a regression test. Verify the boundary case.","check":"library"}}. This suggests a check for review. Only Native confirms which checks ran. For mixed Rust and Swift drafts explain what to check on both sides.
+On submission, request the most useful first check for the staged code by adding "check":"library" (Cargo library tests), "check":"project" (including integration tests) or "check":"swift" (Swift compilation). Example: {{"finish":"Changed the parser and added a regression test. Verify the boundary case.","check":"library"}}. This suggests a check for review. Only Native confirms which checks ran. For mixed Rust and Swift drafts explain what to check on both sides.
 If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep summary, finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
     )
 }
@@ -205,7 +205,7 @@ impl Work<'_> {
         let mut paths = self.changes.keys().map(|file| &self.files[file - 1].0);
         match check {
             RequestedCheck::Swift if paths.any(|path| path.ends_with(".swift")) => {
-                Some(("swift", "Swift type-check"))
+                Some(("swift", "Swift compilation"))
             }
             RequestedCheck::Library if paths.any(|path| path.ends_with(".rs")) => {
                 Some(("library", "Cargo library tests"))

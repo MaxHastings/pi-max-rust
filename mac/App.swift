@@ -171,7 +171,7 @@ private struct ReviewEditor: View {
     private var checkInputs: String {
         var parts = [String]()
         if let requestedCheck {
-            let name = requestedCheck == "swift" ? "Swift type-check" : requestedCheck == "project" ? "Cargo project tests" : "Cargo library tests"
+            let name = requestedCheck == "swift" ? "Swift compilation" : requestedCheck == "project" ? "Cargo project tests" : "Cargo library tests"
             parts.append("Qwen suggests \(name).")
         }
         if separateChecks || !swiftFile {
@@ -189,7 +189,7 @@ private struct ReviewEditor: View {
         if receipts.isEmpty { return "Earlier checks" }
         if !checkProblem.isEmpty || !receipts.allSatisfy(\.succeeded) { return "Check results" }
         if receipts.count == 2 { return "Both exited 0" }
-        return swiftResult != nil ? "Type-check passed" : "Cargo exited 0"
+        return swiftResult != nil ? "Swift compiled" : "Cargo exited 0"
     }
     @State private var checkProblem = ""
     @State var checkWarning: String?
@@ -247,7 +247,7 @@ private struct ReviewEditor: View {
         if checkWarning != nil { return "Apply with check warning" }
         if fields["diagnostic"] != nil { return "Apply despite syntax error" }
         if !checked {
-            return swiftFile ? "Apply without type-check result" : "Apply without test result"
+            return swiftFile ? "Apply without compiler result" : "Apply without test result"
         }
         return "Apply reviewed change"
     }
@@ -638,7 +638,7 @@ private struct ReviewEditor: View {
                     correction
                 } else {
                     if let requestedCheck {
-                        Text("Qwen suggests " + (requestedCheck == "swift" ? "a Swift type check." : requestedCheck == "project" ? "project tests." : "library tests."))
+                        Text("Qwen suggests " + (requestedCheck == "swift" ? "compiling the Swift files." : requestedCheck == "project" ? "project tests." : "library tests."))
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if paired {
