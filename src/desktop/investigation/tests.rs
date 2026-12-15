@@ -3327,6 +3327,37 @@ fn task_progress_counts_in_flight_requests_retries_and_time_without_restarting_t
 }
 
 #[test]
+fn confirmed_searches_stream_separately_from_the_savable_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let control = task.enable_steering(&scope).unwrap();
+    let mut calls = 0;
+    let (out, _) = task
+        .run(&prompt, &scope, |_, activity, _| {
+            calls += 1;
+            let mut progress = json!({});
+            control.progress(&mut progress);
+            assert!(!activity.contains("needle"));
+            if calls == 3 {
+                assert_eq!(progress["liveSearches"], r#"["needle",""]"#);
+            } else {
+                assert!(progress["liveSearches"].is_null());
+            }
+            Ok(match calls {
+            1 => r#"{"lookups":[["find","rejected"],["read",0,1]]}"#,
+            2 => r#"{"lookups":[["find","needle"],["read",1,1],["find","bad\u202e"]]}"#,
+            3 => r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
+            _ => FINISH,
+        }.into())
+        })
+        .unwrap();
+    assert!(!out["activity"].as_str().unwrap().contains("needle"));
+    assert!(out["liveSearches"].is_null());
+}
+
+#[test]
 fn live_diffs_only_follow_accepted_versions_and_disappear_on_undo() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

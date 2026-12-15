@@ -43,7 +43,9 @@ struct AssistantText: View {
 struct AgentActivity: View {
     let text: String
     let running: Bool
+    let searches: [String]
     @State private var collapsed = false
+    @State private var expandedSearches = Set<Int>()
 
     struct Step {
         let detail: String
@@ -51,6 +53,8 @@ struct AgentActivity: View {
         let draft: Bool
         let warning: Bool
         var repeats = 1
+        var terms: [String] = []
+        var longSearch: Bool { icon == "magnifyingglass" && detail.count > 100 }
 
         var emptySearch: Bool {
             detail == "Search · No lines returned" ||
@@ -84,14 +88,20 @@ struct AgentActivity: View {
         }
     }
 
-    static func steps(_ text: String, running: Bool) -> [Step] {
+    static func steps(_ text: String, running: Bool, searches: [String] = []) -> [Step] {
         var result = [Step]()
+        var terms = searches.makeIterator()
         for line in text.split(separator: "\n") {
-            let step = Step(line, running: running)
+            var step = Step(line, running: running)
+            if step.detail.hasPrefix("Search · "), let term = terms.next(), !term.isEmpty {
+                step.terms = [term]
+            }
             if let previous = result.last,
                step.icon == "magnifyingglass" || step.icon == "doc.text",
-               (step.emptySearch && previous.emptySearch) || previous.detail.utf8.elementsEqual(step.detail.utf8) {
+               (step.emptySearch && previous.emptySearch) ||
+               (previous.terms.last == step.terms.last && previous.detail.utf8.elementsEqual(step.detail.utf8)) {
                 result[result.count - 1].repeats += 1
+                result[result.count - 1].terms += step.terms
             } else {
                 result.append(step)
             }
@@ -99,9 +109,9 @@ struct AgentActivity: View {
         return result
     }
 
-    private func row(_ step: Step) -> some View {
+    private func row(_ step: Step, at index: Int) -> some View {
         let pieces = step.detail.components(separatedBy: " · ")
-        let label = pieces.first ?? step.detail
+        let label = step.terms.last.map { "Search “\($0)”" } ?? pieces.first ?? step.detail
         let detail = pieces.dropFirst().joined(separator: " · ")
         let color = step.warning ? Color.orange : step.draft ? Color.accentColor : Color.secondary
         let title = Text(verbatim: label).fontWeight(step.draft ? .semibold : .regular)
@@ -112,16 +122,28 @@ struct AgentActivity: View {
             Image(systemName: step.icon).frame(width: 16).foregroundStyle(color)
                 .accessibilityHidden(true)
             Text("\(title)\(tail)")
+                .lineLimit(step.longSearch && !expandedSearches.contains(index) ? 2 : nil)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if step.repeats > 1 {
                 Text("×\(step.repeats)").monospacedDigit().foregroundStyle(.secondary)
-                    .help("Consecutive lookups with the same visible result.")
+                    .help(step.terms.isEmpty ? "Consecutive lookups with the same visible result." : step.terms.joined(separator: "\n"))
+            }
+            if step.longSearch {
+                let open = expandedSearches.contains(index)
+                Button {
+                    if open { expandedSearches.remove(index) }
+                    else { expandedSearches.insert(index) }
+                } label: {
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                        .frame(width: 22, height: 18).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel(open ? "Collapse search results" : "Show all search results")
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     var body: some View {
-        let steps = Self.steps(text, running: running)
+        let steps = Self.steps(text, running: running, searches: searches)
         VStack(alignment: .leading, spacing: 9) {
             if steps.count > 4 {
                 Button {
@@ -135,7 +157,7 @@ struct AgentActivity: View {
             }
             ForEach(steps.indices, id: \.self) { index in
                 let step = steps[index]
-                if !collapsed || step.warning || step.draft || step.icon == "testtube.2" { row(step) }
+                if !collapsed || step.warning || step.draft || step.icon == "testtube.2" { row(step, at: index) }
             }
         }.font(.system(size: 13)).padding(.vertical, 3)
     }

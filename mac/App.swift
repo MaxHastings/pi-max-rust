@@ -59,6 +59,8 @@ private struct Turn: Identifiable {
     var editedGoal: String?
     var plainChat = false
     var activity = ""
+    // Local display only. Never include in localTranscript or discussion.
+    var searches: [String] = []
     var unsentGuidance = ""
     var shared = ""
     var excerpts: [InvestigationExcerpt] = []
@@ -1367,7 +1369,10 @@ private struct Workspace: View {
                     phase = progress["phase"] ?? phase
                     if progress["taskScope"] == scope {
                         if let changes = progress["liveDrafts"] { liveDrafts = LiveDraft.decode(changes) }
-                        taskProgress = progress.filter { !["delta", "evidence", "phase", "liveDrafts"].contains($0.key) }
+                        if let raw = progress["liveSearches"], let searches = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
+                            turns[index].searches += searches
+                        }
+                        taskProgress = progress.filter { !["delta", "evidence", "phase", "liveDrafts", "liveSearches"].contains($0.key) }
                     }
                     if scope.isEmpty { turns[index].response += progress["delta"] ?? "" }
                     else {
@@ -1649,7 +1654,7 @@ private struct Workspace: View {
                                         }
                                     }
                                     if !turn.activity.isEmpty {
-                                        AgentActivity(text: turn.activity, running: active)
+                                        AgentActivity(text: turn.activity, running: active, searches: turn.searches)
                                     }
                                     if active && !liveDrafts.isEmpty {
                                         LiveChanges(drafts: liveDrafts)

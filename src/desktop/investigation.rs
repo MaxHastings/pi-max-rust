@@ -1037,7 +1037,7 @@ Start by reading or searching for the behavior the user describes. Follow it thr
                 }
             };
         // Activity describes only rows prepared for this request. Search
-        // terms may quote source and belong only in the detailed prompt.
+        // terms may quote source. Never add them to the savable summary.
         let returned = &evidence.excerpts[first_excerpt..];
         for excerpt in returned {
             let count = excerpt.preview.lines().count();

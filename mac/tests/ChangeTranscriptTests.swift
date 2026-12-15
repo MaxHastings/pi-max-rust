@@ -52,6 +52,14 @@ struct ChangeTranscriptTests {
         let grouped = AgentActivity.steps(trace, running: true)
         precondition(grouped.count == 3 && grouped.map(\.repeats) == [2, 1, 1])
         let empty = "Search · No lines returned"
+        let phrases = ["needle", "thread · 1", "🧵"]
+        let distinct = AgentActivity.steps(trace, running: true, searches: phrases)
+        precondition(distinct.count == 4 && distinct.flatMap(\.terms) == phrases)
+        let consecutive = AgentActivity.steps(empty + "\n" + empty, running: true, searches: phrases)
+        precondition(consecutive.count == 1 && consecutive[0].terms == Array(phrases.prefix(2)))
+        let paths = String(repeating: " · src/handler.rs · 3 lines", count: 8)
+        precondition(AgentActivity.Step(Substring("Search" + paths)).longSearch)
+        precondition(!AgentActivity.Step(Substring("Edit rejected" + paths)).longSearch)
         let repeated = empty + " · Already in context · 0 new lines"
         let events = ["Task 1 of 24 · " + empty, repeated, empty, "Search · a.rs · 2 lines",
                       empty, "Staged b.rs · version 1", repeated, empty,

@@ -859,14 +859,21 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             if !matches!(action, Some(Action::Lookup { .. } | Action::Lookups { .. })) {
                 work.empty_rounds = 0;
             }
+            let mut look_up = |actions: &[Vec<Value>]| -> Result<_, String> {
+                let summary = work.lookups(actions)?;
+                if let Some(control) = &self.steering {
+                    control.searches(actions);
+                }
+                Ok((summary, None))
+            };
             let (message, mut finish) = match action {
                 Some(Action::Lookup { lookup, note }) => {
                     update = note;
-                    (work.lookups(&[lookup])?, None)
+                    look_up(&[lookup])?
                 }
                 Some(Action::Lookups { lookups, note }) => {
                     update = note;
-                    (work.lookups(&lookups)?, None)
+                    look_up(&lookups)?
                 }
                 Some(Action::Edit {
                     edit,

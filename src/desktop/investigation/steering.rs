@@ -21,6 +21,7 @@ struct Updates {
     budget: Option<(Instant, usize)>,
     testing: Option<(Instant, &'static str)>,
     drafts: Option<String>,
+    searches: Vec<String>,
 }
 
 enum State {
@@ -85,6 +86,22 @@ impl Steering {
         }
     }
 
+    // Search literals may quote source. Stream them separately from the
+    // activity text used for saves, plans and follow-up conversations.
+    pub(super) fn searches(&self, actions: &[Vec<Value>]) {
+        if let Ok(mut updates) = self.updates.lock() {
+            for action in actions {
+                if let Some(super::Query::Find(term, _)) = super::query(action) {
+                    updates.searches.push(if displayable(term) {
+                        term.into()
+                    } else {
+                        String::new()
+                    });
+                }
+            }
+        }
+    }
+
     pub(in crate::desktop) fn progress(&self, output: &mut Value) {
         let Ok(state) = self.state.lock() else { return };
         if matches!(*state, State::Stopped) {
@@ -107,6 +124,10 @@ impl Steering {
             }
             if let Some(drafts) = updates.drafts.take() {
                 output["liveDrafts"] = Value::String(drafts);
+            }
+            if !updates.searches.is_empty() {
+                output["liveSearches"] =
+                    json!(json!(std::mem::take(&mut updates.searches)).to_string());
             }
         }
         match &*state {

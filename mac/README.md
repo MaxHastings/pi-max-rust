@@ -37,7 +37,12 @@ model statements. They never authorize a change or prove a check passed.
 Within a task, Qwen can see its last three updates again when there is
 room after current evidence. This helps it track unfinished work without
 losing source lines. These reminders expire with the task.
-Repeated lookups with identical summaries share a row and a count.
+During iterative tasks the thread also shows what Qwen searched for.
+Consecutive empty searches share a row showing the latest phrase.
+Hover over the count for the other phrases. Expand a long search to
+see its full list of paths and counts. These labels stay in memory
+and are omitted from saved activity. The same text can still appear
+in code, model messages or the detailed request.
 Draft line counts compare the current version with the original file.
 When an edit arrives, expand **Draft** below the activity to inspect
 the current diff while work continues. It follows the most recent edit.
@@ -403,7 +408,7 @@ matching files and reports matching file numbers, counts and first line
 numbers when they fit. Qwen can narrow the same literal search to one
 file. A location without source cannot support a proposal. Only direct
 reads of current lines can extend an iterative edit. Search
-phrases and source lines stay out of this summary. Expand Latest investigation
+phrases and source lines stay out of the saved activity summary. Expand Latest investigation
 request to see the evidence prepared for the most recent call, including
 after a stop or failure. Delivery of an interrupted call is uncertain. Results can
 be incomplete and citations can be wrong. The next question starts fresh.
