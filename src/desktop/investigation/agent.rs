@@ -1109,16 +1109,36 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         // If a resumed task was interrupted before changing anything,
         // return to the retired review with its correction and checks.
         // A copy of the starting bytes isn't a new proposal.
-        if work.changes.is_empty() || (interruption.is_some() && work.matches(&self.previous)) {
+        if work.changes.is_empty() {
             return Err(interruption.unwrap_or_else(|| "No changes were staged.".into()));
         }
+        let retired = interruption
+            .as_ref()
+            .filter(|_| work.matches(&self.previous));
         let mut review = work.finish(finish.as_deref(), &guidance)?;
         review.interrupted = interruption.is_some();
         self.prepare_review(&mut review);
-        let (test_status, tested) = tests
+        let (test_status, tested, logs) = tests
             .map(|tests| tests.finish(&mut review))
             .unwrap_or_default();
+        if let Some(error) = retired {
+            if logs.is_empty() {
+                return Err(error.clone());
+            }
+            // A check can finish before the next model request fails.
+            // Return only its matching local evidence. The original review
+            // stays retired and its correction stays editable.
+            activity.push_str(&test_status);
+            return Ok((
+                json!({"error":error,"activity":activity,"evidence":evidence,
+                                "taskChecks":json!(logs).to_string()}),
+                None,
+            ));
+        }
         let mut fields = review.fields();
+        if !logs.is_empty() {
+            fields["taskChecks"] = json!(json!(logs).to_string());
+        }
         if !test_status.is_empty() {
             fields["taskCheck"] = json!(test_status);
             activity.push_str(&format!("{test_status}\n"));

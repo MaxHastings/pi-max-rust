@@ -184,8 +184,12 @@ private struct ReviewEditor: View {
     @State private var cargoResult: CheckReceipt?
     @State private var swiftResult: CheckReceipt?
     private var receipts: [CheckReceipt] { [cargoResult, swiftResult].compactMap { $0 } }
+    private var taskChecks: [TaskCheck] {
+        TaskCheck.decode(fields["taskChecks"]).filter { ($0.swift ? swiftResult : cargoResult) == nil }
+    }
     private var checkTitle: String {
         if section == "checks" { return "Back to diff" }
+        if !taskChecks.isEmpty { return "Check results" }
         if receipts.isEmpty { return "Earlier checks" }
         if !checkProblem.isEmpty || !receipts.allSatisfy(\.succeeded) { return "Check results" }
         if receipts.count == 2 { return "Both exited 0" }
@@ -254,7 +258,7 @@ private struct ReviewEditor: View {
 
     var body: some View {
         content.onAppear {
-            if failure != nil { section = "details" }
+            if failure != nil { section = taskChecks.isEmpty ? "details" : "checks" }
         }.onChange(of: quit.request) {
             if pausing != nil { return }
             if testing != nil || replacing || editingLocally || reviewingTaskFiles || outbound != nil {
@@ -374,7 +378,7 @@ private struct ReviewEditor: View {
     @State private var requestingFix = false
     @State private var advancedFix = false
     private var correcting: Bool { requestingFix || failure != nil || !note.isEmpty || !checkExcerpt.isEmpty }
-    private var hasCheckDetails: Bool { !receipts.isEmpty || !checkProblem.isEmpty || fields["history"]?.isEmpty == false }
+    private var hasCheckDetails: Bool { !taskChecks.isEmpty || !receipts.isEmpty || !checkProblem.isEmpty || fields["history"]?.isEmpty == false }
     private var canSend: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var fileName: String { shown["draftPath"] ?? shown["path"] ?? "" }
 
@@ -472,6 +476,25 @@ private struct ReviewEditor: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if section == "checks" {
                         detail("Check problem", checkProblem)
+                        ForEach(taskChecks, id: \.swift) { check in
+                            detail(check.status, check.command)
+                            if !check.repair.isEmpty && !local {
+                                detail("Failure excerpt · untrusted", check.repair)
+                                if modelConfigured && checkExcerpt.isEmpty {
+                                    Button(check.swift ? "Review Swift fix…" : "Review Cargo fix…") {
+                                        if note.isEmpty { note = "Please fix the failed proposal check." }
+                                        checkExcerpt = check.repair
+                                        problem = ""
+                                        replacing = true
+                                    }.help("Preview the task, current drafts and this excerpt. Nothing is sent yet.")
+                                }
+                            }
+                            DisclosureGroup(check.partial ? "Partial local output" : "Local output") {
+                                Text(verbatim: check.scratch + "\n" + check.output)
+                                    .font(.callout.monospaced()).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(.bottom, 8)
+                        }
                         ForEach(receipts, id: \.swift) { check in
                             detail(check.swift ? "Swift on a copy" : "Cargo on a copy", check.record)
                             DisclosureGroup(check.swift ? "Swift output" : "Cargo output") {
@@ -1110,6 +1133,7 @@ private struct Workspace: View {
         }
         if apply {
             var input = review.fields
+            input["taskChecks"] = nil
             input["op"] = "apply"
             if input["companions"] != nil {
                 input["approveAll"] = "yes"
@@ -1285,10 +1309,12 @@ private struct Workspace: View {
         request = nil
     }
 
-    private func recoverCorrection(_ index: Int) {
+    private func recoverCorrection(_ index: Int, checks: String? = nil) {
         guard let prior = revising else { return }
         revising = nil
-        change = ChangeReview(fields: prior.fields, index: prior.index, retry: index, retryNote: prior.retryNote, retryIndex: prior.retryIndex, diffOnly: prior.diffOnly)
+        var fields = prior.fields
+        if let checks { fields["taskChecks"] = checks }
+        change = ChangeReview(fields: fields, index: prior.index, retry: index, retryNote: prior.retryNote, retryIndex: prior.retryIndex, diffOnly: prior.diffOnly)
     }
 
     private func stopReply() {
@@ -1382,7 +1408,7 @@ private struct Workspace: View {
                 }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
-                recoverCorrection(index)
+                recoverCorrection(index, checks: result["taskChecks"])
             } else if let diff = result["diff"] {
                 revising = nil
                 turns[index].proposalLabel = result["proposalLabel"]

@@ -4,6 +4,10 @@ import SwiftUI
 @main
 struct ChangeTranscriptTests {
     @MainActor static func main() {
+        let log = TaskCheck.decode(#"[{"swift":false,"command":"cargo test","status":"Failed","output":"log\n\"quoted\"","scratch":"copy","partial":true,"repair":"excerpt"}]"#)
+        precondition(log.count == 1 && !log[0].swift && log[0].partial)
+        precondition(log[0].output == "log\n\"quoted\"" && log[0].repair == "excerpt")
+        precondition(TaskCheck.decode(nil).isEmpty && TaskCheck.decode("[{}]").isEmpty)
         precondition(TaskClock.remaining([:]) == nil)
         var progress = ["turnsLeft":"1", "secondsLeft":"61"]
         precondition(TaskClock.remaining(progress) == "1 turn left · 1:01")

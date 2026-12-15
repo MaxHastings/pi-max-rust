@@ -10,6 +10,7 @@ struct Grant {
     digest: String,
     swift: Vec<String>,
     last: Option<CheckedInputs>,
+    receipt: Value,
     status: String,
 }
 
@@ -116,6 +117,7 @@ impl TaskTests {
                 digest,
                 swift: paths,
                 last: None,
+                receipt: Value::Null,
                 status: String::new(),
             });
             Ok(())
@@ -299,6 +301,18 @@ impl TaskTests {
                 grant.status.push_str(" · ");
                 grant.status.push_str(summary);
             }
+            // Keep this local. A second failure can be reviewed and
+            // explicitly attached to a new request, never sent here.
+            let repair = result["repairExcerpt"].as_str().unwrap_or_default();
+            let command = approved["command"].as_str().unwrap_or_default();
+            grant.receipt = json!({
+                "swift": !grant.swift.is_empty(), "command": command,
+                "status": grant.status, "output": result["output"], "scratch":result["scratch"],
+                "partial": result["partial"] == "true",
+                "repair": if success || repair.is_empty() { String::new() } else {
+                    format!("{command}\n{tool} failed or was interrupted.\n{repair}")
+                }
+            });
             self.status.push_str(&grant.status);
             self.status.push('\n');
             failed |= !success;
@@ -333,7 +347,11 @@ impl TaskTests {
         self.outcome = "A check was unavailable. Do not assume it passed.";
     }
 
-    pub(in crate::desktop) fn finish(self, review: &mut super::Review) -> (String, bool) {
+    pub(in crate::desktop) fn finish(
+        self,
+        review: &mut super::Review,
+    ) -> (String, bool, Vec<Value>) {
+        let mut logs = Vec::new();
         let all = review.replacements(false).and_then(|mut changes| {
             if review.separate_checks() {
                 changes.extend(review.replacements(true)?);
@@ -374,6 +392,7 @@ impl TaskTests {
             current &= matches;
             if matches {
                 receipts.push(grant.status);
+                logs.push(grant.receipt);
                 verified.push(last);
             } else if !last.success {
                 prior.push(last.label());
@@ -384,13 +403,13 @@ impl TaskTests {
             review.record_task_check(last);
         }
         if current && !receipts.is_empty() {
-            (receipts.join("\n"), true)
+            (receipts.join("\n"), true, logs)
         } else {
             if self.attempts == 0 {
-                return (self.status, false);
+                return (self.status, false, logs);
             }
             receipts.push("Checks incomplete · Run checks on the current draft.".into());
-            (receipts.join("\n"), false)
+            (receipts.join("\n"), false, logs)
         }
     }
 }
@@ -410,6 +429,7 @@ mod tests {
                 digest: String::new(),
                 swift: Vec::new(),
                 last: None,
+                receipt: Value::Null,
                 status: String::new(),
             }],
             approved: false,
@@ -488,6 +508,7 @@ mod tests {
             digest: String::new(),
             swift: vec![swift.path.into()],
             last: None,
+            receipt: Value::Null,
             status: String::new(),
         });
         assert!(tests.covers(&[rust, swift]));
@@ -639,7 +660,9 @@ mod tests {
             .unwrap();
         assert!(run(&mut checks, &fixed).is_none());
         assert!(!checks.available());
-        let (status, current) = checks.finish(&mut fixed);
+        let (status, current, logs) = checks.finish(&mut fixed);
+        assert_eq!(logs.len(), 2);
+        assert!(logs.iter().all(|r| r["repair"] == ""));
         assert!(
             current && status.matches("Exited successfully").count() == 2,
             "{status}"
@@ -658,7 +681,14 @@ mod tests {
         let feedback = run(&mut partial, &broken).unwrap();
         assert!(feedback.contains("bounds") && feedback.contains("unavailable"));
         let mut original = broken;
-        let (status, checked) = partial.finish(&mut original);
+        let (status, checked, logs) = partial.finish(&mut original);
+        assert_eq!(logs.len(), 1);
+        let repair = logs[0]["repair"].as_str().unwrap();
+        assert!(
+            repair.len() <= 2400
+                && repair.contains("bounds")
+                && !repair.contains(home.to_str().unwrap())
+        );
         assert!(
             !checked
                 && status.contains("Cargo on draft copy · Failed")

@@ -4805,6 +4805,65 @@ fn identical_replacement_during_repair_keeps_the_version_and_rejects_its_summary
 }
 
 #[test]
+#[ignore = "requires a local Swift compiler and retains the sandbox copy"]
+fn interrupted_retry_keeps_the_matching_failure_without_reviving_the_old_draft() {
+    use crate::desktop::edit::Edit;
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+    let scratch = std::path::PathBuf::from(std::env::var_os("PI_MAX_CHECK_FIXTURES").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(scratch.starts_with(&home) && scratch != home);
+    let dir = tempfile::tempdir_in(scratch).unwrap();
+    let root = dir.path();
+    fs::write(root.join("Title.swift"), "// original\n").unwrap();
+    let prior = Edit::open(root, "Title.swift", "goal", "", "")
+        .unwrap()
+        .review(
+            &json!({"first":1,"last":1,"lines":["struct Title { let label: Int; init() {} }"]})
+                .to_string(),
+        )
+        .unwrap();
+    let mut snapshot = Snapshot::read(root, ".", "swift", None).unwrap();
+    snapshot.purpose = Purpose::Task;
+    let mut details = snapshot.preview_mode("goal", "", true).unwrap();
+    let mut task = Pending::new(
+        snapshot,
+        Evidence::default(),
+        &mut details,
+        root.into(),
+        "goal",
+        "",
+        String::new(),
+    );
+    task.previous = Some(prior.proposed_hashes());
+    task.resume(&prior, &mut details).unwrap();
+    let scope = details["draftScope"].as_str().unwrap();
+    let mut prompt = details["prompt"].as_str().unwrap().to_owned();
+    let preview = task.preview_tests(&home, scope, "swift").unwrap();
+    task.choose_tests(preview["testGrant"].as_str().unwrap(), scope, &mut prompt)
+        .unwrap();
+    task.enable_steering(scope).unwrap();
+    let mut actions = [LOOK, r#"{"test":true}"#].into_iter();
+    let (fields, next) = task
+        .run(&prompt, scope, |_, _, _| {
+            actions
+                .next()
+                .map(String::from)
+                .ok_or_else(|| "interrupted".into())
+        })
+        .unwrap();
+    assert!(next.is_none() && fields["review"].is_null() && fields["error"] == "interrupted");
+    let logs: Value = serde_json::from_str(fields["taskChecks"].as_str().unwrap()).unwrap();
+    assert!(logs[0]["repair"].as_str().unwrap().contains("label"));
+    assert_eq!(
+        fs::read_to_string(root.join("Title.swift")).unwrap(),
+        "// original\n"
+    );
+}
+
+#[test]
 fn a_failed_draft_retry_distinguishes_actual_checks_from_pasted_or_inherited_claims() {
     use crate::desktop::check::CheckedInputs;
     let dir = tempfile::tempdir().unwrap();

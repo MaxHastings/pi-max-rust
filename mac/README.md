@@ -158,6 +158,13 @@ draft or changed input invalidates the corresponding result. An earlier
 failure stays unresolved until a matching recheck. An exit code alone
 cannot establish test coverage or app behavior.
 
+Open **Check results** to see the commands and local output for the
+reviewed drafts. After a failed recheck, **Review Cargo fix** or
+**Review Swift fix** previews the task, drafts and failure excerpt
+without another local run. Inspect the excerpt before sending it.
+The raw log is available during the open review. Saved conversations
+keep the summary, excluding the raw log.
+
 ## Saving and continuing conversations
 
 Use **New thread** (⌘N) to work on a separate question or task in the

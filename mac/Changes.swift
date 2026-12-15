@@ -141,6 +141,22 @@ struct AgentActivity: View {
     }
 }
 
+// Lives only in the open review. Saving a conversation keeps the summary.
+struct TaskCheck: Decodable {
+    let swift: Bool
+    let command: String
+    let status: String
+    let output: String
+    let scratch: String
+    let partial: Bool
+    let repair: String
+
+    static func decode(_ raw: String?) -> [TaskCheck] {
+        guard let raw else { return [] }
+        return (try? JSONDecoder().decode([TaskCheck].self, from: Data(raw.utf8))) ?? []
+    }
+}
+
 // The deadline limits new requests. A reply already in progress can
 // still finish, even when the server takes longer than the task budget.
 enum TaskClock {
