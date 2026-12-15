@@ -1,5 +1,6 @@
 //! Single-window Mac bridge. Only Send consumes the immutable preview.
 //! The endpoint and model are pinned at packaging time. No token in the bundle.
+mod changes;
 mod check;
 mod direction;
 mod edit;
@@ -256,6 +257,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if state.refining && !matches!(op, "send" | "cancel") {
         return Err("Finish reviewing the direction request first.".into());
+    }
+    if matches!(op, "git_status" | "git_staged" | "git_unstaged") {
+        state.require_idle()?;
+        let root = std::path::Path::new(field("root")?);
+        state.verify_project(root)?;
+        let result = changes::read(root, input)?;
+        state.verify_project(root)?;
+        return Ok(result);
     }
     if op == "objective" {
         state.require_idle()?;

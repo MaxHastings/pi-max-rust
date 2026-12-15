@@ -1,0 +1,9 @@
+(version 1)
+(deny default)
+(allow process-exec (literal (param "GIT")))
+(allow sysctl-read)
+(allow file-read* file-map-executable
+    (subpath "/System/Library") (subpath "/usr/lib")
+    (literal (param "GIT") "/" "/dev/null" "/dev/random" "/dev/urandom"))
+(allow file-read* (subpath (param "PROJECT")))
+(allow file-write* (literal "/dev/null"))

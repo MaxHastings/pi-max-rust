@@ -588,6 +588,7 @@ private struct Workspace: View {
         return turns.reversed().flatMap(\.excerpts).filter { seen.insert($0.id).inserted }
     }
     @State private var browsing = false
+    @State private var showingChanges = false
     @State private var localFile: String?
     @State private var recentFiles: [String] = []
     @State private var unfinishedSave = false
@@ -1567,6 +1568,7 @@ private struct Workspace: View {
                 Group {
                     Text(URL(fileURLWithPath: root).lastPathComponent).font(.headline).lineLimit(2)
                     Text(root).foregroundStyle(.secondary).font(.caption).lineLimit(2).truncationMode(.middle).help(root).textSelection(.enabled)
+                    Button("Working changes…", systemImage: "plusminus.square") { showingChanges = true }
                     Divider()
                     HStack {
                         Text("Direction").font(.headline)
@@ -1716,6 +1718,7 @@ private struct Workspace: View {
                 }
             }
         }
+        .sheet(isPresented: $showingChanges) { WorkingChanges(root: root) }
         .sheet(isPresented: $editingObjectives) {
             if let goals {
                 ObjectivesEditor(root: root, record: directionRecord, draft: goals, saved: acceptDirection)

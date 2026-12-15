@@ -149,6 +149,25 @@ authority over current files. No live sessions, edit permissions, command
 grants or provider credentials are restored. Use a paused review for
 a pending proposal or a plan with comparisons for verified writes.
 
+## Working changes
+
+Choose **Working changes** under the project name, then **Read changes**
+to run local Git status. This view includes work from other threads and
+tools. Git can read private project files and history. Nothing here is sent
+to the model, saved in the thread, staged or applied.
+
+Select **Staged** for a file to compare the index with HEAD or **Unstaged**
+to compare the working file with the index. Each click runs a fresh literal
+path diff. The list is a snapshot. **Refresh changes** replaces it and
+clears the comparison. Closing drops both. Untracked items and conflicts
+show names only. Renames appear as separate paths. Submodules are skipped.
+
+Requires Xcode Git and a regular checkout with a .git directory at the
+selected root. Linked worktrees are unsupported. The read-only sandbox
+blocks external commands and network access. A required filter, non-UTF-8
+output, control characters in a name, a result over 512 KiB or a command
+taking more than six seconds can prevent a comparison. No unsandboxed retry.
+
 ## Finding and opening files
 
 Press **⌘P** or choose **Find files** beside the thread number. Enter an
