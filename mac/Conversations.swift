@@ -40,6 +40,39 @@ private struct LocalConversation: Encodable {
     let retryTurn: Int?
 }
 
+private struct RetryOptions: View {
+    let retryTasks: [SavedTask?]
+    let candidates: [Int]
+    @Binding var retryChoice: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if candidates.count == 1, let index = candidates.first, let retry = retryTasks[index] {
+                Toggle(retry.isSuggestion ? "Remember suggestion and input paths for review" : "Remember task wording and input paths for retry",
+                       isOn: Binding(get: { retryChoice == index }, set: { retryChoice = $0 ? index : nil }))
+            } else if candidates.count > 1 {
+                Picker("Remember for later", selection: $retryChoice) {
+                    Text("Transcript only").tag(Int?.none)
+                    ForEach(candidates, id: \.self) { index in
+                        if let task = retryTasks[index] {
+                            let kind = task.isSuggestion ? "Suggestion" : "Task"
+                            let focus = task.goal.components(separatedBy: "\n\nImmediate objective\n").last ?? task.goal
+                            let title = focus.prefix(while: { !$0.isNewline }).prefix(36)
+                            Text(verbatim: "Turn \(index + 1) · \(kind) · \(title)").tag(Optional(index))
+                        }
+                    }
+                }
+            }
+            if let index = retryChoice, candidates.contains(index), let retry = retryTasks[index] {
+                ScrollView {
+                    Text(verbatim: retry.goal + "\n\n" + retry.inputSummary)
+                        .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 78).id(index)
+            }
+        }
+    }
+}
+
 struct LeaveProject: Identifiable {
     struct Thread: Identifiable {
         let id: String
@@ -47,6 +80,9 @@ struct LeaveProject: Identifiable {
         let title: String?
         let turns: [String]
         let draft: String
+        let retryTasks: [SavedTask?]
+
+        var candidates: [Int] { retryTasks.indices.filter { retryTasks[$0] != nil } }
     }
 
     let id = UUID()
@@ -67,6 +103,7 @@ struct SaveBeforeLeaving: View {
     @State private var savedDirection = false
     @State private var selected: Set<String> = []
     @State private var titles: [String: String] = [:]
+    @State private var retryChoices: [String: Int] = [:]
     @State private var history: Fields = [:]
     @State private var problem = ""
     @State private var date = Date.now.formatted(date: .abbreviated, time: .shortened)
@@ -86,8 +123,10 @@ struct SaveBeforeLeaving: View {
             savedDirection = true
         }
         if !selected.isEmpty {
-            let entries = request.threads.filter { selected.contains($0.id) }.map {
-                LocalConversation(title: title($0), turns: $0.turns, draft: $0.draft, retry: nil, retryTurn: nil)
+            let entries = request.threads.filter { selected.contains($0.id) }.map { thread in
+                let index = retryChoices[thread.id]
+                return LocalConversation(title: title(thread), turns: thread.turns, draft: thread.draft,
+                                         retry: index.flatMap { thread.retryTasks[$0] }, retryTurn: index)
             }
             guard let version = history["historyRevision"],
                   let data = try? JSONEncoder().encode(entries) else {
@@ -113,7 +152,7 @@ struct SaveBeforeLeaving: View {
                 Text(verbatim: "Opening " + destination).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             }
             if !request.threads.isEmpty {
-                Text("Selected threads save the text shown below, unencrypted on this Mac in Project conversations. Check for private text. Attachments, separate check excerpts, retry settings and permissions are excluded.")
+                Text("Selected conversations and drafts stay on this Mac, unencrypted. Check for private text. Permissions expire.")
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -136,8 +175,15 @@ struct SaveBeforeLeaving: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Toggle("Thread \(thread.number)", isOn: Binding(get: { selected.contains(thread.id) }, set: { on in
-                                    if on { selected.insert(thread.id) } else { selected.remove(thread.id) }
+                                    if on { selected.insert(thread.id) }
+                                    else {
+                                        selected.remove(thread.id)
+                                        retryChoices.removeValue(forKey: thread.id)
+                                    }
                                 })).fontWeight(.semibold)
+                                if !selected.contains(thread.id), let name = thread.title {
+                                    Text(verbatim: name).lineLimit(1).truncationMode(.tail)
+                                }
                                 if !thread.turns.isEmpty {
                                     Text(thread.turns.count == 1 ? "1 turn" : "\(thread.turns.count) turns").foregroundStyle(.secondary)
                                 }
@@ -146,6 +192,10 @@ struct SaveBeforeLeaving: View {
                             if selected.contains(thread.id) {
                                 TextField("Conversation title", text: Binding(get: { title(thread) }, set: { titles[thread.id] = $0 }))
                                     .accessibilityLabel("Title for thread \(thread.number)")
+                                if !thread.candidates.isEmpty {
+                                    RetryOptions(retryTasks: thread.retryTasks, candidates: thread.candidates,
+                                                 retryChoice: $retryChoices[thread.id])
+                                }
                             }
                             if !thread.draft.isEmpty {
                                 Text(verbatim: thread.draft).font(.callout).textSelection(.enabled)
@@ -410,34 +460,6 @@ struct ConversationSelection: View {
         }
     }
 
-    private var retryControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            let candidates = retryCandidates
-            if candidates.count == 1, let index = candidates.first, let retry = retryTasks[index] {
-                Toggle(retry.isSuggestion ? "Remember suggestion and input paths for review" : "Remember task wording and input paths for retry",
-                       isOn: Binding(get: { retryChoice == index }, set: { retryChoice = $0 ? index : nil }))
-            } else if candidates.count > 1 {
-                Picker("Remember for later", selection: $retryChoice) {
-                    Text("Transcript only").tag(Int?.none)
-                    ForEach(candidates, id: \.self) { index in
-                        if let task = retryTasks[index] {
-                            let kind = task.isSuggestion ? "Suggestion" : "Task"
-                            let focus = task.goal.components(separatedBy: "\n\nImmediate objective\n").last ?? task.goal
-                            let title = focus.prefix(while: { !$0.isNewline }).prefix(36)
-                            Text(verbatim: "Turn \(index + 1) · \(kind) · \(title)").tag(Optional(index))
-                        }
-                    }
-                }
-            }
-            if let index = selectedRetry, let retry = retryTasks[index] {
-                ScrollView {
-                    Text(verbatim: retry.goal + "\n\n" + retry.inputSummary)
-                        .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 78).id(index)
-            }
-        }
-    }
-
     private var continueControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Next question or task · starts with the saved draft, if any")
@@ -491,7 +513,10 @@ struct ConversationSelection: View {
                             if includeDraft { Text(verbatim: draft).textSelection(.enabled).font(.callout) }
                         }
                         if !retryCandidates.isEmpty {
-                            DisclosureGroup("Retry options") { retryControls.padding(.vertical, 8) }
+                            DisclosureGroup("Retry options") {
+                                RetryOptions(retryTasks: retryTasks, candidates: retryCandidates, retryChoice: $retryChoice)
+                                    .padding(.vertical, 8)
+                            }
                         }
                         DisclosureGroup("Storage location") {
                             Text(verbatim: location).font(.caption).textSelection(.enabled)

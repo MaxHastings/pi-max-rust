@@ -223,9 +223,12 @@ work. **Stay** returns to the workspace. Select Direction or any threads
 to keep. Check the suggested titles and edit them if needed. When a new
 request is available, Native suggests a title from it locally. Each thread saves
 the displayed text including unsent guidance and the workspace draft in
-the project archive on this Mac. Separate attachments, check excerpts
-and retry settings are excluded. A draft from an edit request reopens as
-plain text. Permissions expire. Unselected changes close without saving.
+the project archive on this Mac. To retry later, choose one task or suggestion
+in a selected thread and review its wording and input paths. This is off by
+default. Deselecting a thread also clears its retry choice. Separate
+attachments and check excerpts are excluded. A draft from an edit request
+reopens as plain text. Permissions expire. Unselected changes close without
+saving.
 
 Direction saves first and ends Undo import. The selected thread snapshots
 save together. If that step fails, Direction stays saved and the threads

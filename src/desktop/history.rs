@@ -274,11 +274,15 @@ pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value
             let invalid = "Each conversation needs a title and up to 256 plain text turns or a draft, up to 2 MiB per thread. Save a smaller selection in Project conversations.";
             let selection = input["selection"].as_str().ok_or(invalid)?;
             // Validate every selection before replacing the archive once.
-            // Leaving a project never adds retry metadata implicitly.
+            // Leaving requires an explicit turn even for a single task.
+            // Older individual snapshots can omit it.
             let entries: Vec<Conversation> = if input["op"] == "save_threads" {
                 let items: Vec<Conversation> =
                     serde_json::from_str(selection).map_err(|_| invalid)?;
-                if items.iter().any(|item| item.retry.is_some()) {
+                if items
+                    .iter()
+                    .any(|item| item.retry.is_some() && item.retry_turn.is_none())
+                {
                     return Err(invalid.into());
                 }
                 items
@@ -395,6 +399,44 @@ mod tests {
             assert_eq!(opened["turns"], expected["turns"].to_string());
             assert!(opened.get("retryTask").is_none());
         }
+    }
+
+    #[test]
+    fn leaving_only_remembers_the_chosen_task_on_its_own_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("profile");
+        let revision = handle(&profile, &root, &json!({"op":"conversations"})).unwrap();
+        let retry = json!({"goal":"Fix the failing test","paths":["src/lib.rs","tests/run.rs"],"targets":[1]});
+        let save = |task: Value, index: usize| {
+            let items = json!([
+                {"title":"Notes","turns":["Earlier"],"draft":""},
+                {"title":"Checks","turns":["Question","Failure","Follow up"],"draft":"Later","retry":task,"retryTurn":index}
+            ]);
+            handle(
+                &profile,
+                &root,
+                &json!({
+                    "op":"save_threads", "historyRevision":revision["historyRevision"],
+                    "selection":items.to_string()
+                }),
+            )
+        };
+        assert!(save(retry.clone(), 3).is_err());
+        let mut extra = retry.clone();
+        extra["testGrant"] = json!("previous run");
+        assert!(save(extra, 1).is_err());
+        let saved = save(retry.clone(), 1).unwrap();
+        let open = |index: &str| {
+            handle(&profile, &root, &json!({
+                "op":"open_conversation", "historyRevision":saved["historyRevision"], "entry":index
+            })).unwrap()
+        };
+        assert!(open("0").get("retryTask").is_none());
+        let result = open("1");
+        assert_eq!(result["retryTurn"], "1");
+        assert_eq!(result["retryTask"], retry.to_string());
+        assert_eq!(result["draft"], "Later");
     }
 
     #[test]

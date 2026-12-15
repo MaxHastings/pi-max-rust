@@ -1034,7 +1034,9 @@ private struct Workspace: View {
         let pending = open.filter { needsSave($0.key, $0.value) }.sorted { $0.value.number < $1.value.number }
         let rows = pending.map { id, thread in
             let title = thread.turns.lazy.filter(needsSave).compactMap(\.titleSuggestion).first
-            return LeaveProject.Thread(id: id, number: thread.number, title: title, turns: thread.turns.map(\.localTranscript), draft: thread.draft)
+            return LeaveProject.Thread(id: id, number: thread.number, title: title ?? thread.savedTitle,
+                                       turns: thread.turns.map(\.localTranscript), draft: thread.draft,
+                                       retryTasks: thread.turns.map(\.taskToRemember))
         }
         leaving = LeaveProject(destination: destination, direction: dirty ? text : nil,
                                canSaveDirection: !noObjective, endsUndo: directionRecord["beforeImport"] != nil, threads: rows)
