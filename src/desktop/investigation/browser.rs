@@ -267,7 +267,10 @@ mod tests {
             fs::write(root.join(format!("path{i:03}.rs")), "plain").unwrap();
         }
         fs::write(root.join("binary"), [0]).unwrap();
-        assert!(entries(&root, "", Filter::Sources("rs")).is_err());
+        assert_eq!(
+            entries(&root, "", Filter::Sources("rs")).unwrap().len(),
+            510
+        );
         let mut browser = Browser::list(&root, ".").unwrap();
         let result = browser.search("");
         assert_eq!(result["count"], "511");
