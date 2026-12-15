@@ -2,6 +2,7 @@
 //! Only complete edits reach review. No command or save tools.
 use super::{
     draft::Draft, steering::Decision, Evidence, Pending, Reply, Snapshot, GROUP_BYTES as RESULT,
+    GROUP_SIZE,
 };
 use crate::chat::stream::Failure;
 use crate::desktop::edit::{displayable, Edit, PatchError, Review, Span, MAX_DRAFTS};
@@ -344,8 +345,18 @@ impl Work<'_> {
         while prompt.len() + suffix.len() + self.lookups.iter().map(|s| s.text.len()).sum::<usize>()
             > LIMIT
         {
+            // A broad search should not push editable code out of view
+            // while older search results are still taking up space.
+            // Leave the newest group alone, even for a repeated search.
+            let older = self.lookups.len().saturating_sub(GROUP_SIZE);
+            let expired = self
+                .lookups
+                .iter()
+                .take(older)
+                .position(|lookup| lookup.search && lookup.sent)
+                .unwrap_or(0);
             self.lookups
-                .pop_front()
+                .remove(expired)
                 .ok_or("Task context limit reached.")?;
         }
         // Spare space only. A reminder must never displace a current read
@@ -957,7 +968,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 .filter(|action| match action {
                     Action::Lookup { lookup, .. } => in_scope(lookup),
                     Action::Lookups { lookups, .. } => {
-                        (1..=4).contains(&lookups.len())
+                        (1..=GROUP_SIZE).contains(&lookups.len())
                             && lookups.iter().all(|item| in_scope(item))
                     }
                     Action::Edit { edit, .. } => (1..=work.files.len()).contains(edit),

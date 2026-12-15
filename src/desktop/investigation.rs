@@ -48,6 +48,7 @@ const MAX_PROMPT: usize = 16_000;
 const INVESTIGATION_BYTES: usize = 40_000;
 const LOOKUP_BYTES: usize = 2200;
 const GROUP_BYTES: usize = 6000;
+const GROUP_SIZE: usize = 4;
 // Leave space for one returned excerpt, its lookup and framing.
 const LOOKUP_RESERVE: usize = LOOKUP_BYTES + 1024;
 const WINDOW: Duration = Duration::from_secs(90);
@@ -936,7 +937,7 @@ Start by reading or searching for the behavior the user describes. Follow it thr
         actions: &[Vec<Value>],
         limit: usize,
     ) -> Result<Vec<LookupResult>, String> {
-        if !(1..=4).contains(&actions.len()) {
+        if !(1..=GROUP_SIZE).contains(&actions.len()) {
             return Err("Choose one to four lookups.".into());
         }
         let lookup = |action: &[Value], budget| {

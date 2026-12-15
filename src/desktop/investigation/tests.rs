@@ -4728,6 +4728,39 @@ fn prior_turn_retry_is_thread_bound_and_reopens_only_the_displayed_inputs() {
 }
 
 #[test]
+fn busy_searches_age_out_before_editable_reads_without_losing_the_latest_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    let facts = (1..=14)
+        .map(|n| format!("// evidence-{n:02} search result\n").repeat(240))
+        .collect::<String>();
+    fs::write(root.join("b.rs"), facts).unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut turn = 0;
+    let (fields, _) = task.run(&prompt, &scope, |sent, _, _| {
+        turn += 1;
+        assert!(sent.len() <= INVESTIGATION_BYTES);
+        Ok(match turn {
+            1 => LOOK.into(),
+            2..=11 => json!({"lookup":["find",format!("evidence-{:02}",turn-1)]}).to_string(),
+            12 => r#"{"lookups":[["find","evidence-11"],["find","evidence-12"],["find","evidence-13"],["find","evidence-14"]]}"#.into(),
+            13 => {
+                assert!(sent.contains("fn old()"));
+                assert!(!sent.contains("evidence-01"));
+                for n in 11..=14 {
+                    assert!(sent.contains(&format!("evidence-{n} search result")));
+                }
+                r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn kept() {}"]}]}"#.into()
+            }
+            14 => FINISH.into(),
+            _ => panic!("unexpected request"),
+        })
+    }).unwrap();
+    assert_eq!(fields["proposed"], "fn kept() {}\n");
+}
+
+#[test]
 fn repeated_reads_do_not_crowd_out_other_current_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

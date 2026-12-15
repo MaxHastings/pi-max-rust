@@ -539,7 +539,9 @@ After an edit, earlier results for that file expire. Native refreshes
 up to four ranges of previously read lines and their replacements from
 the new draft. Only numbered lines that fit in the current request
 can be edited again without another read. Older results can
-also expire to make room for new evidence. An identical lookup already
+also expire to make room for new evidence. When space runs low, Native
+favors current reads over older search results already shown to Qwen.
+An identical lookup already
 in context moves to the end without duplicating the result. Each follow-up
 indicates how many turns have been used and whether any changes are staged.
 Only original source excerpts
