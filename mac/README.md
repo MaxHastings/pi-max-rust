@@ -267,10 +267,10 @@ question or select saved turns explicitly to share them.
 
 To revisit a recommendation after quitting, select its turn and choose
 **Remember suggestion and input paths for review**. Inspect the exact
-wording, which may be shorter for long suggestions. **Review saved
-suggestion** opens the task editor. Read the paths again before granting
-access. Previous excerpts and permissions stay out. Only one set of
-details can be saved per snapshot.
+wording, which may be shorter for long suggestions. **Review suggestion**
+reads the listed inputs locally and previews a new task. Choose **Change
+request** to edit it first. Previous excerpts and permissions stay out.
+Only one set of details can be saved per snapshot.
 
 To return to a specific task, select its turn. You can include other turns
 such as corrections, check results and follow-up questions. If several
@@ -293,16 +293,20 @@ On reopening a long task, expand **Saved activity** to see the original
 steps. Check results, warnings, diffs and write receipts stay in the
 thread when routine activity is folded. These are historical records.
 
-If you saved retry details, use **Retry saved task** on the reopened turn.
-Opening the thread reads no task files. An unsent message can stay in the
-composer. It stays out of the retry request.
-Edit the goal and inspect the saved list. **Read saved paths locally**
-reads fresh versions of exactly those files. Check them and the new
-request before sharing. If a file is missing, linked or no longer fits,
-start a new task with a different selection. This retry starts an iterative
-task without historical turns, plan, attachments or old read permissions.
+Opening a saved thread reads no task files. **Review retry** shows the
+number of local files. Hover to see their paths. Choosing it reads fresh
+copies and opens a new preview. Nothing is sent until you approve it.
+An unsent message stays separate in the composer.
+
+Saving a different conversation leaves an open retry usable. Native checks
+the original entry, including the saved task and editable files, before
+reading those paths. If the entry changed, reopen it. If a file is missing,
+linked or no longer fits, start a new task with a different selection.
+Choose **Change request** to edit the goal or review the original list.
+**Read saved paths locally** refreshes the preview after your edits.
+Retries start without historical turns, plan, attachments or old permissions.
 If you narrowed the editable files, **Read same files locally** and
-**Retry saved task** keep the other paths read-only. A new preview shows
+**Review retry** keep the other paths read-only. A new preview shows
 the editable targets before Start. Choose a fresh file selection to change
 this boundary. Older snapshots without limits show all paths for review.
 Editing across files and creating a new source require fresh choices. Include

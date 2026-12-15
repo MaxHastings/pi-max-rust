@@ -86,11 +86,18 @@ impl SavedTask {
 }
 
 impl Conversation {
+    // A retry belongs to this exact snapshot. An append elsewhere changes
+    // the archive revision without changing any of its previous entries.
+    fn retry_revision(&self) -> String {
+        crate::sha256_hex(&serde_json::to_vec(self).expect("plain conversation fields"))
+    }
+
     fn restore(&self, result: &mut Value) {
         result["draft"] = json!(self.draft);
         result["turns"] = json!(json!(self.turns).to_string());
         if let Some(task) = &self.retry {
             result["retryTask"] = json!(json!(task).to_string());
+            result["retryRevision"] = json!(self.retry_revision());
             if self.turns.len() == 1 {
                 result["retryTurn"] = json!("0");
             } else if let Some(index) = self.retry_turn {
@@ -194,6 +201,10 @@ impl History {
 
     fn entry(&self, input: &Value) -> Result<&Conversation, String> {
         self.check(input)?;
+        self.indexed(input)
+    }
+
+    fn indexed(&self, input: &Value) -> Result<&Conversation, String> {
         input["entry"]
             .as_str()
             .and_then(|i| i.parse::<usize>().ok())
@@ -271,7 +282,7 @@ pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value
         }
         Some("save_conversation" | "save_threads") => {
             history.check(input)?;
-            let invalid = "Each conversation needs a title and up to 256 plain text turns or a draft, up to 2 MiB per thread. Save a smaller selection in Project conversations.";
+            let invalid = "Each conversation needs a title and up to 256 plain text turns or a draft, up to 2 MiB per thread. Use Save thread to choose a smaller selection.";
             let selection = input["selection"].as_str().ok_or(invalid)?;
             // Validate every selection before replacing the archive once.
             // Leaving requires an explicit turn even for a single task.
@@ -312,15 +323,19 @@ pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value
     }
 }
 
-// Reopen the same displayed paths from the same archive revision. This
-// supplies a local preview only. The user can change the objective.
+// Read the displayed paths afresh only after validating the original
+// entry, including its turn, task, paths and editable-file limits.
 pub(super) fn read_task(
     profile: &Path,
     root: &Path,
     input: &Value,
 ) -> Result<(super::investigation::Snapshot, Option<Vec<usize>>), String> {
     let history = History::open(profile, root)?;
-    let retry = history.entry(input)?.retry.as_ref().ok_or(STALE)?;
+    let entry = history.indexed(input)?;
+    if input["retryRevision"] != entry.retry_revision() {
+        return Err(STALE.into());
+    }
+    let retry = entry.retry.as_ref().ok_or(STALE)?;
     retry.read(root, history.archive.project, input)
 }
 
@@ -645,6 +660,7 @@ mod tests {
             serde_json::from_str::<Value>(restored["retryTask"].as_str().unwrap()).unwrap(),
             retry
         );
+        open["retryRevision"] = restored["retryRevision"].clone();
         let mut ask = open.clone();
         ask["indices"] = json!("[0]");
         let prompt = context(&profile, &root, &ask).unwrap();
@@ -723,6 +739,7 @@ mod tests {
         );
         assert_eq!(restored["retryTurn"], "1");
         let mut request = open.clone();
+        request["retryRevision"] = restored["retryRevision"].clone();
         request["retryPaths"] = json!(json!(["a.rs"]).to_string());
         let (snapshot, targets) = read_task(&profile, &root, &request).unwrap();
         assert_eq!(targets, Some(vec![1]));
@@ -760,8 +777,27 @@ mod tests {
         assert_eq!(live["retryTurn"], "0");
         assert_eq!(live["canReply"], "no");
         assert!(session.preview.is_none() && session.investigation.is_none());
+        assert!(read_task(&profile, &root, &input).is_err());
+        input["retryRevision"] = live["retryRevision"].clone();
         let (_, targets) = read_task(&profile, &root, &input).unwrap();
         assert_eq!(targets, Some(vec![2]));
+        // Saving another thread invalidates a stale archive selection,
+        // but an already-open retry still resolves to the same entry.
+        let other = json!({"title":"other","turns":["different"],"draft":"",
+            "retry":{"goal":"goal","paths":paths,"targets":[1,2]}});
+        handle(
+            &profile,
+            &root,
+            &json!({"op":"save_conversation","historyRevision":saved["historyRevision"],
+            "selection":other.to_string()}),
+        )
+        .unwrap();
+        let history = History::open(&profile, &root).unwrap();
+        assert!(history.entry(&input).is_err());
+        assert_eq!(read_task(&profile, &root, &input).unwrap().1, Some(vec![2]));
+        let mut swapped = input.clone();
+        swapped["entry"] = json!("1");
+        assert!(read_task(&profile, &root, &swapped).is_err());
         input["retryPaths"] = json!(json!(["edit.rs", "read.rs"]).to_string());
         assert!(read_task(&profile, &root, &input).is_err());
     }

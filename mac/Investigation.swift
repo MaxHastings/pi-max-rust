@@ -150,13 +150,13 @@ struct InvestigationSheet: View {
     struct Saved {
         let task: SavedTask
         let source: Fields
-        // Only a failed live request with no other attachments can go
-        // straight back to preview. Never written into a saved thread.
+        // Only a failed, unattached live request remembers its edit
+        // preference. Saved tasks always start with a fresh choice.
         var previewPair: Bool?
 
         init(task: SavedTask, revision: String, entry: Int) {
             self.task = task
-            source = ["historyRevision": revision, "entry": String(entry)]
+            source = ["retryRevision": revision, "entry": String(entry)]
         }
 
         init(task: SavedTask, live: String) {
@@ -661,8 +661,8 @@ struct InvestigationSheet: View {
         content.onAppear {
             guard !opened else { return }
             opened = true
-            if previewSameFiles, let saved, let paired = saved.previewPair, saved.source["liveRetry"] != nil {
-                related = paired
+            if previewSameFiles, let saved {
+                related = saved.previewPair ?? false
                 read()
             } else if previewSameFiles && continuing && previousScope == nil, let replacement {
                 related = replacement.paired || replacement.savedPaths != nil
@@ -784,7 +784,7 @@ struct InvestigationSheet: View {
 
     private var simplePreview: Bool {
         !adding && review["prompt"] != nil && previewGoal != nil &&
-            !fixingTask && (saved == nil || saved?.previewPair != nil) &&
+            !fixingTask && (saved == nil || previewSameFiles) &&
             review["targetNames"] == nil && review["newSource"] == nil &&
             (review["iterative"] == "yes" || review["draftScope"] == nil)
     }

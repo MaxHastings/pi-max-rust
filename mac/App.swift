@@ -974,7 +974,7 @@ private struct Workspace: View {
             keptDrafts[next] = draft
             if let position = Int(result["retryTurn"] ?? ""), rows.indices.contains(position),
                let task = SavedTask.decode(result["retryTask"]),
-               let version = snapshot["historyRevision"], let index = Int(snapshot["entry"] ?? "") {
+               let version = result["retryRevision"], let index = Int(snapshot["entry"] ?? "") {
                 turns[position].savedRetry = .init(task: task, revision: version, entry: index)
             }
         } else {
@@ -1606,9 +1606,9 @@ private struct Workspace: View {
                                 SavedTurnTranscript(text: turn.message)
                                 if modelConfigured, let saved = turn.savedRetry {
                                     Button(saved.task.reviewLabel) {
-                                        investigation = InvestigationDraft(text: saved.task.goal, task: true, saved: saved)
+                                        investigation = InvestigationDraft(text: saved.task.goal, task: true, previewSameFiles: true, saved: saved)
                                     }.disabled(busy || editingFile)
-                                        .help("Review the saved task and paths. Your message draft stays separate.")
+                                        .help("Preview fresh local copies. Your draft stays separate. Nothing is sent.\n" + saved.task.inputSummary)
                                 }
                             } else if turn.label == "Local check" || turn.label == "Save recovery" {
                                 HStack {
@@ -2401,7 +2401,7 @@ private struct Workspace: View {
         return InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly, previewSameFiles: draft.previewSameFiles, previewProject: draft.previewProject, recentWrite: draft.recentWrite, close: { investigation = nil }) { request in
             investigation = nil
             action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
-            let savedTurn = draft.saved?.source["historyRevision"] != nil
+            let savedTurn = draft.saved?.source["retryRevision"] != nil
             if !savedTurn { answer = request.question }
             clearEdit()
             let objective = draft.discovery.map { _ in request.question == draft.text ? (draft.priorObjective ?? directionContext) : request.question }

@@ -4,7 +4,10 @@ struct SavedTask: Codable {
     var goal: String
     var suggested: Bool?
     var isSuggestion: Bool { suggested == true }
-    var reviewLabel: String { isSuggestion ? "Review saved suggestion…" : "Retry saved task…" }
+    var reviewLabel: String {
+        let action = isSuggestion ? "Review suggestion" : "Review retry"
+        return "\(action) · read \(paths.count) local \(paths.count == 1 ? "file" : "files")"
+    }
     let paths: [String]
     let targets: [Int]?
 
