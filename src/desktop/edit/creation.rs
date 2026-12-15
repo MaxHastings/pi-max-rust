@@ -1,5 +1,5 @@
 //! A new target names an absent Rust source under an existing, pinned
-//! directory. The model can supply contents but cannot choose the path.
+//! directory. A task can grant a basename choice beside a reviewed source.
 use super::{Candidate, Edit, Review, WorkspacePin, EDIT_CAP};
 use crate::desktop::evidence;
 use std::io::{self, Write};
@@ -64,6 +64,43 @@ impl Pin {
 }
 
 impl Edit {
+    pub(in crate::desktop) fn sibling_parent(root: &Path, source: &str) -> Option<(u64, u64)> {
+        if !source.ends_with(".rs")
+            || !matches!(source.split('/').next(), Some("src" | "tests"))
+            || source.matches('/').count() > 12
+        {
+            return None;
+        }
+        let folder = evidence::directory(root, source.rsplit_once('/')?.0).ok()?;
+        let meta = folder.symlink_metadata().ok()?;
+        meta.is_dir().then(|| (meta.dev(), meta.ino()))
+    }
+
+    pub(in crate::desktop) fn new_sibling(
+        root: &Path,
+        project: (u64, u64),
+        source: &str,
+        parent: (u64, u64),
+        name: &str,
+        goal: &str,
+    ) -> Option<(String, Self)> {
+        let stem = name.strip_suffix(".rs")?;
+        if stem.is_empty()
+            || name.len() > 128
+            || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || Self::sibling_parent(root, source) != Some(parent)
+        {
+            return None;
+        }
+        let path = format!("{}/{name}", source.rsplit_once('/')?.0);
+        let edit = Self::new_source(root, &path, goal).ok()?;
+        if !matches!(edit.pin, Pin::New { project: p, directory: d, .. } if p == project && d == parent)
+        {
+            return None;
+        }
+        Some((path, edit))
+    }
+
     pub(in crate::desktop) fn new_source(
         root: &Path,
         file: &str,

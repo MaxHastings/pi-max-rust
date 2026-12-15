@@ -918,6 +918,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         if let Some(targets) = targets {
             pending.limit_retry(&mut details, targets)?;
         }
+        if state.review.is_none() && !reopening {
+            pending.offer_source_name(&mut details);
+        }
         state.preview = Some(details["prompt"].as_str().unwrap().to_owned());
         pending.previous = state.review.as_ref().map(edit::Review::proposed_hashes);
         pending.rechecks = rechecks.unwrap_or_default();
@@ -942,9 +945,13 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let mut preview = state.preview.take();
     if op == "send" {
         let tests = input["testGrant"].as_str().unwrap_or_default();
+        let create = input["nameSource"] == "yes";
         if let (Some(pending), Some(prompt)) = (&mut snapshot, &mut preview) {
+            if create {
+                pending.approve_source_name(field("scope")?, prompt)?;
+            }
             pending.choose_tests(tests, field("scope")?, prompt)?;
-        } else if !tests.is_empty() {
+        } else if !tests.is_empty() || create {
             return Err("Preview project tests first.".into());
         }
     }

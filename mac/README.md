@@ -415,7 +415,7 @@ request to see the evidence prepared for the most recent call, including
 after a stop or failure. Delivery of an interrupted call is uncertain. Results can
 be incomplete and citations can be wrong. The next question starts fresh.
 
-**Retry one interrupted request within these limits** is off by default.
+**Retry once** is off by default.
 When enabled, Native can resend the exact request once if the stream
 breaks or the provider signals an internal server error. The first request
 may have reached the provider. The repeat discards partial text and uses
@@ -474,7 +474,15 @@ working on the other. Each request can include the goal, the approved
 attachments, source lines, current diffs and local Rust or JSON parse
 results. A parser cannot verify behavior.
 
-To add a Rust module or integration test, enter an unused relative path
+For a fresh task across files, **Allow one new .rs file** lets Qwen
+choose a name alongside a listed Rust source under src/ or tests/.
+Qwen may check whether a proposed name is available. It cannot read
+the contents of an unlisted file. The new draft counts toward the
+same limit. **Start & check** with Cargo can execute this new code on a
+copy. Limiting edits removes the naming option. The permission expires
+with the task. Continuing from drafts keeps just the proposed path.
+
+To choose the path yourself, enter an unused relative path
 in **New Rust source path** before reading the snapshot. Use an existing
 folder under src, tests, examples or benches. The destination must end
 in .rs. No directories are created. The path is sent with the task.

@@ -3592,6 +3592,124 @@ fn restricted_reads_grant_only_the_lines_actually_shown() {
 }
 
 #[test]
+fn a_task_can_name_one_sibling_only_after_current_explicit_approval() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn old() {}\n").unwrap();
+    let start = || {
+        let mut snapshot = Snapshot::read(&root, "src", "rs", None).unwrap();
+        snapshot.purpose = Purpose::Task;
+        snapshot.allow_related = true;
+        snapshot.draft_set = true;
+        let mut details = snapshot.preview_mode("extract a module", "", true).unwrap();
+        let mut task = Pending::new(
+            snapshot,
+            Evidence::default(),
+            &mut details,
+            root.clone(),
+            "extract a module",
+            "",
+            String::new(),
+        );
+        task.offer_source_name(&mut details);
+        assert_eq!(details["creationScope"], details["draftScope"]);
+        assert!(details["creationRule"].as_str().unwrap().contains("beside"));
+        let prompt = details["prompt"].as_str().unwrap().to_owned();
+        let grant = details["draftScope"].as_str().unwrap().to_owned();
+        (task, prompt, grant)
+    };
+    let create = r#"{"create":"pub fn first() {}","destination":{"beside":1,"name":"helper.rs"}}"#;
+    let (mut task, prompt, scope) = start();
+    assert!(task
+        .run(&prompt, &scope, |_, _, _| Ok(create.into()))
+        .is_err());
+    // A file that disappeared after the preview cannot be recreated
+    // with a second file number, even with a different case.
+    let (mut stale, mut prompt, scope) = start();
+    stale.approve_source_name(&scope, &mut prompt).unwrap();
+    fs::rename(root.join("src/lib.rs"), root.join("held")).unwrap();
+    let mut first = true;
+    let rejected = stale.run(&prompt, &scope, |sent, _, _| {
+        if !std::mem::take(&mut first) {
+            assert!(sent.contains("New file unavailable"));
+            return Err("done".into());
+        }
+        Ok(r#"{"create":"bad","destination":{"beside":1,"name":"Lib.rs"}}"#.into())
+    });
+    assert!(rejected.is_err());
+    fs::rename(root.join("held"), root.join("src/lib.rs")).unwrap();
+    let (mut changed, mut prompt, scope) = start();
+    let narrowed = changed
+        .restrict_draft(&mut prompt, &scope, "[1]", false)
+        .unwrap();
+    assert!(changed.approve_source_name(&scope, &mut prompt).is_err());
+    assert!(changed
+        .approve_source_name(narrowed["draftScope"].as_str().unwrap(), &mut prompt)
+        .is_err());
+    for collide in [true, false] {
+        let (mut task, mut prompt, scope) = start();
+        task.approve_source_name(&scope, &mut prompt).unwrap();
+        assert!(prompt.contains("beside"));
+        let mut replies = [
+            LOOK,
+            r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["pub mod helper;"]}]}"#,
+            r#"{"create":"   ","destination":{"beside":1,"name":"helper.rs"}}"#,
+            r#"{"create":"bad","destination":{"beside":1,"name":"../escape.rs"}}"#,
+            r#"{"create":"bad","destination":{"beside":1,"name":"lib.rs"}}"#,
+            r#"{"create":"bad","destination":{"beside":2,"name":"other.rs"}}"#,
+            create,
+            r#"{"create":"bad","destination":{"beside":1,"name":"extra.rs"}}"#,
+            r#"{"lookup":["read",2,1]}"#,
+            r#"{"edit":2,"version":1,"spans":[{"first":1,"last":1,"lines":["pub fn second() {}"]}]}"#,
+            FINISH,
+        ].into_iter();
+        let (mut fields, review) = task
+            .run(&prompt, &scope, |sent, _, _| {
+                assert!(!sent.contains("../escape.rs"));
+                Ok(replies.next().unwrap().into())
+            })
+            .unwrap();
+        let review = review.unwrap();
+        assert_eq!(fields["newSource"], "src/helper.rs");
+        assert_eq!(fields["proposed"], "pub fn second() {}\n");
+        assert_eq!(review.proposed_hashes().len(), 2);
+        assert_eq!(task.retry_task().unwrap().1.paths, ["src/lib.rs"]);
+        assert!(!root.join("src/helper.rs").exists());
+        let (mut retry, initial, _) = start();
+        let mut details = json!({"prompt":initial});
+        assert!(retry.resume(&review, &mut details).is_err());
+        retry.reserve_source("src/helper.rs", &mut details).unwrap();
+        retry.resume(&review, &mut details).unwrap();
+        fields["approveAll"] = json!("yes");
+        if collide {
+            fs::write(root.join("src/helper.rs"), "other work").unwrap();
+            assert!(review.apply(&fields).is_err());
+            assert_eq!(
+                fs::read_to_string(root.join("src/helper.rs")).unwrap(),
+                "other work"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("src/lib.rs")).unwrap(),
+                "pub fn old() {}\n"
+            );
+            fs::rename(root.join("src/helper.rs"), root.join("preserved")).unwrap();
+        } else {
+            let (_, receipt) = review.apply(&fields).unwrap();
+            receipt.verify(&root).unwrap();
+            assert_eq!(
+                fs::read_to_string(root.join("src/helper.rs")).unwrap(),
+                "pub fn second() {}\n"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("src/lib.rs")).unwrap(),
+                "pub mod helper;\n"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_iterative_task_can_only_create_at_the_reserved_path_and_revise_by_version() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

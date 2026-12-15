@@ -15,6 +15,8 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 pub(super) const DRAFT_REQUESTS: usize = 5;
+const CREATE_RULE: &str = r#"
+If useful, you may propose ONE new Rust file alongside a listed .rs file under src/ or tests/. It counts toward the same file limit. Use {"create":"complete source with JSON-escaped newlines","destination":{"beside":file_number,"name":"example.rs"}}. Choose an unused basename of ASCII letters, digits and underscores ending in .rs. No paths. Once staged use read and edit with the assigned number. A summary may submit it."#;
 pub(super) const GROUPS: &str = "For independent lookups return up to four JSON objects, one per line. They share one result budget.";
 const DRAFT_OPTIONS: &str = r#"You may instead ask for evidence with {"lookup":["find","literal"]} or {"lookup":["read",file_number,first_line]}. Only reads of the target extend editable lines. Return {"blocked":"reason"} if you cannot support the change. Files [number,path,line_count]:"#;
 
@@ -41,6 +43,8 @@ pub(super) struct Draft {
     pub(super) root: PathBuf,
     pub(super) goal: String,
     pub(super) new_source: Option<(String, Edit)>,
+    pub(super) sibling_parents: std::collections::BTreeMap<usize, (u64, u64)>,
+    pub(super) name_source: bool,
     pub(super) targets: Option<Vec<usize>>,
     pub(super) output: String,
     pub(super) plan: String,
@@ -75,6 +79,8 @@ impl Pending {
                 root,
                 goal: goal.into(),
                 new_source: None,
+                sibling_parents: Default::default(),
+                name_source: false,
                 targets: None,
                 output: output.into(),
                 plan,
@@ -257,6 +263,47 @@ impl Pending {
 
     pub fn accepts(&self, scope: &str) -> bool {
         (!self.iterative && self.snapshot.matches(scope)) || self.accepts_draft(scope)
+    }
+
+    pub fn offer_source_name(&mut self, details: &mut Value) {
+        let Some(draft) = self.draft.as_mut() else {
+            return;
+        };
+        if !self.iterative
+            || !self.snapshot.draft_set
+            || !self.snapshot.allow_related
+            || self.initial.is_some()
+            || draft.targets.is_some()
+            || draft.new_source.is_some()
+        {
+            return;
+        }
+        for (index, (source, _)) in self.snapshot.files.iter().enumerate() {
+            if let Some(pin) = Edit::sibling_parent(&draft.root, source) {
+                draft.sibling_parents.insert(index + 1, pin);
+            }
+        }
+        if !draft.sibling_parents.is_empty() {
+            details["creationRule"] = json!(CREATE_RULE);
+            details["creationScope"] = json!(draft.scope);
+        }
+    }
+
+    pub fn approve_source_name(&mut self, scope: &str, prompt: &mut String) -> Result<(), String> {
+        let invalid = "Review the new Rust file permission again.";
+        let draft = self.draft.as_mut().ok_or(invalid)?;
+        if draft.scope != scope
+            || draft.sibling_parents.is_empty()
+            || draft.name_source
+            || draft.targets.is_some()
+            || draft.new_source.is_some()
+            || self.initial.is_some()
+        {
+            return Err(invalid.into());
+        }
+        draft.name_source = true;
+        prompt.push_str(CREATE_RULE);
+        Ok(())
     }
 
     pub fn preview_tests(

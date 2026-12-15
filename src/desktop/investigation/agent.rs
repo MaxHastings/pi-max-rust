@@ -57,6 +57,13 @@ enum RequestedCheck {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Destination {
+    beside: usize,
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Action {
     Lookup {
@@ -78,6 +85,7 @@ enum Action {
     },
     Create {
         create: String,
+        destination: Option<Destination>,
         note: Option<String>,
         check: Option<RequestedCheck>,
         #[serde(default)]
@@ -301,6 +309,12 @@ impl Work<'_> {
             ));
         }
         for (file, change) in &self.changes {
+            if *file > self.snapshot.files.len() {
+                prompt.push_str(&format!(
+                    "New source {}. No additional creation.\n",
+                    json!(self.files[file - 1].0)
+                ));
+            }
             let fields = change.review.fields();
             let diff = fields["diff"].as_str().unwrap_or_default();
             // Leave room for fresh reads when several files have changed.
@@ -384,13 +398,8 @@ impl Work<'_> {
             .err().map(|reason| Stage::Rejected(format!("Edit rejected · {reason} Keep working within the existing targets or report a blocker.")))
     }
 
-    fn create(&mut self, text: String) -> Result<Stage, String> {
-        let (path, target) = self
-            .draft
-            .new_source
-            .as_ref()
-            .ok_or("No new file approved.")?;
-        let file = self.files.len();
+    fn create(&mut self, text: String, destination: Option<Destination>) -> Result<Stage, String> {
+        let file = self.snapshot.files.len() + 1;
         if self.changes.contains_key(&file) {
             return Ok(Stage::Rejected(format!(
                 "Already staged. Read file {file} and use edit to revise."
@@ -399,9 +408,44 @@ impl Work<'_> {
         if let Some(rejected) = self.new_target_rejection() {
             return Ok(rejected);
         }
-        let review = target
-            .clone()
-            .create(text, &self.draft.plan, &self.snapshot.id)?;
+        let (path, target) = match (&self.draft.new_source, destination) {
+            (Some(target), None) => target.clone(),
+            (None, Some(place)) if self.draft.name_source => {
+                let choice = self
+                    .draft
+                    .sibling_parents
+                    .get(&place.beside)
+                    .and_then(|pin| {
+                        let source = &self.snapshot.files.get(place.beside.checked_sub(1)?)?.0;
+                        Edit::new_sibling(
+                            &self.draft.root,
+                            self.snapshot.project,
+                            source,
+                            *pin,
+                            &place.name,
+                            &self.draft.goal,
+                        )
+                        .filter(|(path, _)| {
+                            !self
+                                .snapshot
+                                .files
+                                .iter()
+                                .any(|(original, _)| original.eq_ignore_ascii_case(path))
+                        })
+                    });
+                let Some(choice) = choice else {
+                    return Ok(Stage::Rejected("Edit rejected · New file unavailable. Choose an unused Rust basename beside a listed Rust source in src/ or tests/.".into()));
+                };
+                choice
+            }
+            _ => return Err("No new file approved.".into()),
+        };
+        let Ok(review) = target.create(text, &self.draft.plan, &self.snapshot.id) else {
+            return Ok(Stage::Rejected("Edit rejected · Could not stage a new file. Provide nonempty LF source under 512 KiB for an available destination.".into()));
+        };
+        if self.files.len() < file {
+            self.files.push((path.clone(), String::new()));
+        }
         self.files[file - 1].1 = review.staged_text().to_owned();
         self.lookups.retain(|lookup| !lookup.search);
         let (added, removed) = review.counts();
@@ -840,7 +884,10 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                             && lookups.iter().all(|item| in_scope(item))
                     }
                     Action::Edit { edit, .. } => (1..=work.files.len()).contains(edit),
-                    Action::Create { .. } => work.draft.new_source.is_some(),
+                    Action::Create { destination, .. } => match destination {
+                        None => work.draft.new_source.is_some(),
+                        Some(_) => work.draft.name_source,
+                    },
                     _ => true,
                 });
             // One fresh response per isolated mistake. Transport retries and
@@ -895,11 +942,12 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }
                 Some(Action::Create {
                     create,
+                    destination,
                     note,
                     summary,
                     ..
                 }) if summary.is_empty() || valid(&summary) => {
-                    let stage = work.create(create)?;
+                    let stage = work.create(create, destination)?;
                     if matches!(stage, Stage::Accepted(_)) {
                         work.publish(&self.steering, work.files.len());
                         can_shorten = true;

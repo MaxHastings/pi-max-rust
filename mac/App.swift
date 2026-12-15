@@ -1337,12 +1337,13 @@ private struct Workspace: View {
     private func investigate(_ request: InvestigationSheet.Request, replacing: Bool = false, reviewObjective: String? = nil) {
         send(request.prompt, scope: request.scope, taskOutput: request.output,
              taskPlan: request.planRevision, correction: replacing ? request.question : nil,
-             retryInterrupted: request.retryInterrupted, reviewObjective: reviewObjective, previewPair: request.previewPair, testGrant: request.testGrant)
+             retryInterrupted: request.retryInterrupted, reviewObjective: reviewObjective, previewPair: request.previewPair,
+             testGrant: request.testGrant, nameSource: request.nameSource)
     }
 
     private func send(_ prompt: String, scope: String = "", taskOutput: String = "", taskPlan: String? = nil,
                       correction: String? = nil, retryInterrupted: Bool = false, reviewObjective: String? = nil,
-                      previewPair: Bool? = nil, testGrant: String = "") {
+                      previewPair: Bool? = nil, testGrant: String = "", nameSource: Bool = false) {
         let question = request?["question"]
         request = nil
         let typed = reviewObjective != nil || ["Ask", "Discuss", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
@@ -1383,7 +1384,7 @@ private struct Workspace: View {
             }
             let result = await Task.detached {
                 call(["op": "send", "prompt": prompt, "scope": scope,
-                      "testGrant": testGrant,
+                      "testGrant": testGrant, "nameSource": nameSource ? "yes" : "no",
                       "retryInterrupted": retryInterrupted ? "yes" : "no"])
             }.value
             polling.cancel()

@@ -182,9 +182,14 @@ struct InvestigationSheet: View {
         let retryInterrupted: Bool
         let previewPair: Bool?
         let testGrant: String
+        let nameSource: Bool
     }
     let begin: (Request) -> Void
     @State private var retryInterrupted = false
+    @State private var creationScope: String?
+    private var namingSource: Bool {
+        creationScope != nil && creationScope == review["draftScope"] && creationScope == review["creationScope"]
+    }
     @State private var choosingTargets = false
     @State private var testPreview: Fields = [:]
     @State private var showingTestInputs = false
@@ -249,7 +254,7 @@ struct InvestigationSheet: View {
         begin(Request(prompt: prompt, scope: scope, question: question, output: output,
                       planRevision: planRevision, retryInterrupted: retry,
                       previewPair: plainTask ? review["allowRelated"] == "yes" : nil,
-                      testGrant: tests["testGrant"] ?? ""))
+                      testGrant: tests["testGrant"] ?? "", nameSource: namingSource))
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -731,7 +736,7 @@ struct InvestigationSheet: View {
     }
 
     private var reviewHeight: CGFloat {
-        if simplePreview { return (tests.isEmpty ? 425 : 510) + (continuing ? 55 : 0) }
+        if simplePreview { return (tests.isEmpty ? 425 : 510) + (continuing ? 55 : 0) + (namingSource ? 46 : 0) }
         if review["iterative"] == "yes" { return 655 }
         return output.isEmpty && !fixingTask && review["draftScope"] == nil ? 510 : 590
     }
@@ -762,7 +767,7 @@ struct InvestigationSheet: View {
                 Text("Includes the saved plan on every lookup and any authorized edit draft.").bold()
             }
             if !adding, let base = review["prompt"], let scope = review["scope"] {
-                let prompt = base + (tests["rule"] ?? "")
+                let prompt = base + (namingSource ? review["creationRule"] ?? "" : "") + (tests["rule"] ?? "")
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? ""))
                     .font(.callout).textSelection(.enabled)
                 if history != nil { Text("Selected historical turns are included in each request.").bold() }
@@ -770,7 +775,7 @@ struct InvestigationSheet: View {
                 let requests = review["requests"] ?? "0"
                 let budget = (Int(review["investigationBytes"] ?? "") ?? 0).formatted()
                 let working = review["iterative"] == "yes"
-                let available = count + (review["newSource"] == nil ? 0 : 1)
+                let available = count + (review["newSource"] == nil && !namingSource ? 0 : 1)
                 let eligible = review["targetNames"]?.split(separator: "\n").count ?? available
                 let limit = min(eligible, Int(review["draftLimit"] ?? "") ?? 1)
                 let targets = limit > 1 ? "up to \(limit) files" : "one file"
@@ -837,8 +842,11 @@ struct InvestigationSheet: View {
                     Text(verbatim: carried).font(.callout.bold())
                 }
                 HStack {
-                    Toggle("Retry one interrupted request within these limits", isOn: $retryInterrupted)
+                    Toggle("Retry once", isOn: $retryInterrupted)
                         .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
+                    if let scope = review["creationScope"], scope == review["draftScope"] {
+                        Toggle("Allow one new .rs file", isOn: Binding(get: { namingSource }, set: { creationScope = $0 ? scope : nil }))
+                    }
                     Spacer()
                     testOptions
                     if simplePreview && working {
@@ -846,6 +854,11 @@ struct InvestigationSheet: View {
                             .help("Choose editable files. By default Qwen may draft changes to any listed source.")
                     }
                 }.font(.callout)
+                if namingSource {
+                    Text("Qwen can check names and draft one file beside a listed Rust source in src/ or tests/. Only Apply creates it." +
+                         (tests.isEmpty || tests["selected"] == "swift" ? "" : " Cargo may execute the new code on a copy."))
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 testDetails
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
                 if showingTestInputs, let inputs = tests["inputs"] {

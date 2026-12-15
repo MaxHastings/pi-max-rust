@@ -288,7 +288,7 @@ impl Proposal {
             if change.original.is_some() || !name.ends_with(".rs") {
                 return Err("A proposed file is outside the inputs for this check.".into());
             }
-            // Only paths explicitly reserved by the engineer are eligible.
+            // Revalidate the approved new target before staging its bytes.
             crate::desktop::edit::Edit::validate_destination(root, name)?;
             remaining = remaining
                 .checked_sub(change.proposed.len())
