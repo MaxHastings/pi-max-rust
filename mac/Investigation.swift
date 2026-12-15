@@ -838,7 +838,7 @@ struct InvestigationSheet: View {
                     let repairs = review["actionRepairs"] ?? "0"
                     if !simplePreview { Text("Draft \(targets) in memory." + (tests.isEmpty ? " No commands or writes." : "")).bold() }
                     DisclosureGroup("Up to \(requests) requests · \(budget) bytes each · \(duration)", isExpanded: $showingLimits) {
-                        Text("Includes up to \(repairs) retries for invalid actions and 2 for cut-off replies. After a cutoff, draft replies can use up to 6,000 tokens until the next edit. Requests may repeat results, guidance, the last three Qwen notes, drafts, diffs and parser feedback.")
+                        Text("Qwen can retry up to \(repairs) times in a row for invalid actions and twice per task for cut-off replies. After a cutoff, draft replies can use up to 6,000 tokens until the next edit. Requests may repeat results, guidance, the last three Qwen notes, drafts, diffs and parser feedback.")
                     }.font(.callout)
                     if let names = review["targetNames"] {
                         HStack {

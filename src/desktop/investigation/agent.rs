@@ -1024,9 +1024,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     },
                     _ => true,
                 });
-            // One fresh response per isolated mistake. Transport retries and
-            // truncated replies do not count as an intervening action.
-            let was_repairing = repair_hint.take().is_some();
+            // Count consecutive malformed replies. A transport failure
+            // or output cutoff never reaches this point.
+            repair_hint = None;
             let candidate_check = match &action {
                 Some(
                     Action::Edit { check, .. }
@@ -1118,7 +1118,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     blocked = Some(text);
                     (message, None)
                 }
-                _ if !was_repairing && repairs < ACTION_REPAIRS && attempt < TURNS => {
+                _ if repairs < ACTION_REPAIRS && attempt < TURNS => {
                     repairs += 1;
                     let (reason, hint) = recovery_hint(&reply);
                     repair_hint = Some(hint);
@@ -1132,6 +1132,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     )
                 }
             };
+            if repair_hint.is_none() {
+                repairs = 0;
+            }
             status = message;
             // Only carry the same accepted updates shown in the transcript.
             if let Some(note) =

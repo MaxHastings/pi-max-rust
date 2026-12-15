@@ -3310,6 +3310,8 @@ fn rejected_action_never_submits_new_bytes_or_marks_a_task_complete() {
         STAGE,
         r#"{"finish":"injected","lookup":["read",1,1]}"#,
         r#"{"finish":"second","finish":"duplicate"}"#,
+        r#"{"edit":1,"version":1,"spans":[],"finish":"injected"}"#,
+        r#"{"test":true,"finish":"injected"}"#,
     ]
     .into_iter();
     let (fields, review) = task
@@ -4120,9 +4122,10 @@ fn isolated_malformed_actions_can_recover_without_replaying_them() {
     let root = dir.path().canonicalize().unwrap();
     fs::write(root.join("a.rs"), "fn old() {}").unwrap();
     let bad = r#"{"lookups":[["search","hidden"]]}"#;
-    for (last, stopped) in [(FINISH, false), (bad, true)] {
+    for stopped in [false, true] {
         let (mut task, prompt, scope) = iterative_task(&root, false);
-        let mut replies = [bad, LOOK, bad, STAGE, bad, LOOK, last].into_iter();
+        let last = if stopped { bad } else { FINISH };
+        let mut replies = [bad, LOOK, bad, STAGE, bad, LOOK, bad, bad, bad, last].into_iter();
         let (fields, review) = task
             .run(&prompt, &scope, |sent, _, _| {
                 assert!(!sent.contains("hidden"));
@@ -4140,7 +4143,36 @@ fn isolated_malformed_actions_can_recover_without_replaying_them() {
 }
 
 #[test]
-fn malformed_lookup_discards_the_whole_group_and_stops_on_a_second_invalid_action() {
+fn a_cutoff_during_recovery_neither_resets_nor_uses_a_format_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}").unwrap();
+    for stopped in [false, true] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut calls = 0;
+        let (fields, _) = task
+            .run(&prompt, &scope, |sent, _, _| {
+                calls += 1;
+                assert!(!sent.contains("hidden"));
+                match calls {
+                    1 => Ok(LOOK.into()),
+                    2 => Ok(STAGE.into()),
+                    3 | 5 | 6 => Ok("hidden".into()),
+                    4 => Err(Failure::OutputLimit),
+                    7 if stopped => Ok("hidden".into()),
+                    7 => Ok(FINISH.into()),
+                    _ => panic!("extra recovery"),
+                }
+            })
+            .unwrap();
+        assert_eq!(calls, 7);
+        assert_eq!(fields["interrupted"] == "yes", stopped);
+        assert_eq!(fields["proposed"], "fn added() {");
+    }
+}
+
+#[test]
+fn malformed_lookup_discards_the_whole_group_and_stops_on_persistent_errors() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     fs::write(root.join("a.rs"), "fn undisclosed() {}").unwrap();
@@ -4156,10 +4188,10 @@ fn malformed_lookup_discards_the_whole_group_and_stops_on_a_second_invalid_actio
         assert!(sent.contains("Invalid action discarded") && sent.contains("Lookup forms"));
         assert!(activity.contains("Invalid action discarded"));
         assert!(!activity.contains("Lookup forms") && !activity.contains("private term"));
-        Ok("invalid again".into())
+        Ok(malformed.into())
     });
     assert!(result.is_err());
-    assert_eq!(calls, 2);
+    assert_eq!(calls, agent::ACTION_REPAIRS + 1);
     assert!(task.rows.excerpts.is_empty());
     assert_eq!(
         fs::read_to_string(root.join("a.rs")).unwrap(),
@@ -4185,7 +4217,7 @@ fn invalid_lookup_groups_yield_no_reusable_evidence_or_authority() {
                 Ok(bad.into())
             })
             .is_err());
-        assert_eq!(calls, 2);
+        assert_eq!(calls, agent::ACTION_REPAIRS + 1);
         assert!(task.rows.excerpts.is_empty());
     }
 }
