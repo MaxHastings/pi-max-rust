@@ -3,6 +3,14 @@ import SwiftUI
 // A local suggestion for the title field. Use a request that will be
 // saved with the title, never an attached file or an assistant reply.
 enum ThreadTitle {
+    static func display(savedTitle: String?, reviewObjective: String?, suggested: String?) -> String? {
+        if let savedTitle {
+            let trimmed = savedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return reviewObjective.flatMap { request($0, task: false) } ?? suggested
+    }
+
     static func request(_ message: String, task: Bool) -> String? {
         let focus = task ? message.range(of: "\n\nImmediate objective\n") : nil
         let start = focus?.upperBound ?? message.startIndex
@@ -61,7 +69,8 @@ struct AgentActivity: View {
     let text: String
     let running: Bool
     let searches: [String]
-    @State private var collapsed = false
+    @State private var showLookups: Bool?
+    @State private var showRetries = false
     @State private var expandedSearches = Set<Int>()
 
     struct Step {
@@ -69,6 +78,7 @@ struct AgentActivity: View {
         let icon: String
         let draft: Bool
         let warning: Bool
+        let formatRetry: Bool
         func visibleWhenCollapsed(current: Bool) -> Bool {
             current || draft || warning || icon == "testtube.2" || icon == "text.bubble" || icon == "arrow.uturn.backward"
         }
@@ -89,7 +99,8 @@ struct AgentActivity: View {
                 status = String(line[prefix.range.upperBound...])
             } else { status = String(line) }
             draft = status.hasPrefix("Staged ")
-            warning = ["Edit rejected", "Invalid action", "Task interrupted", "Output limit", "Retrying interrupted",
+            formatRetry = status.hasPrefix("Invalid action discarded · ") && status.hasSuffix(" · Retrying")
+            warning = !formatRetry && ["Edit rejected", "Invalid action", "Task interrupted", "Output limit", "Retrying interrupted",
                        "Cargo on draft copy · Failed", "Cargo check unavailable",
                        "Swift on draft copy · Failed", "Check unavailable", "Checks skipped"]
                 .contains(where: status.hasPrefix) || (draft && status.hasSuffix(" · Syntax error"))
@@ -99,7 +110,8 @@ struct AgentActivity: View {
             } else if !running && status == "Investigating the selected files" {
                 detail = "Started investigation"
             } else { detail = status }
-            if warning { icon = "exclamationmark.triangle" }
+            if formatRetry { icon = "arrow.clockwise" }
+            else if warning { icon = "exclamationmark.triangle" }
             else if draft { icon = "pencil.line" }
             else if status.hasPrefix("Removed draft · ") { icon = "arrow.uturn.backward" }
             else if status.hasPrefix("Read ") {
@@ -151,9 +163,10 @@ struct AgentActivity: View {
         let label = step.readPath.map { "Read " + $0 }
             ?? step.terms.last.map { "Search “\($0)”" } ?? pieces.first ?? step.detail
         let detail = step.ranges.isEmpty ? pieces.dropFirst().joined(separator: " · ") : step.ranges.joined(separator: ", ")
+        let finding = step.icon == "text.bubble"
         let color = step.warning ? Color.orange : step.draft ? Color.accentColor : Color.secondary
-        let title = Text(verbatim: label).fontWeight(step.draft ? .semibold : .regular)
-            .foregroundColor(step.warning || step.draft ? color : .primary)
+        let title = Text(verbatim: label).fontWeight(step.draft || finding ? .semibold : .regular)
+            .foregroundColor(step.warning || step.draft || step.formatRetry ? color : .primary)
         let tail = Text(verbatim: detail.isEmpty ? "" : "  " + detail)
             .foregroundColor(step.icon == "text.bubble" ? .primary : .secondary)
         return HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -178,24 +191,45 @@ struct AgentActivity: View {
                     .accessibilityLabel(open ? "Collapse search results" : "Show all search results")
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+            .font(.system(size: finding || step.draft ? 13 : 12))
+            .padding(.vertical, finding || step.draft ? 4 : 0)
     }
 
     var body: some View {
         let steps = Self.steps(text, running: running, searches: searches)
-        VStack(alignment: .leading, spacing: 9) {
-            if steps.count > 4 {
-                Button {
-                    collapsed.toggle()
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down").frame(width: 16)
-                        Text("Activity · \(steps.reduce(0) { $0 + $1.repeats }) steps")
+        let retries = steps.filter(\.formatRetry).count
+        let expanded = steps.count <= 4 || (showLookups ?? running)
+        VStack(alignment: .leading, spacing: 8) {
+            if steps.count > 4 || retries > 0 {
+                HStack(spacing: 14) {
+                    if steps.count > 4 {
+                        Button {
+                            showLookups = !expanded
+                        } label: {
+                            Label("Activity · \(steps.reduce(0) { $0 + $1.repeats }) steps",
+                                  systemImage: expanded ? "chevron.down" : "chevron.right")
+                        }
                     }
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    if retries > 0 {
+                        Button {
+                            showRetries.toggle()
+                        } label: {
+                            Label(retries == 1 ? "1 retry" : "\(retries) retries", systemImage: "arrow.clockwise")
+                                .underline(showRetries)
+                        }.help(showRetries ? "Hide response format retries" : "Show response format retries in place")
+                    }
+                }.buttonStyle(.plain).foregroundStyle(.secondary).font(.callout)
             }
             ForEach(steps.indices, id: \.self) { index in
                 let step = steps[index]
-                if !collapsed || step.visibleWhenCollapsed(current: running && index == steps.indices.last) {
+                let latest = running && index == steps.indices.last
+                if step.formatRetry {
+                    if showRetries { row(step, at: index) }
+                    else if latest {
+                        Label("Retrying response format…", systemImage: "arrow.clockwise")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                } else if expanded || step.visibleWhenCollapsed(current: latest) {
                     row(step, at: index)
                 }
             }

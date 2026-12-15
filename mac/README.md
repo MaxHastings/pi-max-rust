@@ -6,7 +6,9 @@ Use **Find files** (⌘P) to browse or edit. The local-only build also supports
 Direction, objectives, plans, saved conversations and Cargo checks.
 
 The sidebar lists open threads, with a pencil beside unsent drafts. Select
-a thread to switch. Open a saved thread directly under **Saved**.
+a thread to switch. The header uses the same title, preferring the
+saved name and then the first request. Unsent words stay out. Use the
+bookmark to save a thread. Open a saved thread directly under **Saved**.
 Expand **Direction** to edit it or manage objectives. Use **⌘⌥S** to hide
 or show the sidebar. The folder at the bottom switches projects.
 
@@ -57,9 +59,12 @@ When an edit arrives, expand **Draft** below the activity to inspect
 the current diff while work continues. Opening it keeps that file in
 view as other files change. Select **New edit** to follow the latest
 file, choose a file from the menu or collapse the diff to follow again.
-Collapse Activity to hide older routine searches and reads. The latest
-live step, Qwen updates, draft changes, check results and warnings remain visible. The live view is in memory
-only and disappears when the task stops or enters review.
+Reads and searches appear live. **Activity** folds longer lists of lookups
+when the task ends. Expand it to see their order. The latest step, Qwen
+updates, draft changes, check results and warnings stay visible. Choose
+the retry count to show automatic response format retries in place.
+The current diff preview is in memory only and disappears when the task
+stops or enters review.
 Only Apply writes a proposal to the project.
 
 After Apply, a typed Build or Maintain, a task from chat or a retry of

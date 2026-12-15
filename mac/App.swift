@@ -751,12 +751,9 @@ private struct ThreadViewState {
     let recentFiles: [String]
 
     var summary: String {
-        if let savedTitle { return savedTitle }
-        guard let first = turns.first else { return draft.isEmpty ? "New thread" : "Unsent draft" }
-        if let objective = first.reviewObjective, let summary = ThreadTitle.request(objective, task: false) {
-            return summary
-        }
-        return first.titleSuggestion ?? first.label
+        let first = turns.first
+        return ThreadTitle.display(savedTitle: savedTitle, reviewObjective: first?.reviewObjective,
+                                   suggested: first?.titleSuggestion) ?? first?.label ?? (draft.isEmpty ? "New thread" : "Unsent draft")
     }
 
     var title: String { "Thread \(number) · \(summary)" }
@@ -2253,6 +2250,7 @@ private struct Workspace: View {
             SidebarRow("Direction", "scope", draft: dirty, expanded: showingDirection) {
                 showingDirection.toggle()
             }.accessibilityLabel("Direction")
+                .help(saved.isEmpty ? "Set a project direction" : saved)
             if showingDirection { directionEditor }
             SidebarRow("Read Git changes", "arrow.left.arrow.right") { showingChanges = true }
                 .help("Run local Git status for this checkout, including other work. Git can read private files and history. No uploads or saved results.")
@@ -2271,7 +2269,7 @@ private struct Workspace: View {
 
     private func threadRow(_ id: String, _ thread: ThreadViewState) -> some View {
         let active = id == threadID
-        return SidebarRow("\(thread.number)  \(thread.summary)", "bubble.left", selected: active, draft: !thread.draft.isEmpty) {
+        return SidebarRow(thread.summary, "bubble.left", selected: active, draft: !thread.draft.isEmpty) {
             if active { composerFocused = true } else { switchThread(id) }
         }.accessibilityLabel(active ? "Current thread \(thread.number)" : "Switch to thread \(thread.number)")
             .help(thread.title).disabled(busy || editingFile)
@@ -2324,7 +2322,8 @@ private struct Workspace: View {
                                 Text(verbatim: projectName).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                                 Image(systemName: "chevron.up.chevron.down").font(.caption2)
                             }
-                        }.keyboardShortcut("o").accessibilityLabel("Open project…").help("Open another project (⌘O)\n" + root)
+                        }.keyboardShortcut("o").accessibilityLabel("Open project…").accessibilityValue(projectName)
+                            .help("Open another project (⌘O)\n" + root)
                         Spacer(minLength: 0)
                         Button("Enter path", systemImage: "arrow.right.to.line") { openingByPath = true }
                             .labelStyle(.iconOnly).foregroundStyle(.secondary).help("Enter folder path")
@@ -2411,6 +2410,7 @@ private struct Workspace: View {
             ? (draft.text, { investigation = nil; prepare("Build") }) : nil
         return InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly, previewSameFiles: draft.previewSameFiles, previewProject: draft.previewProject, recentWrite: draft.recentWrite, close: { investigation = nil }) { request in
             investigation = nil
+            if !dirty { showingDirection = false }
             action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
             let savedTurn = draft.saved?.source["retryRevision"] != nil
             if !savedTurn { answer = request.question }
@@ -2445,10 +2445,15 @@ private struct Workspace: View {
                     .labelStyle(.iconOnly).foregroundStyle(.secondary).help("Toggle sidebar (⌘⌥S)")
                     .keyboardShortcut("s", modifiers: [.command, .option])
             }
-            Text(verbatim: projectName).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(root)
-            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-            Text("Thread \(threadNumber)").foregroundStyle(.secondary).fixedSize()
-            Spacer()
+            if reviewing || !sidebarVisible {
+                Text(verbatim: projectName).lineLimit(1).truncationMode(.middle).help(root)
+                    .foregroundStyle(.secondary).frame(maxWidth: 156, alignment: .leading)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+            }
+            Text(verbatim: currentThread.summary).font(.system(size: 14, weight: .semibold))
+                .lineLimit(1).truncationMode(.tail).help(currentThread.title)
+            Text("Thread \(threadNumber)").font(.callout).foregroundStyle(.secondary).fixedSize()
+            Spacer(minLength: 0)
             if reviewing {
                 if !turns.isEmpty && following {
                     Button("Conversation", systemImage: "chevron.up") {
@@ -2471,7 +2476,7 @@ private struct Workspace: View {
                     Button("Save thread", systemImage: "bookmark") {
                         refreshSavedThread()
                         if !archiveRevision.isEmpty { selection = .save }
-                    }.keyboardShortcut("s").help("Choose what to save on this Mac (⌘S)")
+                    }.labelStyle(.iconOnly).keyboardShortcut("s").help("Save thread on this Mac (⌘S)")
                 }
                 if !sidebarVisible {
                     Button("New thread", systemImage: "square.and.pencil") { switchThread("new") }
