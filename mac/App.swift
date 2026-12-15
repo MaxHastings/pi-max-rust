@@ -348,214 +348,267 @@ private struct ReviewEditor: View {
         }
     }
 
-    private func reviewText(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: title).font(.callout.bold())
-            ScrollView {
-                Text(verbatim: text).frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+    @State private var requestingFix = false
+    @State private var advancedFix = false
+    private var correcting: Bool { requestingFix || failure != nil || !note.isEmpty || !checkExcerpt.isEmpty }
+    private var hasCheckDetails: Bool { !completedCheck.isEmpty || !checkProblem.isEmpty || fields["history"] != nil }
+    private var canSend: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var fileName: String { shown["draftPath"] ?? shown["path"] ?? "" }
+
+    private func fileRow(_ item: Fields, other: Bool) -> some View {
+        let name = item["draftPath"] ?? item["path"] ?? ""
+        let selected = second == other
+        let locked = !selected && (failure != nil || !note.isEmpty || !checkExcerpt.isEmpty)
+        return Button {
+            if !selected {
+                second = other
+                reviewedBoth = true
+                includeFeedback = false
+                includeRemoved = false
+                problem = ""
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+            section = "diff"
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: item["newSource"] == nil ? "doc" : "doc.badge.plus")
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                Text(verbatim: name).lineLimit(1).truncationMode(.middle)
+                    .fontWeight(selected ? .semibold : .regular)
+                Spacer(minLength: 4)
+                if let a = Int(item["added"] ?? ""), let r = Int(item["removed"] ?? "") {
+                    LineCounts(added: a, removed: r)
+                }
+                Image(systemName: selected ? "chevron.down" : "chevron.right")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }.padding(.horizontal, 10).frame(height: 31)
+                .background(selected ? Color.primary.opacity(0.075) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(locked).accessibilityLabel(name)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .help(locked ? "Finish or clear your correction before changing files." : (item["path"] ?? name))
+    }
+
+    private var header: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                Text(paired ? "2 proposed files" : "1 proposed file").font(.headline)
+                if paired, let next = companion(fields),
+                   let a = Int(fields["added"] ?? ""), let b = Int(next["added"] ?? ""),
+                   let c = Int(fields["removed"] ?? ""), let d = Int(next["removed"] ?? "") {
+                    LineCounts(added: a + b, removed: c + d)
+                }
+                Spacer()
+                Picker("Show", selection: $section) {
+                    Text("Diff").tag("diff")
+                    Text("Proposed file").tag("proposed")
+                    Text("Task details").tag("details")
+                    if hasCheckDetails { Text("Check results").tag("checks") }
+                }.labelsHidden().frame(width: 138)
+                Button("Pause review…") { pausing = .pause }.buttonStyle(.plain)
+                Menu {
+                    if !correcting {
+                        Button("Edit locally…") { editingLocally = true }
+                        if !paired, let previousCorrection {
+                            Button("Reuse last correction") {
+                                note = previousCorrection.message
+                                checkExcerpt = previousCorrection.taskOutput
+                            }
+                        }
+                    }
+                    if paired {
+                        Toggle("Keep a local unencrypted copy of the second draft until verified", isOn: $keepRemaining)
+                    }
+                    Divider()
+                    Button("Discard change", role: .destructive) { decide(false, nil, false) }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 22, height: 22)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Change options")
+            }.padding(.horizontal, 6)
+            fileRow(fields, other: false)
+            if let next = companion(fields) { fileRow(next, other: true) }
+        }.padding(.horizontal, 12).padding(.vertical, 10)
+    }
+
+    private func detail(_ title: String, _ value: String?) -> some View {
+        Group {
+            if let value, !value.isEmpty {
+                Text(verbatim: title).font(.headline)
+                Text(verbatim: value).textSelection(.enabled).lineSpacing(3).padding(.bottom, 10)
+            }
+        }
+    }
+
+    @ViewBuilder private var preview: some View {
+        if section == "details" || section == "checks" {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if section == "checks" {
+                        detail("Latest checks on copies", completedCheck)
+                        detail("Check problem", checkProblem)
+                        detail("Before pause · inputs not rechecked", fields["history"])
+                    } else {
+                        detail("Location", shown["path"])
+                        detail("Task", shown["instruction"])
+                        detail("Qwen’s explanation", shown["explanation"])
+                        detail("Earlier feedback", shown["feedback"])
+                        detail("File size", shown["lines"])
+                        detail("Local syntax", shown["syntax"])
+                        detail("Local check inputs", checkInputs)
+                        if paired {
+                            detail("Save order", "Apply saves the files in the order shown. It can stop partway. Native keeps paths and hashes locally until verified. Change options can also keep the second draft unencrypted for recovery.")
+                        }
+                    }
+                }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            ChangeText(text: shown[section] ?? "", diff: section == "diff")
+        }
+    }
+
+    @ViewBuilder private var warnings: some View {
+        if local { Text("Edited locally · Check this version again.").foregroundStyle(.secondary) }
+        if fields["unchanged"] == "yes" {
+            Text("No revision made. This matches the previous draft.").foregroundStyle(.orange)
+        }
+        if let interruption = fields["interruption"] {
+            Text(verbatim: interruption).foregroundStyle(.orange)
+        }
+        if shown["diagnostic"] != nil { syntaxCheck }
+        if let failure {
+            Text(verbatim: "Previous draft retired. " + failure).foregroundStyle(.orange).textSelection(.enabled)
+            if let unusedReply {
+                DisclosureGroup("Unused reply", isExpanded: $showingReply) {
+                    ScrollView { Text(verbatim: unusedReply).textSelection(.enabled) }.frame(height: 62)
+                }
+            }
+        } else {
+            if let checkWarning {
+                Label(checkWarning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    .fontWeight(.medium).textSelection(.enabled)
+            }
+            if !checkProblem.isEmpty { Text(verbatim: checkProblem).foregroundStyle(.red).textSelection(.enabled) }
+        }
+    }
+
+    private var correction: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                TextField("What should change?", text: $note, axis: .vertical)
+                    .lineLimit(1...3).accessibilityLabel("Correction").onChange(of: note) { problem = "" }
+                if failure == nil && note.isEmpty && checkExcerpt.isEmpty {
+                    Button("Cancel") { requestingFix = false }
+                }
+                if modelConfigured {
+                    Button(continuingTask || fixingCheck ? "Review task fix…" : "Reconsider task…") { replacing = true }
+                        .disabled(!canSend).buttonStyle(.borderedProminent)
+                        .help("Preview a new task with this feedback. Nothing is sent yet.")
+                }
+            }
+            if !checkExcerpt.isEmpty {
+                HStack {
+                    DisclosureGroup("Selected check output · untrusted, may be stale") {
+                        ScrollView {
+                            Text(verbatim: checkExcerpt).font(.caption.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(height: 58)
+                    }
+                    Button("Remove output") { checkExcerpt = ""; problem = "" }
+                }
+            }
+            if modelConfigured && !local {
+                DisclosureGroup("Correct only " + fileName, isExpanded: $advancedFix) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
+                            .onChange(of: diffOnly) { problem = "" }
+                        HStack {
+                            if shown["canIncludeRemoved"] == "yes" {
+                                Toggle("Include removed lines", isOn: $includeRemoved).onChange(of: includeRemoved) { problem = "" }
+                            }
+                            if shown["feedback"] != nil {
+                                Toggle("Include earlier feedback", isOn: $includeFeedback).onChange(of: includeFeedback) { problem = "" }
+                            }
+                        }
+                        HStack {
+                            if shown["taskFiles"] != nil {
+                                Button("Inspect task files…") { reviewingTaskFiles = true }
+                            }
+                            if shown["focused"] == "yes" || diffOnly {
+                                Button("Review with file lookups") { previewCorrection(lookups: true) }
+                            }
+                            Button("Review correction") { previewCorrection(lookups: false) }
+                        }.disabled(!canSend)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if !problem.isEmpty { Text(verbatim: problem).foregroundStyle(.red) }
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            if separateChecks {
+                Button("Check both…") {
+                    let result = call(["op":"check_preview", "proposalId":fields["review"] ?? "",
+                                       "suite":requestedCheck == "library" ? "library" : "project", "both":"yes"])
+                    if let error = result["error"] { checkProblem = error }
+                    else { testing = CheckRequest(details: result, file: nil, originalRequest: nil) }
+                }.help(checkInputs)
+                Menu("Check one") {
+                    checkButton(swift: false)
+                    checkButton(swift: true)
+                }.fixedSize().help(checkInputs)
+            } else {
+                checkButton(swift: swiftFile).help(checkInputs)
+            }
+            if hasCheckDetails {
+                Button(section == "checks" ? "Back to diff" : completedCheck.isEmpty ? "Earlier checks" : "Check results") {
+                    section = section == "checks" ? "diff" : "checks"
+                }.buttonStyle(.link)
+            }
+            Spacer(minLength: 0)
+            if modelConfigured { Button("Request fix") { requestingFix = true } }
+            if paired && !reviewedBoth {
+                Button("Review next file", systemImage: "arrow.right") {
+                    second.toggle()
+                    reviewedBoth = true
+                    section = "diff"
+                }.buttonStyle(.borderedProminent)
+            } else {
+                Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
     }
 
     private var editor: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(fields["unchanged"] == "yes" ? "No revision made" : paired ? "Review both changes" : "Review file change")
-                    .font(.title2.bold())
-                if paired {
-                    Picker("File", selection: $second) {
-                        Text("File 1").tag(false)
-                        Text("File 2").tag(true)
-                    }.pickerStyle(.segmented).frame(width: 175)
-                        .onChange(of: second) {
-                            if companion(fields) != nil { reviewedBoth = true }
-                            section = "diff"
-                            includeFeedback = false
-                            includeRemoved = false
-                            problem = ""
-                        }
-                }
-                Spacer()
-                if failure == nil && note.isEmpty && checkExcerpt.isEmpty {
-                    Button("Edit locally…") { editingLocally = true }
-                }
-                Button("Pause review…") { pausing = .pause }
-                Text(verbatim: shown["lines"] ?? "").foregroundStyle(.secondary)
-            }
-            if local {
-                Text(modelConfigured ? "Local revision · Review and check again. Use Reconsider task for further model changes." : "Local revision · Review and check again.")
-                    .font(.callout.bold())
-            }
-            if fields["unchanged"] == "yes" {
-                Text("The proposed files match the previous draft byte for byte. Check the feedback before applying.")
-                    .font(.callout.bold()).foregroundStyle(.orange)
-            }
-            if let interruption = fields["interruption"] {
-                Text(verbatim: interruption).foregroundStyle(.orange).font(.callout)
-            }
-            Text(verbatim: (shown["newSource"] == nil ? "" : "New file · ") + (shown["path"] ?? "")).textSelection(.enabled)
-            HStack(alignment: .top, spacing: 14) {
-                reviewText("Original edit request", shown["instruction"] ?? "Request unavailable")
-                if let explanation = shown["explanation"] {
-                    Divider()
-                    reviewText("Qwen’s explanation", explanation)
-                }
-            }.frame(height: 86)
-            Picker("Show", selection: $section) {
-                Text("Changes").tag("diff")
-                Text("Proposed file").tag("proposed")
-                if shown["feedback"] != nil { Text("Earlier feedback").tag("feedback") }
-            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 428)
-            Group {
-                if section == "feedback", let feedback = shown["feedback"] {
-                    ScrollView {
-                        Text(verbatim: feedback).textSelection(.enabled).padding()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+            preview.id(second).frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                warnings.font(.callout)
+                if correcting {
+                    correction
                 } else {
-                    ChangeText(text: shown[section] ?? "", diff: section == "diff")
-                }
-            }.id(second).frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
-            syntaxCheck
-            if failure == nil { Text(checkInputs).font(.caption).foregroundStyle(.secondary) }
-            if separateChecks && failure == nil {
-                HStack {
-                    Button("Check both…") {
-                        let result = call(["op":"check_preview", "proposalId":fields["review"] ?? "",
-                                           "suite":requestedCheck == "library" ? "library" : "project", "both":"yes"])
-                        if let error = result["error"] { checkProblem = error }
-                        else { testing = CheckRequest(details: result, file: nil, originalRequest: nil) }
+                    if let requestedCheck {
+                        Text("Qwen suggests " + (requestedCheck == "swift" ? "a Swift type check." : requestedCheck == "project" ? "project tests." : "library tests."))
+                            .font(.callout).foregroundStyle(.secondary)
                     }
-                    Menu("Check one") {
-                        checkButton(swift: false)
-                        checkButton(swift: true)
-                    }.fixedSize()
-                    Text("Separate copies. Neither links the app.").font(.caption)
-                }
-            }
-            if let history = fields["history"], !history.isEmpty && completedCheck.isEmpty {
-                ScrollView {
-                    Text(verbatim: "Before pause · inputs not rechecked\n" + history)
-                        .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 62)
-            }
-            if !completedCheck.isEmpty || !checkProblem.isEmpty {
-                let checkStatus = [checkProblem, completedCheck].filter { !$0.isEmpty }.joined(separator: "\n")
-                ScrollView {
-                    Text(verbatim: checkStatus).font(.callout).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 62)
-            }
-            if modelConfigured || !note.isEmpty || !checkExcerpt.isEmpty {
-                if !local && paired && (!note.isEmpty || !checkExcerpt.isEmpty) {
-                    Text(continuingTask || fixingCheck ? "Review task fix continues both drafts. Review correction edits only the selected file." :
-                         "A correction edits File \(second ? 2 : 1) only. Reconsidering replaces both drafts. Review and check any new proposal again.")
-                        .font(.callout.bold())
-                }
-                HStack {
-                    TextField("What should change in this proposal?", text: $note, axis: .vertical)
-                        .lineLimit(1...3).accessibilityLabel("Correction")
-                        .onChange(of: note) { problem = "" }
-                    if modelConfigured && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button(continuingTask || fixingCheck ? "Review task fix…" : "Reconsider task…") { replacing = true }
-                            .help(continuingTask || fixingCheck ? "Preview the same files locally with your feedback. Choose whether to share the drafts." :
-                                "Investigate the task again with this feedback. Qwen can propose changes in a different file.")
+                    if paired {
+                        let order = fields["newSource"] == nil ? "Saves in order" : "Creates the first file, then replaces the second"
+                        Text(order + " · Can stop partway · Keeps local paths and hashes" + (keepRemaining ? " and the second draft unencrypted" : "") + " until verified.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if fields["newSource"] != nil {
+                        Text("Apply creates a new file in this project.").font(.callout)
                     }
+                    actions
                 }
-                if !checkExcerpt.isEmpty {
-                    HStack {
-                        DisclosureGroup("Selected check output · untrusted, may be stale") {
-                            ScrollView {
-                                Text(verbatim: checkExcerpt).font(.caption.monospaced()).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }.frame(height: 58)
-                        }
-                        Button("Remove output") { checkExcerpt = ""; problem = "" }
-                    }
-                }
-                if !local && !note.isEmpty {
-                    HStack(spacing: 18) {
-                        Toggle("Limit editable lines to the diff and its context", isOn: $diffOnly)
-                            .onChange(of: diffOnly) { problem = "" }
-                        if shown["canIncludeRemoved"] == "yes" {
-                            Toggle("Include removed lines", isOn: $includeRemoved)
-                                .help("Add the removed lines from the original scope as read-only context. Review them before sending.")
-                                .onChange(of: includeRemoved) { problem = "" }
-                        }
-                        if shown["feedback"] != nil {
-                            Toggle("Include earlier feedback", isOn: $includeFeedback)
-                                .help("Send the notes shown in Earlier feedback. Prior check attachments stay out.")
-                                .onChange(of: includeFeedback) { problem = "" }
-                        }
-                    }
-                }
-                if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
-            }
-            if let failure {
-                HStack {
-                    Text("Previous change retired. Review your correction to retry or discard. " + failure)
-                        .foregroundStyle(.orange).textSelection(.enabled)
-                    if let unusedReply {
-                        Button("View unused reply") { showingReply = true }
-                            .popover(isPresented: $showingReply) {
-                                ScrollView {
-                                    Text(verbatim: unusedReply).font(.callout.monospaced()).textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }.padding().frame(width: 520, height: 270)
-                            }
-                    }
-                }
-            } else {
-                if let checkWarning {
-                    Label(checkWarning, systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout.bold()).foregroundStyle(.red)
-                }
-                if paired {
-                    Text(fields["newSource"] == nil
-                         ? "Apply saves in order and can stop partway. Native keeps paths and fingerprints locally until verified. No commands run."
-                         : "Apply creates File 1, then replaces File 2. It can stop partway. Native keeps paths and fingerprints locally until verified.").font(.callout)
-                    Toggle("Also keep a local, unencrypted copy of File 2’s draft until verified for recovery", isOn: $keepRemaining)
-                        .font(.callout)
-                } else {
-                    Text(fields["newSource"] == nil
-                         ? "Apply replaces this file in your project. No commands or tests will run."
-                         : "Apply creates a new file. It cannot replace an existing file. No commands or tests will run.")
-                }
-            }
-            HStack {
-                Button("Discard change") { decide(false, nil, false) }.keyboardShortcut(.cancelAction)
-                if !paired && note.isEmpty && checkExcerpt.isEmpty, let previousCorrection {
-                    Button("Reuse last correction") {
-                        note = previousCorrection.message
-                        checkExcerpt = previousCorrection.taskOutput
-                    }
-                        .help("Restore the previous correction, including any earlier check output, to this draft. Review it for stale details before sending.")
-                }
-                if failure == nil && !separateChecks {
-                    checkButton(swift: swiftFile)
-                }
-                Spacer()
-                if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
-                    if paired && !reviewedBoth { Text(second ? "Review File 1 to continue" : "Review File 2 to continue").foregroundStyle(.secondary) }
-                    Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
-                        .disabled(paired && !reviewedBoth).buttonStyle(.borderedProminent)
-                } else if modelConfigured && !local {
-                    Group {
-                        if shown["taskFiles"] != nil {
-                            Button("Inspect task files…") { reviewingTaskFiles = true }
-                                .help("Review the original task files for read-only lookups during this correction.")
-                        }
-                        if shown["focused"] == "yes" || diffOnly {
-                            Button("Review with file lookups") { previewCorrection(lookups: true) }
-                                .help("Review optional read-only access to the rest of this file before sending.")
-                        }
-                        Button("Review correction") { previewCorrection(lookups: false) }
-                            .buttonStyle(.borderedProminent)
-                    }.disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }.padding(22).frame(width: 760, height: paired ? 654 : 604).interactiveDismissDisabled()
+            }.padding(14)
+        }.containerRelativeFrame(.vertical) { height, _ in
+            max(height - 2, advancedFix && correcting ? 660 : 475)
+        }
+            .interactiveDismissDisabled()
             .sheet(item: $pausing, onDismiss: {
                 if leaving { quit.finish() }
             }) { action in
@@ -728,6 +781,8 @@ private struct Workspace: View {
     }
     @State private var following = true
     @State private var scroll = ScrollPosition(edge: .top)
+    @State private var historyEnd: CGFloat = 0
+    @State private var visibleHeight: CGFloat = 0
     private var dirty: Bool { !text.utf8.elementsEqual(saved.utf8) }
 
     private func load(_ path: String) {
@@ -1339,10 +1394,10 @@ private struct Workspace: View {
                     discuss(turn)
                 }
             }
-            if canMakeTask && (current || !chatting) {
-                Button("Make task", systemImage: "hammer") {
+            if canMakeTask && (current || !chatting) && discussing != turn.id {
+                Button(composingTask ? "Include answer" : "Make task", systemImage: composingTask ? "paperclip" : "hammer") {
                     makeTask(turn)
-                }.help("Edit this answer as a task, or attach it to your draft.")
+                }.help("Start with your own request. If you already have a draft, add this answer as context.")
             }
             if chatting {
                 Menu {
@@ -1373,8 +1428,12 @@ private struct Workspace: View {
     }
 
     private func makeTask(_ turn: Turn) {
-        discussing = answer.isEmpty ? nil : turn.id
-        if answer.isEmpty { answer = turn.response }
+        if answer.isEmpty && !composingTask {
+            answer = turn.message
+            discussing = nil
+        } else {
+            discussing = turn.id
+        }
         includePlan = false
         composingTask = true
         composerFocused = true
@@ -1387,7 +1446,11 @@ private struct Workspace: View {
                     let latestTask = turns.last(where: { $0.taskEvidence != nil })?.id
                     ForEach(turns) { turn in
                         VStack(alignment: .leading, spacing: 10) {
-                            if turn.label == "Saved turn" {
+                            if turn.label == "Resumed review" && change?.index == turns.indices.last && turns.last?.id == turn.id {
+                                Label("Saved conversation · previous checks may be stale", systemImage: "clock")
+                                    .font(.callout.bold()).foregroundStyle(.secondary)
+                                ChangeTranscript(text: turn.response)
+                            } else if turn.label == "Saved turn" {
                                 Label("Saved turn · historical only", systemImage: "clock").font(.callout.bold()).foregroundStyle(.secondary)
                                 ChangeTranscript(text: turn.message)
                                 if modelConfigured, let saved = turn.savedRetry {
@@ -1584,11 +1647,15 @@ private struct Workspace: View {
                     }.disabled(reviewing)
                     if reviewing {
                         decision
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                proxy.frame(in: .named("transcript")).minY
+                            } action: { historyEnd = $0 }
                             .background(.background, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(.separator))
                             .frame(maxWidth: .infinity)
                     }
-                }.frame(maxWidth: reviewing ? .infinity : 720).padding(.horizontal, reviewing ? 0 : 10)
+                }.coordinateSpace(name: "transcript")
+                    .frame(maxWidth: reviewing ? .infinity : 720).padding(.horizontal, reviewing ? 0 : 10)
                     .frame(maxWidth: .infinity)
             }
             .accessibilityLabel("Conversation")
@@ -1598,6 +1665,7 @@ private struct Workspace: View {
                 if following { scroll.scrollTo(edge: .bottom) }
             }
             .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
+                if visibleHeight != new.containerSize.height { visibleHeight = new.containerSize.height }
                 let atEnd = new.visibleRect.maxY >= new.contentSize.height - 2
                 if atEnd {
                     following = true
@@ -1757,7 +1825,7 @@ private struct Workspace: View {
     private var contextLabel: String {
         if composingTask { return "Task draft" }
         if discussing != nil { return "Qwen · Selected turn" }
-        if asking { return includePlan ? "Qwen · With plan" : "Qwen · Message only" }
+        if asking { return includePlan ? "Qwen · Chat with plan" : "Qwen · Chat without file access" }
         if chatTurns > 0 { return "Qwen · \(chatTurns) earlier \(chatTurns == 1 ? "exchange" : "exchanges")" }
         return "Qwen · Review context"
     }
@@ -1854,7 +1922,7 @@ private struct Workspace: View {
             }
             if let backgroundTurn, !busy {
                 HStack {
-                    DisclosureGroup(composingTask ? "Include earlier answer" : "Include this earlier turn with your message") {
+                    DisclosureGroup(composingTask ? "Answer attached" : "Earlier turn attached") {
                         ScrollView {
                             Text(verbatim: composingTask ? backgroundTurn.response : backgroundTurn.discussion).textSelection(.enabled)
                         }.frame(maxHeight: 120)
@@ -1989,8 +2057,8 @@ private struct Workspace: View {
                 showingDirection.toggle()
             }.accessibilityLabel("Direction")
             if showingDirection { directionEditor }
-            SidebarRow("Working changes", "arrow.left.arrow.right") { showingChanges = true }
-                .disabled(!answer.isEmpty)
+            SidebarRow("Read Git changes", "arrow.left.arrow.right") { showingChanges = true }
+                .help("Run local Git status for this checkout, including other work. Git can read private files and history. No uploads or saved results.")
             SidebarRow("Plan", "doc.text", expanded: showingPlan) { showingPlan.toggle() }
             if showingPlan { planSection.padding(.horizontal, 8) }
             SidebarRow("Cargo tests", "testtube.2") { reviewTests() }
@@ -2178,7 +2246,13 @@ private struct Workspace: View {
             Text("Thread \(threadNumber)").foregroundStyle(.secondary).fixedSize()
             Spacer()
             if reviewing {
-                Label(change != nil ? "Review change" : "Review request", systemImage: "eye")
+                if !turns.isEmpty && following {
+                    Button("Conversation", systemImage: "chevron.up") {
+                        following = false
+                        scroll.scrollTo(y: max(0, historyEnd - visibleHeight + 40))
+                    }
+                }
+                Label(change != nil ? "Proposed changes" : "Review request", systemImage: change != nil ? "arrow.left.arrow.right" : "eye")
                     .foregroundStyle(.secondary)
             } else {
                 if unfinishedSave {
@@ -2247,7 +2321,14 @@ private struct Workspace: View {
 
     var body: some View {
         Group {
-            if root.isEmpty { welcome } else { workspace }
+            if root.isEmpty { welcome } else {
+                workspace.disabled(showingChanges).accessibilityHidden(showingChanges)
+                    .overlay {
+                        if showingChanges {
+                            WorkingChanges(root: root) { showingChanges = false }.id(root)
+                        }
+                    }
+            }
         }
         .windowDismissBehavior(busy || reviewing || hasUnsavedWork() ? .disabled : .automatic)
         .onAppear {
@@ -2295,7 +2376,6 @@ private struct Workspace: View {
                 }
             }
         }
-        .sheet(isPresented: $showingChanges) { WorkingChanges(root: root) }
         .sheet(isPresented: $editingObjectives) {
             if let goals {
                 ObjectivesEditor(root: root, record: directionRecord, draft: goals, saved: acceptDirection)

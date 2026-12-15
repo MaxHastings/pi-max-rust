@@ -50,22 +50,42 @@ struct AgentActivity: View {
         let icon: String
         let draft: Bool
         let warning: Bool
+        var repeats = 1
 
-        init(_ line: Substring) {
+        init(_ line: Substring, running: Bool = false) {
             let status: String
-            if let prefix = line.firstMatch(of: #/^(Task|Request) [0-9]+ of [0-9]+ · /#) {
+            if let prefix = line.firstMatch(of: #/^(Task|Request|Draft|Correction) [0-9]+ of [0-9]+ · /#) {
                 status = String(line[prefix.range.upperBound...])
             } else { status = String(line) }
             draft = status.hasPrefix("Staged ")
             warning = ["Edit rejected", "Invalid action", "Task interrupted", "Output limit", "Retrying interrupted"]
                 .contains(where: status.hasPrefix) || (draft && status.hasSuffix(" · Syntax error"))
-            detail = draft ? "Drafted " + status.dropFirst(7) : status
+            if draft { detail = "Drafted " + status.dropFirst(7) }
+            else if !running && status.hasPrefix("Drafting a change to ") {
+                detail = "Requested a change to " + status.dropFirst("Drafting a change to ".count)
+            } else if !running && status == "Investigating the selected files" {
+                detail = "Started investigation"
+            } else { detail = status }
             if warning { icon = "exclamationmark.triangle" }
             else if draft { icon = "pencil.line" }
             else if status.hasPrefix("Read ") { icon = "doc.text" }
             else if status.hasPrefix("Search") { icon = "magnifyingglass" }
-            else { icon = "circle.dotted" }
+            else { icon = running ? "circle.dotted" : "list.bullet" }
         }
+    }
+
+    static func steps(_ text: String, running: Bool) -> [Step] {
+        var result = [Step]()
+        for line in text.split(separator: "\n") {
+            let step = Step(line, running: running)
+            if (step.icon == "magnifyingglass" || step.icon == "doc.text"),
+               result.last?.detail.utf8.elementsEqual(step.detail.utf8) == true {
+                result[result.count - 1].repeats += 1
+            } else {
+                result.append(step)
+            }
+        }
+        return result
     }
 
     private func row(_ step: Step) -> some View {
@@ -81,11 +101,15 @@ struct AgentActivity: View {
                 .accessibilityHidden(true)
             Text("\(title)\(tail)")
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if step.repeats > 1 {
+                Text("×\(step.repeats)").monospacedDigit().foregroundStyle(.secondary)
+                    .help("Consecutive lookups with the same visible result.")
+            }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     var body: some View {
-        let steps = text.split(separator: "\n").map(Step.init)
+        let steps = Self.steps(text, running: running)
         VStack(alignment: .leading, spacing: 9) {
             if !running && steps.count > 4 {
                 Button {
@@ -93,7 +117,7 @@ struct AgentActivity: View {
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: collapsed ? "chevron.right" : "chevron.down").frame(width: 16)
-                        Text("Activity · \(steps.count) steps")
+                        Text("Activity · \(steps.reduce(0) { $0 + $1.repeats }) steps")
                     }
                 }.buttonStyle(.plain).foregroundStyle(.secondary)
             }
@@ -189,33 +213,145 @@ struct ChangeTranscript: View {
     }
 }
 
-struct ChangeText: View {
-    let text: String
-    let diff: Bool
+struct LineCounts: View {
+    let added: Int
+    let removed: Int
+    @Environment(\.colorScheme) private var scheme
 
-    private var styled: AttributedString {
-        var result = AttributedString()
-        for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-            if index > 0 { result.append(AttributedString("\n")) }
-            var row = AttributedString(String(line))
-            switch line.first {
-            case "+": row.backgroundColor = .green.opacity(0.17)
-            case "-": row.backgroundColor = .red.opacity(0.17)
-            case "@": row.backgroundColor = .accentColor.opacity(0.14)
-            default: break
+    var body: some View {
+        HStack(spacing: 7) {
+            Text("+\(added)").foregroundStyle(scheme == .dark ? Color.mint : Color(red: 0.04, green: 0.43, blue: 0.24))
+            Text("−\(removed)").foregroundStyle(scheme == .dark ? Color(red: 1, green: 0.55, blue: 0.54) : Color(red: 0.75, green: 0.16, blue: 0.19))
+        }.font(.system(size: 12, weight: .medium, design: .monospaced)).fixedSize()
+            .accessibilityElement(children: .combine)
+    }
+}
+
+// Decorations use UTF-16 offsets into the unaltered patch. Git can omit
+// counts of one and append a function name after the closing @@.
+struct PatchLine {
+    let kind: Character
+    var old: Int?
+    var new: Int?
+
+    static func index(_ patch: String) -> [Int: PatchLine] {
+        var result: [Int: PatchLine] = [:]
+        var offset = 0, old = 0, new = 0, left = 0, right = 0
+        for line in patch.utf8.split(separator: 10, omittingEmptySubsequences: false) {
+            let value = String(decoding: line, as: UTF8.self)
+            defer { offset += value.utf16.count + 1 }
+            if value.hasPrefix("@@ "),
+               let header = value.prefixMatch(of: #/@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@/#),
+               let a = Int(header.1), let b = Int(header.2 ?? "1"),
+               let c = Int(header.3), let d = Int(header.4 ?? "1"),
+               a <= Int.max - b, c <= Int.max - d {
+                (old, left, new, right) = (a, b, c, d)
+                result[offset] = PatchLine(kind: "@")
+            } else if left > 0 || right > 0 {
+                switch value.first {
+                case "+" where right > 0:
+                    result[offset] = PatchLine(kind: "+", new: new)
+                    new += 1
+                    right -= 1
+                case "-" where left > 0:
+                    result[offset] = PatchLine(kind: "-", old: old)
+                    old += 1
+                    left -= 1
+                case " " where left > 0 && right > 0:
+                    result[offset] = PatchLine(kind: " ", old: old, new: new)
+                    old += 1
+                    new += 1
+                    left -= 1
+                    right -= 1
+                case "\\": break
+                default: left = 0; right = 0
+                }
             }
-            result.append(row)
         }
         return result
     }
+}
 
-    var body: some View {
-        ScrollView([.vertical, .horizontal]) {
-            Group {
-                if diff && text.utf8.count < 256 * 1024 { Text(styled) }
-                else { Text(verbatim: text) }
-            }.font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                .fixedSize().padding()
-        }.defaultScrollAnchor(.topLeading, for: .alignment).background(.background)
+// Draw gutters outside the text storage so selection and copy retain
+// exactly the original diff, including whitespace and newline markers.
+private final class PatchView: NSTextView {
+    var rows: [Int: PatchLine] = [:]
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let layout = layoutManager, let container = textContainer, !rows.isEmpty else { return }
+        let origin = textContainerOrigin
+        let range = layout.glyphRange(forBoundingRect: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
+        layout.enumerateLineFragments(forGlyphRange: range) { [self] line, _, _, glyphs, _ in
+            guard glyphs.length > 0, let row = rows[layout.characterIndexForGlyph(at: glyphs.location)] else { return }
+            let y = origin.y + line.minY
+            let fill: NSColor?
+            switch row.kind {
+            case "+": fill = .systemGreen
+            case "-": fill = .systemRed
+            case "@": fill = .systemBlue
+            default: fill = nil
+            }
+            if let fill {
+                fill.withAlphaComponent(row.kind == "@" ? 0.09 : 0.14).setFill()
+                NSRect(x: 0, y: y, width: bounds.width, height: line.height).fill()
+            }
+            for (x, number) in [(origin.x / 2 - 10, row.old), (origin.x - 10, row.new)] {
+                guard let number else { continue }
+                let label = String(number) as NSString
+                let size = label.size(withAttributes: attrs)
+                label.draw(at: NSPoint(x: x - size.width, y: y + (line.height - size.height) / 2), withAttributes: attrs)
+            }
+        }
+    }
+}
+
+struct ChangeText: NSViewRepresentable {
+    let text: String
+    let diff: Bool
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        let view = PatchView(usingTextLayoutManager: false)
+        view.drawsBackground = false
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.isHorizontallyResizable = true
+        view.isVerticallyResizable = true
+        view.autoresizingMask = [.width]
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.containerSize = view.maxSize
+        view.textContainer?.lineFragmentPadding = 0
+        view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        view.textColor = .labelColor
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = 21
+        view.defaultParagraphStyle = style
+        scroll.documentView = view
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? PatchView else { return }
+        let inset: CGFloat = diff ? 96 : 14
+        guard view.textContainerInset.width != inset || !view.string.utf8.elementsEqual(text.utf8) else { return }
+        view.setAccessibilityLabel(diff ? "Diff" : "Proposed file")
+        view.textContainerInset = NSSize(width: inset, height: 9)
+        view.rows = diff ? PatchLine.index(text) : [:]
+        view.string = text
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        view.needsDisplay = true
     }
 }

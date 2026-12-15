@@ -19,8 +19,10 @@ Hover over it to see the model and destination. Use **Tools → Preview
 message** to inspect the exact request. Selecting a saved plan requires
 review before sending.
 
-**Make task** puts a reply in an editable task draft. If you already have a
-draft, the answer appears as a removable attachment. **Discuss** selects one result as background for a
+**Make task** starts an editable task with your own message. The reply stays
+in the thread. Choose **Include answer** to attach it. If you already have
+a draft, **Make task** attaches the answer without replacing your words.
+**Discuss** selects one result as background for a
 question, including a historical turn after reopening. Check the selected
 text before sending or choose **Remove**. A saved turn can contain code.
 Neither action restores earlier permissions. Look under the ellipsis for
@@ -198,17 +200,17 @@ authority over current files. No live sessions, edit permissions, command
 grants or provider credentials are restored. Use a paused review for
 a pending proposal or a plan with comparisons for verified writes.
 
-## Working changes
+## Git changes
 
-Choose **Working changes** under the project name, then **Read changes**
-to run local Git status. This view includes work from other threads and
+Choose **Read Git changes** under the project name to run local Git
+status in the workspace. This view includes work from other threads and
 tools. Git can read private project files and history. Nothing here is sent
 to the model, saved in the thread, staged or applied.
 
-Select **Staged** for a file to compare the index with HEAD or **Unstaged**
-to compare the working file with the index. Each click runs a fresh literal
+Select a file under **Staged** to compare the index with HEAD or under
+**Unstaged** to compare the working file with the index. Each click runs a fresh literal
 path diff. The list is a snapshot. **Refresh changes** replaces it and
-clears the comparison. Closing drops both. Untracked items and conflicts
+clears the comparison. **Back to thread** drops both. Untracked items and conflicts
 show names only. Renames appear as separate paths. Submodules are skipped.
 
 Requires Xcode Git and a regular checkout with a .git directory at the
@@ -476,8 +478,8 @@ discard, or approve the exact changes. An unfinished task stays labeled
 even after a successful check. A check does not establish completeness.
 Pausing stores a review locally only with your permission.
 
-If a proposal check fails, choose **Prepare correction** and inspect the
-excerpt. For a live task, **Review task fix** opens the original task
+If a proposal check fails, inspect the suggested excerpt or choose
+**Prepare correction**. For a live task, **Review task fix** opens the original task
 with the unapproved drafts, including both files in a pair. The 2,400-byte
 limit includes the command and status. Review or change the objective and output.
 **Back to change** returns to the proposal without sending anything.
@@ -535,8 +537,11 @@ targets from the selected snapshot. Both must have an inspected line.
 Each draft has up to five requests within the same 180 seconds from
 task start. The second can include the first diff. If either draft fails,
 neither is offered. A single-file result uses the ordinary review.
-Switch between **File 1** and **File 2** to inspect both diffs and
-the proposed files. The check prepares one input set for a
+Each filename opens its diff with line counts from the original file.
+Use **Review next file** or select the other filename to inspect both.
+The view menu also shows the proposed file, task and check results.
+**Conversation** returns to the messages above the review.
+The check prepares one input set for a
 separately approved check for two supported Cargo inputs or two Swift
 files in one folder.
 
@@ -548,9 +553,9 @@ proposal only. The Swift type check includes the Swift proposal only.
 Neither verifies linking or behavior across the bridge. The plan can
 remember only the most recent input fingerprint even if both checks ran.
 
-Select **File 1** or **File 2** to correct that draft. After a failed
-check, **Prepare correction** lets you review an excerpt before choosing
-the target. The excerpt may include details from both files. Only the
+Select a filename and choose **Request fix**. To correct just that draft,
+expand **Correct only**. Pending feedback stays with the selected file.
+After a failed check the excerpt may include details from both files. Only the
 selected draft is editable in this request. Sending retires approval for
 the pair. If it succeeds, the other draft stays unchanged. Review both
 files again and repeat the joint check for evidence on the new pair.
@@ -563,7 +568,7 @@ can leave a partial change. Native does not roll back over concurrent work.
 Before the first rename, Native saves a local recovery record with the
 two relative paths, file identities, original and approved fingerprints
 and any check warning. It clears this record after verifying both writes.
-The optional File 2 recovery setting also keeps the second proposed file
+The optional setting under **Change options** also keeps the second proposed file
 in that unencrypted record. It starts off. This is separate from choosing
 to remember a comparison or check fingerprint in a plan.
 

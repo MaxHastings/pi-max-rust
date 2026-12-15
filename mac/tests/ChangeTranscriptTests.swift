@@ -22,7 +22,18 @@ struct ChangeTranscriptTests {
         precondition(AgentActivity.Step("Task interrupted · Provider error").warning)
         let syntax = AgentActivity.Step("Task 3 of 24 · Staged lib.rs · version 1 · +4 −2 · Syntax error")
         precondition(syntax.warning && syntax.draft && syntax.detail.contains("+4 −2"))
+        let trace = "Task 1 of 24 · Search · a.rs · 1 line\nTask 2 of 24 · Search · a.rs · 1 line\nRead b.rs\nSearch · a.rs · 1 line\n"
+        let grouped = AgentActivity.steps(trace, running: true)
+        precondition(grouped.count == 3 && grouped.map(\.repeats) == [2, 1, 1])
+        let ended = AgentActivity.Step("Correction 1 of 3 · Drafting a change to the proposal")
+        precondition(ended.detail == "Requested a change to the proposal" && ended.icon != "circle.dotted")
         let old = "@@ -1,1 +1,1 @@\n-old\n+new\n"
+        let git = "diff --git a/🦀 b/🦀\n--- a/🦀\n+++ b/🦀\n@@ -3,2 +4,2 @@ func\n-🦀\r\n+new\n more\n"
+        let rows = PatchLine.index(git)
+        let at = { (needle: String) in rows[(git as NSString).range(of: needle).location] }
+        precondition(rows.count == 4 && at("-🦀")?.old == 3 && at("+new")?.new == 4)
+        precondition(at(" more")?.new == 5 && at(" more")?.old == 4)
+        precondition(PatchLine.index("@@ -9223372036854775807 +1 @@\n-a\n+b").isEmpty)
         let second = "@@ -8,0 +9,1 @@\n+new file content\n\\ No newline at end of file\n"
         let check = "Proposal check · Failed\n  1 failed\n+ Keep this receipt visible"
         let pair = "First file\n" + old + second + "Second file\n" + second + check
