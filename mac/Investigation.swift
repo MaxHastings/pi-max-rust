@@ -914,7 +914,7 @@ struct InvestigationSheet: View {
                         if tests["selected"] != "cargo" {
                             Text("Swift compiles the module and proposed tests. Xcode and macro helpers share the outer sandbox.")
                             if tests["runProgram"] == "yes" {
-                                Text("Native links the named test with your Swift drafts and runs it in a separate sandbox. This executes project and draft code, including any edits to the test.")
+                                Text("Native runs the named test with Swift drafts in a separate sandbox, including edits to the test. App entry files marked compile only are excluded from linking.")
                             } else {
                                 Text("No Swift linking or test execution.")
                             }

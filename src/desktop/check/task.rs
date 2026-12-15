@@ -14,6 +14,7 @@ struct Grant {
     digest: String,
     swift: Vec<String>,
     program: Option<String>,
+    compile_only: Vec<String>,
     unresolved_test: Option<String>,
     last: Option<CheckedInputs>,
     receipt: Value,
@@ -129,6 +130,7 @@ impl TaskTests {
                 digest,
                 swift: paths,
                 program: None,
+                compile_only: Vec::new(),
                 unresolved_test: None,
                 last: None,
                 receipt: Value::Null,
@@ -162,9 +164,16 @@ impl TaskTests {
                 let file = program
                     .as_deref()
                     .ok_or("No single standalone Swift test in the approved sources.")?;
+                let excluded =
+                    standalone::compile_only(check.proposal.as_ref().ok_or(EXPIRED)?, file);
                 add(check, swift, "swiftc -c · link and run test",
-                    &format!("Swift compilation, then link and run {file} with the proposed Swift files even when the test is unchanged. No test edit is needed to run it. Preserve its @main entry and test assertions"))?;
-                grants.last_mut().unwrap().program.clone_from(&program);
+                    &format!("Swift compilation, then link and run {file} with Swift drafts except app entry files. No test edit is needed. Preserve its @main entry and assertions"))?;
+                let grant = grants.last_mut().ok_or(EXPIRED)?;
+                grant.program.clone_from(&program);
+                if !excluded.is_empty() {
+                    inputs.push(format!("Compile only · {}", excluded.join(", ")));
+                    grant.compile_only = excluded;
+                }
             } else {
                 add(
                     check,
@@ -334,7 +343,7 @@ impl TaskTests {
                     if Instant::now() >= deadline || !running(stage) {
                         return Err("Task stopped before standalone verification.".into());
                     }
-                    run.standalone(next, file)?;
+                    run.standalone(next, file, &grant.compile_only)?;
                     completed = Some(next);
                     result = wait(&mut run, stage, deadline, running)?;
                 }
@@ -375,6 +384,11 @@ impl TaskTests {
                 grant
                     .status
                     .push_str(&format!(" · {stage} · {source} · {file}"));
+                for path in &grant.compile_only {
+                    if edits.iter().any(|edit| edit.path == path) {
+                        grant.status.push_str(&format!(" · Compile only · {path}"));
+                    }
+                }
             } else if !grant.swift.is_empty() {
                 grant.status.push_str(" · Compilation only");
             }
@@ -543,6 +557,16 @@ mod tests {
             standalone::program(&copy).as_deref(),
             Some("ui/tests/First.swift")
         );
+        copy.files
+            .insert("ui/View.swift".into(), b"// @main\nstruct View {}".to_vec());
+        copy.files.insert(
+            "ui/Preview.swift".into(),
+            b"  @main struct Preview {}".to_vec(),
+        );
+        assert_eq!(
+            standalone::compile_only(&copy, "ui/tests/First.swift"),
+            ["ui/App.swift", "ui/Preview.swift"]
+        );
         copy.files.insert("ui/Tests/Other.swift".into(), main);
         assert!(standalone::program(&copy).is_none());
         assert_eq!(
@@ -563,10 +587,13 @@ mod tests {
         assert!(scratch.starts_with(&home) && scratch != home);
         let tmp = tempfile::tempdir_in(scratch).unwrap();
         let root = tmp.path();
+        let app = "ui/App.swift";
+        let app_source = "@main struct App { static func main() { } }";
         let src = "ui/Order.swift";
         let test = "ui/tests/OrderTest.swift";
         let entry = "import Darwin\n@main\nstruct Tests { static func main() { if order != 2 { print(\"wrong order\"); exit(1) } } }\n";
         std::fs::create_dir_all(root.join("ui/tests")).unwrap();
+        std::fs::write(root.join(app), app_source).unwrap();
         std::fs::write(root.join(src), "let order = 0").unwrap();
         std::fs::write(root.join(test), entry).unwrap();
         let drafted = format!("// regression\n{entry}");
@@ -577,12 +604,19 @@ mod tests {
                 "scope",
                 "test",
                 false,
-                vec![src.into(), test.into()],
+                vec![src.into(), app.into(), test.into()],
                 execute,
             )
             .unwrap();
             assert_eq!(preview["testProgram"], test);
             assert_eq!(preview["runProgram"] == "yes", execute);
+            assert_eq!(
+                preview["inputs"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Compile only · ui/App.swift"),
+                execute
+            );
             checks
                 .approve("test", "scope", &mut String::new(), None)
                 .unwrap();
@@ -623,9 +657,30 @@ mod tests {
                 && !existing.status().contains("Exited successfully")
         );
 
+        let mut broken_app = start(true);
+        let broken = [
+            super::super::replacement(
+                app,
+                app_source,
+                "@main struct App { static func main() { missing() } }",
+            ),
+            super::super::replacement(src, "let order = 0", "let order = 2"),
+        ];
+        assert!(broken_app
+            .run(&broken, deadline, |_| true)
+            .unwrap()
+            .unwrap()
+            .contains("missing"));
+        assert!(broken_app.status().contains("Test did not run"));
+
         let run = |checks: &mut TaskTests, line: &str| {
             let changes = [
                 super::super::replacement(src, "let order = 0", line),
+                super::super::replacement(
+                    app,
+                    app_source,
+                    "@main struct App { static func main() { print(order) } }",
+                ),
                 super::super::replacement(test, entry, &drafted),
             ];
             checks.run(&changes, deadline, |_| true).unwrap()
@@ -656,6 +711,7 @@ mod tests {
         );
         assert!(tests.grants[0].unresolved_test.is_none());
         assert!(tests.status().contains("Revised test"));
+        assert!(tests.status().contains("Compile only · ui/App.swift"));
         assert!(!tests.available());
         assert_eq!(
             std::fs::read_to_string(root.join(src)).unwrap(),
@@ -674,6 +730,7 @@ mod tests {
                 digest: String::new(),
                 swift: Vec::new(),
                 program: None,
+                compile_only: Vec::new(),
                 unresolved_test: None,
                 last: None,
                 receipt: Value::Null,
@@ -755,6 +812,7 @@ mod tests {
             digest: String::new(),
             swift: vec![swift.path.into()],
             program: None,
+            compile_only: Vec::new(),
             unresolved_test: None,
             last: None,
             receipt: Value::Null,

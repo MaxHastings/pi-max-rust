@@ -1,5 +1,5 @@
 //! Optional standalone Swift regression program. The choice comes from
-//! the preflight source list. Link only that program and the proposed Swift objects.
+//! the preflight source list. Keep app entry files out of the test executable.
 use super::{proposal::Proposal, sandbox, spawn_check, swift_tools, Run};
 use std::path::Path;
 
@@ -22,6 +22,25 @@ pub(super) fn program(copy: &Proposal) -> Option<String> {
     });
     let only = candidates.next()?;
     candidates.next().is_none().then(|| only.clone())
+}
+
+// Fix the exclusions when the engineer previews the original sources.
+// Removing an entry marker in a draft cannot opt that file into execution.
+// This is a narrow convention, not a Swift parser or dependency resolver.
+pub(super) fn compile_only(copy: &Proposal, test: &str) -> Vec<String> {
+    copy.files
+        .iter()
+        .filter(|(path, bytes)| {
+            path.as_str() != test
+                && path.ends_with(".swift")
+                && std::str::from_utf8(bytes).is_ok_and(|source| {
+                    source
+                        .lines()
+                        .any(|line| line.split_whitespace().next() == Some("@main"))
+                })
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 #[derive(Copy, Clone)]
@@ -58,7 +77,12 @@ pub(super) fn excerpt(output: &str) -> &str {
 impl Run {
     // The compiler emitted one object per source into its private
     // scratch folder. Neither a model nor a file supplies command text.
-    pub(super) fn standalone(&mut self, stage: Stage, program: &str) -> Result<(), String> {
+    pub(super) fn standalone(
+        &mut self,
+        stage: Stage,
+        program: &str,
+        compile_only: &[String],
+    ) -> Result<(), String> {
         let copy = self
             .candidate
             .as_ref()
@@ -79,6 +103,9 @@ impl Run {
                     .env("PATH", format!("{tools}:/usr/bin:/bin"));
                 let existing = (!copy.file.lines().any(|path| path == program)).then_some(program);
                 for file in copy.file.lines().chain(existing) {
+                    if compile_only.iter().any(|skip| skip == file) {
+                        continue;
+                    }
                     let stem = Path::new(file).file_stem().ok_or(failed)?;
                     let mut object = stem.to_os_string();
                     object.push(".o");
