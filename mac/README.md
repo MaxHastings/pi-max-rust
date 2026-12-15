@@ -1399,6 +1399,14 @@ covers this turn. Earlier turns are optional. Review the text before saving.
 Raw lookup caches, model context and task permissions are excluded.
 Saving over another paused review requires explicit replacement.
 
+If **Fix & recheck** is available for a failed Cargo project test or Swift
+compile, you can keep its short failure excerpt here. This starts off.
+Select it to see the exact text before saving. **Resume review** brings
+back **Fix & recheck** with that historical failure. It opens a new local
+preview of the request, drafts, output and check inputs. Check for private
+or stale details before **Start & check**. New manual checks supersede
+the saved excerpt. No command or permission is restored.
+
 If you're correcting a proposal, the preview includes your current note,
 the file it targets and any failure or stop message. The diff limit follows
 your note. **Also keep selected check output on this Mac** adds the excerpt

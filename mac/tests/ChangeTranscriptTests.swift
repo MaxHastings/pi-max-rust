@@ -24,6 +24,13 @@ struct ChangeTranscriptTests {
         let project = TaskCheck.manual(suite: "project", record: "review", result: failed, command: "cargo test")
         let library = TaskCheck.manual(suite: "library", record: "review", result: failed, command: "cargo test")
         precondition(project.recheck == "cargo" && library.recheck == nil)
+        for check in [manual, project] {
+            let repair = check.repairPreview
+            let saved = CheckRepair.saved(["repairSuite":repair.recheck!, "repairExcerpt":repair.excerpt])
+            precondition(saved?.swift == check.swift && saved?.recheck == check.recheck && saved?.excerpt == check.repair)
+        }
+        precondition(CheckRepair.saved(["repairSuite":"swift"]) == nil)
+        precondition(CheckRepair.saved(["repairSuite":"library", "repairExcerpt":"error"]) == nil)
         let rerun = TaskCheck.current([compiled], manual: [manual])
         precondition(rerun.count == 1 && TaskCheck.singleRepair(rerun)?.repair == "swiftc\nexit 1\ntype mismatch")
         precondition(TaskCheck.singleRepair(TaskCheck.current(log, manual: [manual])) == nil)

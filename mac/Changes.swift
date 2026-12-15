@@ -203,6 +203,21 @@ struct AgentActivity: View {
     }
 }
 
+// A repair preview needs a failure excerpt, never an old check receipt.
+struct CheckRepair {
+    let swift: Bool
+    let recheck: String?
+    let excerpt: String
+
+    var tool: String { swift ? "Swift" : "Cargo" }
+
+    static func saved(_ fields: [String: String]) -> Self? {
+        guard let suite = fields["repairSuite"], suite == "cargo" || suite == "swift",
+              let text = fields["repairExcerpt"], !text.isEmpty, text.utf8.count <= 2400 else { return nil }
+        return Self(swift: suite == "swift", recheck: suite, excerpt: text)
+    }
+}
+
 // Lives only in the open review. Saving a conversation keeps the summary.
 struct TaskCheck: Decodable {
     let swift: Bool
@@ -222,6 +237,10 @@ struct TaskCheck: Decodable {
         guard !repair.isEmpty, program == nil else { return nil }
         if swift { return suite == "swift" ? "swift" : nil }
         return suite == "project" ? "cargo" : nil
+    }
+
+    var repairPreview: CheckRepair {
+        CheckRepair(swift: swift, recheck: recheck, excerpt: repair)
     }
 
     // A manual run supersedes the earlier check for that tool, but

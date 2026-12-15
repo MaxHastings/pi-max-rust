@@ -101,6 +101,35 @@ struct Paused {
     local: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     correction: Option<Correction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repair: Option<Repair>,
+}
+
+// Historical evidence for a new preview. Never restore a check result,
+// a command to execute, or permission to disclose the excerpt.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Repair {
+    suite: String,
+    excerpt: String,
+}
+
+impl Repair {
+    fn validate(&self, unresolved: &[String]) -> Result<(), String> {
+        let check = match self.suite.as_str() {
+            "cargo" => CheckedInputs::PROJECT,
+            "swift" => CheckedInputs::SWIFT,
+            _ => return Err(INVALID.into()),
+        };
+        if !unresolved.iter().any(|name| name == check)
+            || self.excerpt.trim().is_empty()
+            || self.excerpt.len() > 2400
+            || !displayable(&self.excerpt)
+        {
+            return Err("Review the failed check and its excerpt again before saving.".into());
+        }
+        Ok(())
+    }
 }
 
 // A saved correction is input for the editor only. Neither the attachment
@@ -270,6 +299,21 @@ pub(in crate::desktop) fn handle(
                 "This conversation is too large to pause. Try just the current turn.".into(),
             );
         }
+        let unresolved: Vec<_> = review.unresolved_checks().into_iter().collect();
+        let correction = Correction::capture(review, input)?;
+        let repair = if input["keepExcerpt"] == "yes" && input.get("repairSuite").is_some() {
+            if correction.is_some() || review.local {
+                return Err(INVALID.into());
+            }
+            let repair = Repair {
+                suite: input["repairSuite"].as_str().ok_or(INVALID)?.into(),
+                excerpt: input["repairExcerpt"].as_str().ok_or(INVALID)?.into(),
+            };
+            repair.validate(&unresolved)?;
+            Some(repair)
+        } else {
+            None
+        };
         let paused = Paused {
             sources: if let Some(list) = input.get("keepSources") {
                 let sources = review.resume_sources.as_ref().ok_or(INVALID)?;
@@ -280,7 +324,8 @@ pub(in crate::desktop) fn handle(
             } else {
                 None
             },
-            correction: Correction::capture(review, input)?,
+            correction,
+            repair,
             project: project(root)?,
             files: review.members().map(FileDraft::capture).collect(),
             transcript: transcript.to_owned(),
@@ -288,7 +333,7 @@ pub(in crate::desktop) fn handle(
             interrupted: review.interrupted,
             unchanged: review.unchanged,
             local: review.local,
-            unresolved: review.unresolved_checks().into_iter().collect(),
+            unresolved,
         };
         let encoded = serde_json::to_string(&paused).map_err(|_| INVALID)?;
         if json!({"text":encoded}).to_string().len() > LIMIT {
@@ -322,6 +367,14 @@ pub(in crate::desktop) fn handle(
         .collect::<Vec<_>>()
         .join("\n");
     let mut context = json!({"transcript":paused.transcript, "history":paused.history});
+    if let Some(repair) = &paused.repair {
+        if paused.correction.is_some() || paused.local {
+            return Err(INVALID.into());
+        }
+        repair.validate(&paused.unresolved)?;
+        context["repairSuite"] = json!(repair.suite);
+        context["repairExcerpt"] = json!(repair.excerpt);
+    }
     if let Some(correction) = &paused.correction {
         let file = paused
             .files
@@ -729,6 +782,70 @@ mod tests {
             fs::read_to_string(root.join("b")).unwrap(),
             "revised\nunchanged\n"
         );
+    }
+
+    #[test]
+    fn repair_excerpt_is_optional_and_never_a_live_result() {
+        for (suite, swift) in [("cargo", false), ("swift", true)] {
+            for keep in ["yes", "no"] {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path().canonicalize().unwrap();
+                let profile = root.join("private");
+                let mut review = draft(&root, "a").with_related(draft(&root, "b")).unwrap();
+                review.record_task_check(CheckedInputs {
+                    digest: "a".repeat(64),
+                    success: false,
+                    swift,
+                    standalone: None,
+                    parent_module: false,
+                    library_only: false,
+                });
+                let id = review.id.to_string();
+                let mut active = Some(review);
+                let mut call = |input: Value| handle(&profile, &root, &mut active, &input);
+                let status = call(json!({"op":"paused_status"})).unwrap();
+                let save = json!({"op":"pause_review","review":id,"revision":status["revision"],
+                    "transcript":"task","history":"failed","keepExcerpt":keep,
+                    "repairSuite":suite,"repairExcerpt":"specific diagnostic"});
+                if keep == "yes" {
+                    for (key, value) in [
+                        (
+                            "repairSuite",
+                            if swift { "cargo" } else { "swift" }.to_owned(),
+                        ),
+                        ("repairSuite", "other".to_owned()),
+                        ("repairExcerpt", "x".repeat(2401)),
+                        ("repairExcerpt", "line\0break".to_owned()),
+                    ] {
+                        let mut bad = save.clone();
+                        bad[key] = json!(value);
+                        assert!(call(bad).is_err());
+                    }
+                }
+                call(save).unwrap();
+                let stored = fs::read_to_string(status["location"].as_str().unwrap()).unwrap();
+                assert_eq!(stored.contains("specific diagnostic"), keep == "yes");
+                let mut open = call(json!({"op":"inspect_paused","summary":"yes"})).unwrap();
+                assert_eq!(open["status"], "Check unresolved");
+                assert!(open.get("repairExcerpt").is_none());
+                open["op"] = json!("resume_paused");
+                let restored = call(open).unwrap();
+                if keep == "yes" {
+                    assert_eq!(restored["repairSuite"], suite);
+                    assert_eq!(restored["repairExcerpt"], "specific diagnostic");
+                } else {
+                    assert!(restored.get("repairSuite").is_none());
+                    assert!(restored.get("repairExcerpt").is_none());
+                }
+                for field in ["taskFiles", "taskTested", "taskChecks", "checkExcerpt"] {
+                    assert!(restored.get(field).is_none(), "{field}");
+                }
+                let review = active.unwrap();
+                assert!(review.check_warning().unwrap().contains("Not rechecked"));
+                assert!(review.checked.is_empty());
+                assert_eq!(review.members().count(), 2);
+            }
+        }
     }
 
     #[test]

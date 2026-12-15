@@ -62,7 +62,13 @@ private struct CorrectionPreview: View {
     let fields: Fields
 
     var body: some View {
-        if let file = fields["correctionFile"] {
+        if let repair = CheckRepair.saved(fields) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(repair.tool) failure · may be stale").bold()
+                Text(verbatim: repair.excerpt).font(.caption.monospaced())
+                Divider()
+            }.textSelection(.enabled)
+        } else if let file = fields["correctionFile"] {
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: "Correction · " + file).bold()
                 if let reason = fields["correctionFailure"] {
@@ -105,7 +111,11 @@ struct PauseReview: View {
 
     private var selectedCorrection: Fields {
         var selected = correction
-        if !keepExcerpt { selected["checkExcerpt"] = nil }
+        if !keepExcerpt {
+            selected["checkExcerpt"] = nil
+            selected["repairSuite"] = nil
+            selected["repairExcerpt"] = nil
+        }
         selected["keepExcerpt"] = keepExcerpt ? "yes" : "no"
         return selected
     }
@@ -127,7 +137,9 @@ struct PauseReview: View {
             if conversation != turn {
                 Toggle("Include earlier conversation turns", isOn: $includeEarlier)
             }
-            if let excerpt = correction["checkExcerpt"], !excerpt.isEmpty {
+            if let repair = CheckRepair.saved(correction) {
+                Toggle("Keep the \(repair.tool) failure excerpt for Fix & recheck", isOn: $keepExcerpt)
+            } else if let excerpt = correction["checkExcerpt"], !excerpt.isEmpty {
                 Toggle("Also keep selected check output on this Mac", isOn: $keepExcerpt)
             }
             ScrollView {

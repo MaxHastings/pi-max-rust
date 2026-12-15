@@ -144,7 +144,7 @@ private struct ReviewEditor: View {
     let priorPlan: String?
     let reconsider: (InvestigationSheet.Request, String) -> Void
     @State private var replacing = false
-    @State private var repairPreview: TaskCheck?
+    @State private var repairPreview: CheckRepair?
     let fields: Fields
     let files: [Fields]
     let decide: (Bool, String?, Bool) -> Void
@@ -205,14 +205,18 @@ private struct ReviewEditor: View {
     private var taskChecks: [TaskCheck] {
         TaskCheck.current(TaskCheck.decode(fields["taskChecks"]), manual: receipts.map(\.check))
     }
-    private var directRepair: TaskCheck? {
+    private var savedRepair: CheckRepair? {
+        guard receipts.isEmpty, checkWarning != nil else { return nil }
+        return CheckRepair.saved(fields)
+    }
+    private var directRepair: CheckRepair? {
         guard modelConfigured, !local, !correcting, checkWarning != nil, checkProblem.isEmpty else { return nil }
-        return TaskCheck.singleRepair(taskChecks)
+        return TaskCheck.singleRepair(taskChecks)?.repairPreview ?? savedRepair
     }
 
-    private func repairButton(_ check: TaskCheck) -> some View {
+    private func repairButton(_ check: CheckRepair) -> some View {
         let suite = separateChecks ? nil : check.recheck
-        let tool = check.swift ? "Swift" : "Cargo"
+        let tool = check.tool
         return Button(suite == nil ? "Review \(tool) fix…" : "Fix & recheck \(tool)…") {
             repairPreview = check
             problem = ""
@@ -263,6 +267,10 @@ private struct ReviewEditor: View {
     @State private var reviewingTaskFiles = false
 
     private var pendingCorrection: Fields {
+        if let repair = directRepair, !separateChecks, let suite = repair.recheck,
+           repair.excerpt.utf8.count <= 2400 {
+            return ["repairSuite": suite, "repairExcerpt": repair.excerpt]
+        }
         guard failure != nil || !note.isEmpty || !checkExcerpt.isEmpty else { return [:] }
         var draft = ["correctionMember": shown["review"] ?? "", "correctionFile": shown["path"] ?? "",
                      "correctionNote": note, "diffOnly": diffOnly ? "yes" : "no", "checkExcerpt": checkExcerpt]
@@ -344,12 +352,12 @@ private struct ReviewEditor: View {
                                                    newSource: fields["newSource"] ?? "", savedPaths: savedPaths,
                                                    previewCheck: separateChecks ? nil : repairPreview?.recheck, back: { output in
                                    // A preview isn't a correction draft. Keep only deliberate edits.
-                                   if output != repairPreview?.repair { checkExcerpt = output }
+                                   if output != repairPreview?.excerpt { checkExcerpt = output }
                                    repairPreview = nil
                                    replacing = false
                                }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
-                               question: request, output: repairPreview?.repair ?? checkExcerpt, iterative: useDrafts || restartFromProject,
+                               question: request, output: repairPreview?.excerpt ?? checkExcerpt, iterative: useDrafts || restartFromProject,
                                previewSameFiles: useDrafts,
                                previewProject: restartFromProject,
                                begin: { reconsider($0, feedbackNote) }, related: useDrafts && paired,
@@ -417,7 +425,7 @@ private struct ReviewEditor: View {
     @State private var requestingFix = false
     @State private var advancedFix = false
     private var correcting: Bool { requestingFix || failure != nil || !note.isEmpty || !checkExcerpt.isEmpty }
-    private var hasCheckDetails: Bool { !taskChecks.isEmpty || !checkProblem.isEmpty || fields["history"]?.isEmpty == false }
+    private var hasCheckDetails: Bool { savedRepair != nil || !taskChecks.isEmpty || !checkProblem.isEmpty || fields["history"]?.isEmpty == false }
     private var canSend: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var fileName: String { shown["draftPath"] ?? shown["path"] ?? "" }
 
@@ -520,12 +528,15 @@ private struct ReviewEditor: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if section == "checks" {
                         detail("Check problem", checkProblem)
+                        if let savedRepair {
+                            detail("Saved \(savedRepair.tool) failure · not rechecked · untrusted", savedRepair.excerpt)
+                        }
                         ForEach(Array(taskChecks.enumerated()), id: \.offset) { _, check in
                             detail(check.status, check.command)
                             if !check.repair.isEmpty && !local {
                                 detail("Failure excerpt · untrusted", check.repair)
                                 if directRepair == nil && modelConfigured && checkExcerpt.isEmpty {
-                                    repairButton(check)
+                                    repairButton(check.repairPreview)
                                 }
                             }
                             DisclosureGroup(check.partial ? "Partial local output" : "Local output") {
