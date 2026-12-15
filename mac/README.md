@@ -434,7 +434,10 @@ distinct. Search results cannot replace a direct read.
 
 Each edit replaces one or more ranges of numbered lines from current
 reads of the same file version. Search hits cannot authorize edits.
-After an edit, earlier results for that file expire. Older results can
+After an edit, earlier results for that file expire. Native refreshes
+up to four ranges of previously read lines and their replacements from
+the new draft. Only numbered lines that fit in the current request
+can be edited again without another read. Older results can
 also expire to make room for new evidence. An identical lookup already
 in context moves to the end without duplicating the result. Each follow-up
 indicates how many turns have been used and whether any changes are staged.
@@ -455,8 +458,9 @@ zero, non-numeric or reversed lookup position. A file number outside
 the approved list stops work. Native can request one fresh
 action per isolated mistake, up to three times in a task. Two consecutive
 malformed actions stop work. A transport retry or a truncated response
-does not reset this limit. Native can also ask once for a smaller action
-after a truncated reply. Each counts against the request limit, as does the
+does not reset this limit. Native discards truncated replies and asks
+for a smaller action. It can do this a second time only after it accepts
+a new edit. Each attempt counts against the request limit, as does the
 optional transport retry. A local range or version error can also prompt
 a new read or revised edit within the same limits.
 

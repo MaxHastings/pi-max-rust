@@ -898,6 +898,20 @@ impl Review {
         &self.proposed.text
     }
 
+    // The replacement already mapped the exact read mask through insertions
+    // and deletions. Only these runs can be refreshed without a new lookup.
+    pub(super) fn staged_ranges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut offset = 0;
+        self.proposed
+            .editable
+            .chunk_by(|a, b| a == b)
+            .filter_map(move |run| {
+                let start = offset + 1;
+                offset += run.len();
+                run[0].then_some((start, offset))
+            })
+    }
+
     pub(super) fn record_guidance(&mut self, notes: &str) {
         self.target.instruction.push_str(notes);
     }

@@ -2819,14 +2819,7 @@ fn iterative_task_revisits_a_draft_after_inspecting_a_second_file() {
     let (fields, review) = task
         .run(&prompt, &scope, |sent, _, kind| {
             let (i, reply) = replies.next().unwrap();
-            assert_eq!(
-                kind,
-                if matches!(i, 0 | 2 | 4 | 7) {
-                    Reply::Json
-                } else {
-                    Reply::Draft
-                }
-            );
+            assert_eq!(kind, if i == 0 { Reply::Json } else { Reply::Draft });
             assert!(sent.starts_with(&prompt) && sent.len() <= INVESTIGATION_BYTES);
             match i {
                 2 => assert!(sent.contains("failed to parse")),
@@ -3070,7 +3063,7 @@ fn rejected_action_never_submits_new_bytes_or_marks_a_task_complete() {
 }
 
 #[test]
-fn iterative_output_limit_allows_one_compact_replacement_without_replaying_partial_text() {
+fn a_second_truncation_after_progress_can_recover_without_another_start() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     fs::write(root.join("a.rs"), "fn old() {}").unwrap();
@@ -3086,13 +3079,50 @@ fn iterative_output_limit_allows_one_compact_replacement_without_replaying_parti
                     assert!(prompt.contains("Incomplete reply discarded"));
                     Ok(STAGE.into())
                 }
+                5 => {
+                    assert!(prompt.contains("Incomplete reply discarded"));
+                    assert!(prompt.contains("Read file 1 version 1"));
+                    assert!(prompt.contains(r#"[1,"fn added() {"]"#));
+                    Ok(r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn added() {}"]}],"summary":"Fixed the draft."}"#.into())
+                }
                 _ => panic!(),
             }
         })
         .unwrap();
-    assert_eq!(calls, 4);
-    assert_eq!(fields["interrupted"], "yes");
-    assert_eq!(fields["proposed"], "fn added() {");
+    assert_eq!(calls, 5);
+    assert!(fields["interrupted"].is_null());
+    assert_eq!(fields["proposed"], "fn added() {}");
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}"
+    );
+    assert!(task.rows.excerpts.iter().all(|r| !r.text.contains("added")));
+}
+
+#[test]
+fn a_lookup_bad_action_or_stale_edit_does_not_renew_output_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}").unwrap();
+    for intervening in [None, Some(LOOK), Some("bad action"), Some(STAGE)] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut replies = [Some(LOOK), Some(STAGE), None]
+            .into_iter()
+            .chain(intervening.map(Some))
+            .chain([None]);
+        let (fields, _) = task
+            .run(&prompt, &scope, |_, _, _| {
+                replies
+                    .next()
+                    .unwrap()
+                    .map(str::to_owned)
+                    .ok_or(Failure::OutputLimit)
+            })
+            .unwrap();
+        assert!(replies.next().is_none());
+        assert_eq!(fields["interrupted"], "yes");
+        assert_eq!(fields["proposed"], "fn added() {");
+    }
 }
 
 // Exercise the actual worker and the UI's separate progress / command path.
@@ -3244,6 +3274,8 @@ fn restricted_reads_grant_only_the_lines_actually_shown() {
         STAGE
             .replace(r#""first":1,"last":1"#, r#""first":2,"last":2"#)
             .replace("fn added() {", "fn added() {}"),
+        r#"{"edit":1,"version":1,"spans":[{"first":3,"last":3,"lines":["fn not_read() {}"]}]}"#
+            .into(),
         FINISH.into(),
     ]
     .into_iter()
@@ -3252,13 +3284,18 @@ fn restricted_reads_grant_only_the_lines_actually_shown() {
         .run(&prompt, &scope, |text, _, kind| {
             let (index, next) = responses.next().unwrap();
             match index {
-                0 | 3 => assert_eq!(kind, Reply::Json),
+                0 => assert_eq!(kind, Reply::Json),
                 1 => {
                     assert_eq!(kind, Reply::Draft);
                     assert!(text.contains("lines 2–2") && text.contains("fn old()"));
                     assert!(!text.contains("fn first()") && !text.contains("fn last()"));
                 }
-                2 => assert!(text.contains("Edit rejected")),
+                2 | 4 => assert!(text.contains("Edit rejected")),
+                3 => {
+                    assert_eq!(kind, Reply::Draft);
+                    assert!(text.contains("Read file 1 version 1, lines 2–2"));
+                    assert!(text.contains(r#"[2,"fn added() {}"]"#));
+                }
                 _ => unreachable!(),
             }
             Ok(next)
