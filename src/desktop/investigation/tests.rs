@@ -3763,3 +3763,38 @@ fn repeated_reads_do_not_crowd_out_other_current_evidence() {
     assert!(review.is_some());
     assert_eq!(task.rows.excerpts.len(), 2);
 }
+
+#[test]
+fn reserved_source_and_existing_edits_share_the_same_draft_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn b() {}\n").unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+
+    let both = r#"{"lookups":[["read",1,1],["read",2,1]]}"#;
+    let a = r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new_a() {}"]}]}"#;
+    let b = r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new_b() {}"]}]}"#;
+    let create = r#"{"create":"fn extra() {}"}"#;
+    let submit = r#"{"create":"fn extra() {}","summary":"Added a third file."}"#;
+    for actions in [[both, a, b, submit], [both, create, a, b]] {
+        let (mut task, prompt, scope) = iterative_task(&root, true);
+        let mut details = json!({"prompt":prompt});
+        task.reserve_source("tests/new.rs", &mut details).unwrap();
+        let mut replies = actions.into_iter();
+        let result = task.run(details["prompt"].as_str().unwrap(), &scope, |_, _, _| {
+            Ok(replies.next().unwrap().into())
+        });
+        assert!(matches!(result, Err(e) if e.contains("another draft file")));
+        assert!(replies.next().is_none());
+        assert!(!root.join("tests/new.rs").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("a.rs")).unwrap(),
+            "fn a() {}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("b.rs")).unwrap(),
+            "fn b() {}\n"
+        );
+    }
+}

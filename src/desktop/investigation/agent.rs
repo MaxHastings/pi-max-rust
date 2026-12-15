@@ -83,6 +83,16 @@ struct Work<'a> {
     lookups: VecDeque<Lookup>,
 }
 
+impl Snapshot {
+    fn check_capacity(&self, count: usize) -> Result<(), String> {
+        let limit = if self.allow_related { 2 } else { 1 };
+        if count > limit {
+            return Err("No permission for another draft file.".into());
+        }
+        Ok(())
+    }
+}
+
 impl Work<'_> {
     // Keep a current diff for each staged file even when earlier reads expire.
     // Drop complete lookup results only, including their edit permissions.
@@ -207,9 +217,7 @@ impl Work<'_> {
                 "Already staged. Read file {file} and use edit to revise."
             )));
         }
-        if !self.snapshot.allow_related && !self.changes.is_empty() {
-            return Err("No permission for another draft file.".into());
-        }
+        self.snapshot.check_capacity(self.changes.len() + 1)?;
         let review = target
             .clone()
             .create(text, &self.draft.plan, &self.snapshot.id)?;
@@ -236,9 +244,8 @@ impl Work<'_> {
             )));
         }
         let prior = self.changes.get(&file);
-        if prior.is_none() && self.changes.len() >= if self.snapshot.allow_related { 2 } else { 1 }
-        {
-            return Err("No permission for another draft file.".into());
+        if prior.is_none() {
+            self.snapshot.check_capacity(self.changes.len() + 1)?;
         }
         if version != prior.map_or(0, |c| c.version) {
             return Ok(Stage::Rejected(format!(
@@ -335,6 +342,7 @@ impl Work<'_> {
     }
 
     fn finish(self, explanation: Option<&str>, notes: &str) -> Result<Review, String> {
+        self.snapshot.check_capacity(self.changes.len())?;
         let mut drafts = self.changes.into_values().map(|change| {
             let mut review = change.review;
             review.record_guidance(notes);
@@ -401,10 +409,10 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
     ) -> Result<(), String> {
         let invalid = "Review the same files and allow enough draft targets to continue.";
         let draft = self.draft.as_ref().ok_or(invalid)?;
-        if !self.iterative || seeds.is_empty() || (seeds.len() > 1 && !self.snapshot.allow_related)
-        {
+        if !self.iterative || seeds.is_empty() {
             return Err(invalid.into());
         }
+        self.snapshot.check_capacity(seeds.len())?;
         let mut files = self.working_files();
         let mut staged = BTreeMap::new();
         for seed in seeds {
