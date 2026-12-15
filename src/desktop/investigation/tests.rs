@@ -3247,7 +3247,32 @@ fn rejected_action_is_never_replayed_and_only_fresh_input_can_finish() {
 }
 
 #[test]
-fn malformed_lookup_discards_the_whole_group_and_shares_one_repair_budget() {
+fn isolated_malformed_actions_can_recover_without_replaying_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}").unwrap();
+    let bad = r#"{"lookups":[["search","hidden"]]}"#;
+    for (last, stopped) in [(FINISH, false), (bad, true)] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut replies = [bad, LOOK, bad, STAGE, bad, LOOK, last].into_iter();
+        let (fields, review) = task
+            .run(&prompt, &scope, |sent, _, _| {
+                assert!(!sent.contains("hidden"));
+                Ok(replies.next().unwrap().into())
+            })
+            .unwrap();
+        assert!(replies.next().is_none() && review.is_some());
+        assert_eq!(fields["interrupted"] == "yes", stopped);
+        assert_eq!(fields["proposed"], "fn added() {");
+        assert_eq!(
+            fs::read_to_string(root.join("a.rs")).unwrap(),
+            "fn old() {}"
+        );
+    }
+}
+
+#[test]
+fn malformed_lookup_discards_the_whole_group_and_stops_on_a_second_invalid_action() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     fs::write(root.join("a.rs"), "fn undisclosed() {}").unwrap();

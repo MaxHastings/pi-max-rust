@@ -338,9 +338,11 @@ edit cannot submit an older proposal. A separate finish remains available
 even when a draft has a parser warning. Review the actual diff and choose
 which checks to run.
 
-Native discards invalid responses in full. It can ask once for a fresh
-action after an invalid response and once for a smaller action after a
-truncated reply. Each counts against the request limit, as does the
+Native discards malformed actions in full. It can request one fresh
+action per isolated mistake, up to three times in a task. Two consecutive
+malformed actions stop work. A transport retry or a truncated response
+does not reset this limit. Native can also ask once for a smaller action
+after a truncated reply. Each counts against the request limit, as does the
 optional transport retry. A local range or version error can also prompt
 a new read or revised edit within the same limits.
 

@@ -760,6 +760,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
             details["iterative"] = json!("yes");
             details["sourceCount"] = json!(self.files.len().to_string());
             details["requests"] = json!(agent::TURNS.to_string());
+            details["actionRepairs"] = json!(agent::ACTION_REPAIRS.to_string());
             details["seconds"] = json!(agent::WINDOW.as_secs().to_string());
         }
         Ok(details)
@@ -995,7 +996,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                 }
             };
             // A name list or empty search is insufficient evidence for a
-            // maintenance conclusion. Give the model one chance to choose
+            // recommendation. Give the model one chance to choose
             // a source within the original grant and request budget.
             if self.purpose == Purpose::Discovery
                 && !evidence.reusable()

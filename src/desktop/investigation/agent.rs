@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 
+pub(super) const ACTION_REPAIRS: usize = 3;
 pub(super) const TURNS: usize = 24;
 pub(super) const WINDOW: Duration = Duration::from_secs(300);
 const LIMIT: usize = super::INVESTIGATION_BYTES;
@@ -470,7 +471,8 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut retry = std::mem::take(&mut self.retry_interrupted);
         let mut attempt = 0;
         let mut compact = false;
-        let mut corrected = false;
+        let mut repairs = 0;
+        let mut repairing = false;
         let mut guidance = String::new();
         let (finish, interruption, evidence) = 'task: loop {
             let base = if attempt == 0 {
@@ -527,6 +529,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     }
                     _ => true,
                 });
+            // One fresh response per isolated mistake. Transport retries and
+            // truncated replies do not count as an intervening action.
+            let was_repairing = std::mem::take(&mut repairing);
             let (message, finish) = match action {
                 Some(Action::Lookup { lookup }) => (work.lookups(&[lookup])?, None),
                 Some(Action::Lookups { lookups }) => (work.lookups(&lookups)?, None),
@@ -553,8 +558,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     blocked = Some(text);
                     (message, None)
                 }
-                _ if !corrected && attempt < TURNS => {
-                    corrected = true;
+                _ if !was_repairing && repairs < ACTION_REPAIRS && attempt < TURNS => {
+                    repairs += 1;
+                    repairing = true;
                     ("Invalid action discarded. Return one JSON object only. Lookup forms: {\"lookup\":[\"find\",\"literal\"]} or {\"lookup\":[\"read\",1,1,20]}. For an edit use edit (file number), version and spans (first, last, lines). Keep it small. Do not combine files, lookups or finish with an edit. Optional summary submits all staged work.".into(), None)
                 }
                 _ => {
