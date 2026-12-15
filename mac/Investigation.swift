@@ -811,7 +811,8 @@ struct InvestigationSheet: View {
                         Text("Starting retires the old proposal. If no new draft arrives, you can retry the old one but cannot apply it.").bold()
                     }
                 } else {
-                    Text("Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results." + (simplePreview ? "" : " No commands or writes.")).font(.callout)
+                    let reads = discovery == nil ? "Requests repeat earlier results." : "Up to four lookups per request, with earlier results."
+                    Text("Up to \(requests) requests in 90 seconds, \(budget) bytes each. " + reads + (simplePreview ? "" : " No commands or writes.")).font(.callout)
                     if review["draftScope"] != nil {
                         let limit = review["allowRelated"] == "yes"
                             ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."

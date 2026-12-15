@@ -4039,6 +4039,79 @@ fn maintenance_discovery_can_cite_a_problem_but_has_no_edit_grant() {
 }
 
 #[test]
+fn discovery_can_trace_a_complete_outcome_across_files_in_one_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn direction() {}\nfn render() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn render_test() {}\n").unwrap();
+    let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    snapshot.purpose = Purpose::Discovery;
+    let preview = snapshot
+        .preview(
+            "Build toward the project direction.\n\nProject direction\nRender errors",
+            "",
+        )
+        .unwrap();
+    let prompt = preview["prompt"].as_str().unwrap();
+    assert!(prompt.contains("one complete user outcome") && prompt.contains("render_test"));
+    assert!(!prompt.contains("fn direction"));
+    let mut rows = Evidence::default();
+    let mut calls = 0;
+    let reply = snapshot.investigate(&mut false, prompt, &mut rows, |request, update, _| {
+        calls += 1;
+        if calls == 1 {
+            return Ok(r#"{"lookups":[["read",1,2],["read",2,1]]}"#.into());
+        }
+        assert!(request.contains("fn render() {}") && request.contains("fn render_test() {}"));
+        assert!(update.contains("Read a.rs") && update.contains("Read b.rs"));
+        Ok(r#"{"file":1,"line":2,"change":"Render errors and cover that behavior.","reason":"No error display.","support":[[2,1]]}"#.into())
+    }).unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(reply["suggestedFile"], "a.rs");
+    assert!(rows.excerpts[1].recommended);
+    assert_eq!(rows.citation(1, 1), None);
+}
+
+#[test]
+fn a_discovery_group_needs_the_right_scope_and_every_lookup_must_be_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn first() {}\n").unwrap();
+    let mut snapshot = Snapshot::read(&root, ".", "rs", None).unwrap();
+    for (purpose, action) in [
+        (
+            Purpose::Discovery,
+            r#"{"lookups":[["read",1,1],["read",2,1]]}"#,
+        ),
+        (
+            Purpose::Discovery,
+            r#"{"lookups":[["read",1,1],["write",1,1]]}"#,
+        ),
+        (Purpose::Discovery, r#"{"lookups":[]}"#),
+        (Purpose::Task, r#"{"lookups":[["read",1,1]]}"#),
+        (Purpose::Question, r#"{"lookups":[["read",1,1]]}"#),
+    ] {
+        snapshot.purpose = purpose;
+        let preview = snapshot.preview("Inspect", "").unwrap();
+        let mut rows = Evidence::default();
+        let mut calls = 0;
+        assert!(snapshot
+            .investigate(
+                &mut false,
+                preview["prompt"].as_str().unwrap(),
+                &mut rows,
+                |_, _, _| {
+                    calls += 1;
+                    Ok(action.into())
+                }
+            )
+            .is_err());
+        assert_eq!(calls, 1);
+        assert!(rows.excerpts.is_empty());
+    }
+}
+
+#[test]
 fn discovery_never_presents_a_guess_from_names_as_a_finding() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

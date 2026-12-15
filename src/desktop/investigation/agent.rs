@@ -1,6 +1,8 @@
 //! One task, one immutable disclosure scope. The working copy is in memory.
 //! Only complete edits reach review. No command or save tools.
-use super::{draft::Draft, steering::Decision, Evidence, Pending, Reply, Snapshot};
+use super::{
+    draft::Draft, steering::Decision, Evidence, Pending, Reply, Snapshot, GROUP_BYTES as RESULT,
+};
 use crate::chat::stream::Failure;
 use crate::desktop::edit::{displayable, Edit, PatchError, Review, Span, MAX_DRAFTS};
 use serde_json::{json, Value};
@@ -12,7 +14,6 @@ pub(super) const ACTION_REPAIRS: usize = 3;
 pub(super) const TURNS: usize = 24;
 pub(super) const WINDOW: Duration = Duration::from_secs(300);
 const LIMIT: usize = super::INVESTIGATION_BYTES;
-const RESULT: usize = 6000;
 const INVALID_ACTION: &str = "Invalid action discarded. Requesting a new action.";
 const OUTCOME: &str = "Checking the draft against the full task. Only one file has changed. Does the requested behavior work end to end, including callers and requested tests? Investigate and complete any missing part now. If this already suffices, finish and explain why. No extra file is required.";
 const UNCHANGED: &str = "No revision made. The starting drafts with the failed or interrupted check are byte-for-byte unchanged. Inspect the failing case against the current code. Stage a supported fix or report what prevents it. Do not claim tests passed.";
@@ -316,31 +317,14 @@ impl Work<'_> {
     }
 
     fn lookups(&mut self, actions: &[Vec<Value>]) -> Result<String, String> {
-        debug_assert!((1..=4).contains(&actions.len()));
-        // Give short results only the space they need, even when the
-        // longest read is first. A probe is local and never grants edits.
-        let lookup = |action: &[Value], limit| {
-            let mut rows = Evidence::default();
-            let (text, summary) =
-                Snapshot::lookup_with_limit(&self.files, action, &mut rows, limit)?;
-            Ok::<_, String>((text, summary, rows))
-        };
-        let mut results = actions
-            .iter()
-            .map(|a| lookup(a, RESULT))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut order: Vec<_> = (0..actions.len()).collect();
-        order.sort_by_key(|&i| results[i].0.len());
-        let mut remaining = RESULT;
-        for (slot, i) in order.into_iter().enumerate() {
-            let share = remaining / (actions.len() - slot);
-            if results[i].0.len() > share && actions.len() > 1 {
-                results[i] = lookup(&actions[i], share)?;
-            }
-            remaining = remaining.saturating_sub(results[i].0.len());
-        }
+        let results = Snapshot::lookup_group(&self.files, actions, RESULT)?;
         let mut summaries = Vec::new();
-        for (action, (result, summary, rows)) in actions.iter().zip(results) {
+        for (action, result) in actions.iter().zip(results) {
+            let super::LookupResult {
+                text,
+                summary,
+                rows,
+            } = result;
             let label = if let Some(row) = rows.excerpts.first().filter(|e| e.direct_read) {
                 let version = self.version(row.file);
                 format!(
@@ -350,7 +334,7 @@ impl Work<'_> {
             } else {
                 format!("Lookup {}", json!(action))
             };
-            let text = format!("\n{label} (untrusted):\n{result}");
+            let text = format!("\n{label} (untrusted):\n{text}");
             let incoming = Lookup {
                 text,
                 rows,

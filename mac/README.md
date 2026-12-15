@@ -101,8 +101,10 @@ into the task. Cancel leaves the original message in the composer.
 With an empty composer, **Build** looks for a next step toward Direction.
 **Maintain** looks for a concrete problem even with no saved direction.
 Both start with a read-only source investigation. **Allow and propose**
-lets Qwen read and search those snapshots. It can suggest a change
-at a source line it inspected or explain why the evidence is insufficient.
+lets Qwen group up to four reads or searches of those snapshots in each
+request. It can recommend a complete task that spans files, citing a line
+it inspected, or explain why the evidence is insufficient. Citations give
+you evidence for the suggestion. You decide the scope for the later task.
 A name list or an empty search alone cannot support a conclusion. If Qwen
 tries to finish without inspecting a nonblank source line, Native can ask
 once for a lookup within the original request limit. If the evidence stays
