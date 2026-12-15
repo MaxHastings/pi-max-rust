@@ -27,22 +27,32 @@ struct SnapshotPreview: View {
     let files: [[String]]
     let prompt: String
     var goal: String?
+    var drafts: [String] = []
+    var excerpt = ""
     @State private var selection = -1
     @State private var inspecting = false
 
     var body: some View {
         if let goal {
             HStack {
-                Text(inspecting ? "Request and source files" : "Your request").font(.headline)
+                Text(inspecting ? "Request and source files" : excerpt.isEmpty ? "Your request" : "Check excerpt to share").font(.headline)
                 Spacer()
-                Button(inspecting ? "Show goal" : "Inspect request and files") { inspecting.toggle() }
+                Button(inspecting ? (excerpt.isEmpty ? "Show goal" : "Show excerpt") : "Inspect request and files") { inspecting.toggle() }
             }
             if inspecting {
                 inputs
             } else {
                 ScrollView {
-                    Text(verbatim: goal).font(.body).lineSpacing(3).padding(12).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !excerpt.isEmpty {
+                            Text(verbatim: excerpt).font(.callout.monospaced())
+                            Divider()
+                        }
+                        if !drafts.isEmpty {
+                            Text(verbatim: "Current drafts · " + drafts.joined(separator: ", ")).font(.callout.bold())
+                        }
+                        Text(verbatim: goal).font(.body).lineSpacing(3)
+                    }.padding(12).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
             }
         } else {
@@ -193,6 +203,7 @@ struct InvestigationSheet: View {
     @State private var choosingTargets = false
     @State private var testPreview: Fields = [:]
     @State private var showingTestInputs = false
+    @State private var showingLimits = false
     private var tests: Fields {
         guard let scope = review["draftScope"], scope == testPreview["draftScope"] else { return [:] }
         return testPreview
@@ -737,21 +748,28 @@ struct InvestigationSheet: View {
         if fixingTask { return "Request a fix" }
         if let discovery { return "\(discovery.rawValue) · Read-only investigation" }
         if let saved { return saved.task.isSuggestion ? "Review suggested task" : "Retry task" }
-        if continuing { return "Continue from drafts" }
+        if continuing { return output.isEmpty ? "Continue from drafts" : "Review fix" }
         if replacement != nil { return "Reconsider task" }
         if task && review["iterative"] == "yes" { return "Review task" }
         return task ? "Create task" : "Ask project"
     }
 
+    private var previewGoal: String? {
+        guard history == nil, !carry, planRevision == nil, replacement == nil || continuing else { return nil }
+        guard output.isEmpty || (continuing && replacement != nil) else { return nil }
+        return question
+    }
+
     private var simplePreview: Bool {
-        !adding && review["prompt"] != nil && history == nil && !carry && (replacement == nil || continuing) &&
-            output.isEmpty && !fixingTask && planRevision == nil && (saved == nil || saved?.previewPair != nil) &&
+        !adding && review["prompt"] != nil && previewGoal != nil &&
+            !fixingTask && (saved == nil || saved?.previewPair != nil) &&
             review["targetNames"] == nil && review["newSource"] == nil &&
             (review["iterative"] == "yes" || review["draftScope"] == nil)
     }
 
     private var reviewHeight: CGFloat {
         if simplePreview {
+            if !output.isEmpty { return tests.isEmpty ? 540 : 640 }
             let base: CGFloat = tests.isEmpty ? 425 : 510
             return base + (continuing ? 55 : 0) + (namingSource ? 46 : 0) + (tests["testProgram"] == nil ? 0 : 35)
         }
@@ -760,7 +778,7 @@ struct InvestigationSheet: View {
     }
 
     private var investigation: some View {
-        VStack(alignment: .leading, spacing: simplePreview ? 9 : 12) {
+        VStack(alignment: .leading, spacing: simplePreview ? 7 : 12) {
             HStack(spacing: 12) {
                 Text(title).font(.title2.bold())
                 if simplePreview {
@@ -802,7 +820,7 @@ struct InvestigationSheet: View {
                     Label(working ? "Read \(reading) and draft \(targets) in memory" : "Read \(reading) to \(task ? "suggest a task" : "answer your question")",
                           systemImage: working ? "pencil.line" : "magnifyingglass")
                         .font(.headline).padding(.top, 5)
-                    Text("Qwen can receive your request, file names, matching words, declarations and source lines." + (tests.isEmpty ? " No commands or writes." : ""))
+                    Text("Shares your request, file names, matches, declarations and source lines with Qwen." + (tests.isEmpty ? " No commands or writes." : ""))
                 } else {
                     Text("Qwen can read \(reading). Your request, attachments, names, matching words, declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
                 }
@@ -819,7 +837,7 @@ struct InvestigationSheet: View {
                     let duration = seconds.isMultiple(of: 60) ? "\(seconds / 60) min" : "\(seconds) sec"
                     let repairs = review["actionRepairs"] ?? "0"
                     if !simplePreview { Text("Draft \(targets) in memory." + (tests.isEmpty ? " No commands or writes." : "")).bold() }
-                    DisclosureGroup("Up to \(requests) requests · \(budget) bytes each · \(duration)") {
+                    DisclosureGroup("Up to \(requests) requests · \(budget) bytes each · \(duration)", isExpanded: $showingLimits) {
                         Text("Includes up to \(repairs) retries for invalid actions and 2 for cut-off replies. After a cutoff, draft replies can use up to 6,000 tokens until the next edit. Requests may repeat results, guidance, the last three Qwen notes, drafts, diffs and parser feedback.")
                     }.font(.callout)
                     if let names = review["targetNames"] {
@@ -843,7 +861,7 @@ struct InvestigationSheet: View {
                         Text(verbatim: "One draft may create " + path + " · no file is created until Apply.").bold()
                     }
                     if continuing && review["resuming"] == "yes" {
-                        Text("Qwen starts with the current drafts. Starting retires this proposal. If no new draft arrives, you can retry but cannot apply the old one.")
+                        Text("Start uses these drafts and retires this proposal. If interrupted, you can retry but can’t apply the old version.")
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
                     } else if review["resuming"] == "yes" {
                         Text("Starting with unapproved drafts. Inspect the originals, draft contents and first request below. Only a new review can approve a change.").bold()
@@ -902,8 +920,8 @@ struct InvestigationSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }
                 } else {
-                    SnapshotPreview(files: files, prompt: prompt,
-                                    goal: history == nil && !carry && planRevision == nil && output.isEmpty && (replacement == nil || continuing) ? question : nil)
+                    SnapshotPreview(files: files, prompt: prompt, goal: previewGoal,
+                                    drafts: continuing ? replacement?.originals ?? [] : [], excerpt: output)
                         .id(review["draftScope"])
                 }
                 HStack {
@@ -925,7 +943,8 @@ struct InvestigationSheet: View {
                     Spacer()
                     leaveReview
                     if working, let draft = review["draftScope"] {
-                        Button(!tests.isEmpty ? "Start & check" : replacement == nil ? "Start task" : continuing ? "Start from drafts" : "Start from disk") {
+                        let startTitle = output.isEmpty ? "Start from drafts" : "Start fix"
+                        Button(!tests.isEmpty ? "Start & check" : replacement == nil ? "Start task" : continuing ? startTitle : "Start from disk") {
                             start(prompt, draft, retry: retryInterrupted)
                         }.buttonStyle(.borderedProminent)
                     } else if let draft = review["draftScope"] {
@@ -1036,7 +1055,15 @@ struct InvestigationSheet: View {
                     }
                 }
             }
-        }.padding(22).frame(width: 735, height: reviewHeight).disabled(reading).interactiveDismissDisabled()
+        }.padding(.horizontal, 22).padding(.vertical, simplePreview ? 14 : 22).frame(width: 735)
+            .containerRelativeFrame(.vertical) { height, _ in
+                // The conversation follows the bottom of a new request.
+                // Keep the grant visible alongside Start in short windows.
+                guard simplePreview else { return reviewHeight }
+                let minimum: CGFloat = tests.isEmpty ? 370 : 445
+                let options: CGFloat = (showingLimits ? 70 : 0) + (tests["testProgram"] == nil ? 0 : 28)
+                return min(reviewHeight, max(minimum + options, height - 2))
+            }.disabled(reading).interactiveDismissDisabled()
     }
 }
 
