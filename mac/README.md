@@ -529,6 +529,15 @@ discard, or approve the exact changes. An unfinished task stays labeled
 even after a successful check. A check does not establish completeness.
 Pausing stores a review locally only with your permission.
 
+For interrupted work, **Continue task** opens a fresh preview with your
+request, accepted guidance and the unapproved drafts. No extra message is
+needed. Inspect or change the request, then choose **Start from drafts**.
+Choose **Request fix** in **Change options** to give more feedback.
+You can still review, check or apply the unfinished draft instead.
+After reopening a paused review, the initial preview covers only draft
+files. Use **Change request** to add read-only context. Earlier permissions
+and test access expire.
+
 Qwen can undo a draft by restoring the exact original lines and continue
 within the existing task. Old reads and versions expire. The file still
 counts toward the approved file limit. An undone draft cannot be applied.

@@ -705,14 +705,14 @@ struct InvestigationSheet: View {
     }
 
     private var simplePreview: Bool {
-        !adding && review["prompt"] != nil && history == nil && !carry && replacement == nil &&
+        !adding && review["prompt"] != nil && history == nil && !carry && (replacement == nil || continuing) &&
             output.isEmpty && !fixingTask && planRevision == nil && (saved == nil || saved?.previewPair != nil) &&
             review["targetNames"] == nil && review["newSource"] == nil &&
             (review["iterative"] == "yes" || review["draftScope"] == nil)
     }
 
     private var reviewHeight: CGFloat {
-        if simplePreview { return tests.isEmpty ? 425 : 510 }
+        if simplePreview { return (tests.isEmpty ? 425 : 510) + (continuing ? 55 : 0) }
         if review["iterative"] == "yes" { return 655 }
         return output.isEmpty && !fixingTask && review["draftScope"] == nil ? 510 : 590
     }
@@ -795,10 +795,14 @@ struct InvestigationSheet: View {
                     if let path = review["newSource"] {
                         Text(verbatim: "One draft may create " + path + " · no file is created until Apply.").bold()
                     }
-                    if review["resuming"] == "yes" {
+                    if continuing && review["resuming"] == "yes" {
+                        Text("Qwen starts with the current drafts. Starting retires this proposal. If no new draft arrives, you can retry but cannot apply the old one.")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    } else if review["resuming"] == "yes" {
                         Text("Starting with unapproved drafts. Inspect the originals, draft contents and first request below. Only a new review can approve a change.").bold()
+                    } else if replacement != nil {
+                        Text("Starting retires the old proposal. If no new draft arrives, you can retry the old one but cannot apply it.").bold()
                     }
-                    if replacement != nil { Text("Starting retires the old proposal. If no new draft arrives, you can retry the old one but cannot apply it.").bold() }
                 } else {
                     Text("Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results." + (simplePreview ? "" : " No commands or writes.")).font(.callout)
                     if review["draftScope"] != nil {
@@ -832,7 +836,7 @@ struct InvestigationSheet: View {
                     }
                 } else {
                     SnapshotPreview(files: files, prompt: prompt,
-                                    goal: history == nil && !carry && planRevision == nil && output.isEmpty && replacement == nil ? question : nil)
+                                    goal: history == nil && !carry && planRevision == nil && output.isEmpty && (replacement == nil || continuing) ? question : nil)
                         .id(review["draftScope"])
                 }
                 HStack {

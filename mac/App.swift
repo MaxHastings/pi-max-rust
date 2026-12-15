@@ -199,8 +199,12 @@ private struct ReviewEditor: View {
     private var paired: Bool { files.count > 1 }
     private var fixingCheck: Bool { !checkExcerpt.isEmpty && !local }
     private var continuingTask: Bool { fields["taskFiles"] != nil && !local }
+    private var unfinishedTask: Bool {
+        modelConfigured && !local && fields["interrupted"] == "yes"
+    }
+    private var useDrafts: Bool { continuingTask || fixingCheck || unfinishedTask }
     private var restartFromProject: Bool {
-        failure != nil && !continuingTask && !fixingCheck && fields["newSource"] == nil && !chooseSources
+        failure != nil && !useDrafts && fields["newSource"] == nil && !chooseSources
     }
     private var shown: Fields { files.indices.contains(selectedIndex) ? files[selectedIndex] : [:] }
     @State private var includeFeedback = false
@@ -290,7 +294,7 @@ private struct ReviewEditor: View {
             let label = fields["proposalLabel"] ?? "previous proposal"
             let goal = fields["instruction"] ?? ""
             let feedback = "\n\nFeedback on " + label + " (not applied)\n" + note
-            let request = goal.hasSuffix(feedback) ? goal : goal + feedback
+            let request = note.isEmpty || goal.hasSuffix(feedback) ? goal : goal + feedback
             let originals = files.compactMap { $0["draftPath"] }
             InvestigationSheet(replacement: .init(review: review, paired: paired, originals: originals,
                                                    newSource: fields["newSource"] ?? "", back: { output in
@@ -298,11 +302,11 @@ private struct ReviewEditor: View {
                                    replacing = false
                                }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
-                               question: request, output: checkExcerpt, iterative: fixingCheck || continuingTask || restartFromProject,
-                               previewSameFiles: continuingTask || fixingCheck,
+                               question: request, output: checkExcerpt, iterative: useDrafts || restartFromProject,
+                               previewSameFiles: useDrafts,
                                previewProject: restartFromProject,
-                               begin: { reconsider($0, note) }, related: fixingCheck && paired,
-                               newSource: fields["newSource"] ?? "", continuing: fixingCheck || continuingTask)
+                               begin: { reconsider($0, note) }, related: useDrafts && paired,
+                               newSource: fields["newSource"] ?? "", continuing: useDrafts)
         } else if reviewingTaskFiles {
             TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
                 revise($0, note, checkExcerpt, diffOnly, selectedIndex)
@@ -420,6 +424,7 @@ private struct ReviewEditor: View {
                 Button("Pause review…") { pausing = .pause }.buttonStyle(.plain)
                 Menu {
                     if !correcting {
+                        if unfinishedTask { Button("Request fix") { requestingFix = true } }
                         Button("Edit locally…") { editingLocally = true }
                         if !paired, let previousCorrection {
                             Button("Reuse last correction") {
@@ -518,6 +523,12 @@ private struct ReviewEditor: View {
         }
     }
 
+    private var fixActionTitle: String {
+        if restartFromProject { return "Retry from project…" }
+        if unfinishedTask && note.isEmpty { return "Continue task…" }
+        return useDrafts ? "Review task fix…" : "Reconsider task…"
+    }
+
     private var correction: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -527,8 +538,8 @@ private struct ReviewEditor: View {
                     Button("Cancel") { requestingFix = false }
                 }
                 if modelConfigured {
-                    Button(restartFromProject ? "Retry from project…" : continuingTask || fixingCheck ? "Review task fix…" : "Reconsider task…") { replacing = true }
-                        .disabled(!canSend).buttonStyle(.borderedProminent)
+                    Button(fixActionTitle) { replacing = true }
+                        .disabled(!canSend && !(unfinishedTask && note.isEmpty)).buttonStyle(.borderedProminent)
                         .help(restartFromProject ? "Preview project sources locally with the original task and your feedback. Draft edits are excluded. Review before sending." : "Preview a new task with this feedback. Nothing is sent yet.")
                 }
             }
@@ -594,11 +605,20 @@ private struct ReviewEditor: View {
                 }.buttonStyle(.link)
             }
             Spacer(minLength: 0)
-            if modelConfigured { Button("Request fix") { requestingFix = true } }
-            Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
-                .buttonStyle(.borderedProminent)
-                .disabled(!files.indices.contains(selectedIndex))
+            if unfinishedTask {
+                applyButton
+                Button("Continue task…") { replacing = true }.buttonStyle(.borderedProminent)
+                    .help("Review the current task and drafts for another attempt. No permission carries over.")
+            } else {
+                if modelConfigured { Button("Request fix") { requestingFix = true } }
+                applyButton.buttonStyle(.borderedProminent)
+            }
         }
+    }
+
+    private var applyButton: some View {
+        Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
+            .disabled(!files.indices.contains(selectedIndex))
     }
 
     private var editor: some View {
