@@ -47,10 +47,11 @@ Draft line counts compare the current version with the original file.
 When several files change, the row below the latest file shows the
 total additions and removals across all current drafts.
 When an edit arrives, expand **Draft** below the activity to inspect
-the current diff while work continues. It follows the most recent edit.
-Choose a file to stay on it, or collapse the diff to follow the latest
-edit again. Collapse Activity to hide routine searches. Draft versions,
-check results and warnings remain visible. The live view is in memory
+the current diff while work continues. Opening it keeps that file in
+view as other files change. Select **New edit** to follow the latest
+file, choose a file from the menu or collapse the diff to follow again.
+Collapse Activity to hide older routine searches and reads. The latest
+live step, draft versions, check results and warnings remain visible. The live view is in memory
 only and disappears when the task stops or enters review.
 Only Apply writes a proposal to the project.
 

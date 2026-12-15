@@ -52,6 +52,9 @@ struct AgentActivity: View {
         let icon: String
         let draft: Bool
         let warning: Bool
+        func visibleWhenCollapsed(current: Bool) -> Bool {
+            current || draft || warning || icon == "testtube.2"
+        }
         var repeats = 1
         var terms: [String] = []
         var longSearch: Bool { icon == "magnifyingglass" && detail.count > 100 }
@@ -157,7 +160,9 @@ struct AgentActivity: View {
             }
             ForEach(steps.indices, id: \.self) { index in
                 let step = steps[index]
-                if !collapsed || step.warning || step.draft || step.icon == "testtube.2" { row(step, at: index) }
+                if !collapsed || step.visibleWhenCollapsed(current: running && index == steps.indices.last) {
+                    row(step, at: index)
+                }
             }
         }.font(.system(size: 13)).padding(.vertical, 3)
     }
@@ -220,13 +225,21 @@ struct LiveChanges: View {
         drafts.reduce((added: 0, removed: 0)) { ($0.added + $1.added, $0.removed + $1.removed) }
     }
 
+    static func visible(_ drafts: [LiveDraft], pinned: String?) -> LiveDraft? {
+        drafts.first(where: { $0.path == pinned }) ?? drafts.first
+    }
+
+    static func nextPin(opening: Bool, current: LiveDraft) -> String? {
+        opening ? current.path : nil
+    }
+
     var body: some View {
-        if let current = drafts.first(where: { $0.path == pinned }) ?? drafts.first {
+        if let current = Self.visible(drafts, pinned: pinned) {
             let totals = Self.totals(drafts)
             VStack(alignment: .leading, spacing: 8) {
                 Button {
+                    pinned = Self.nextPin(opening: !expanded, current: current)
                     expanded.toggle()
-                    if !expanded { pinned = nil }
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 16)
@@ -248,7 +261,18 @@ struct LiveChanges: View {
                 }
                 if expanded {
                     HStack {
-                        Text("In memory · Not applied").font(.caption).foregroundStyle(.secondary)
+                        if let latest = drafts.first, current.path != latest.path {
+                            Button {
+                                pinned = nil
+                            } label: {
+                                Label("New edit · \(latest.path)", systemImage: "arrow.down.right")
+                                    .lineLimit(1).truncationMode(.middle)
+                            }.buttonStyle(.link).font(.callout)
+                                .accessibilityLabel("Follow latest edit in \(latest.path)")
+                                .help("Follow latest edit in \(latest.path)")
+                        } else {
+                            Text("In memory · Not applied").font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         if drafts.count > 1 {
                             Menu(pinned == nil ? "Latest of \(drafts.count) files" : "Choose file") {
