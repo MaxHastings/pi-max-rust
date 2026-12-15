@@ -139,6 +139,7 @@ private struct ReviewEditor: View {
         return swiftFile ? "Check Swift proposal…" : "Test proposal…"
     }
     @State private var testing = false
+    @State private var reviewFixAfterCheck = false
     @State private var cargoResult = ""
     @State private var swiftResult = ""
     private var completedCheck: String {
@@ -151,7 +152,7 @@ private struct ReviewEditor: View {
     @State var second: Bool
     @State private var reviewedBoth = false
     private var paired: Bool { fields["companion"] != nil }
-    private var fixingCheck: Bool { !checkExcerpt.isEmpty && fields["taskFiles"] != nil }
+    private var fixingCheck: Bool { !checkExcerpt.isEmpty && !local }
     private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
     @State private var includeFeedback = false
     @State private var includeRemoved = false
@@ -212,8 +213,15 @@ private struct ReviewEditor: View {
                         back: { editingLocally = false }, review: localRevision)
         } else if replacing, let review = fields["review"] {
             let label = fields["proposalLabel"] ?? "previous proposal"
-            let request = (fields["instruction"] ?? "") + "\n\nFeedback on " + label + " (not applied)\n" + note
-            InvestigationSheet(replacement: .init(review: review, paired: paired, back: { replacing = false }),
+            let goal = fields["instruction"] ?? ""
+            let feedback = "\n\nFeedback on " + label + " (not applied)\n" + note
+            let request = goal.hasSuffix(feedback) ? goal : goal + feedback
+            let originals = [fields["draftPath"], companion(fields)?["draftPath"]].compactMap { $0 }
+            InvestigationSheet(replacement: .init(review: review, paired: paired, originals: originals,
+                                                   newSource: fields["newSource"] ?? "", back: { output in
+                                   checkExcerpt = output
+                                   replacing = false
+                               }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
                                question: request, output: checkExcerpt, iterative: fixingCheck,
                                begin: { reconsider($0, note) }, related: fixingCheck && paired,
@@ -481,9 +489,14 @@ private struct ReviewEditor: View {
                     pausing = nil
                 }
             }
-            .sheet(isPresented: $testing) {
-                ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile) { outcome in
-                    testing = false
+            .sheet(isPresented: $testing, onDismiss: {
+                if reviewFixAfterCheck {
+                    reviewFixAfterCheck = false
+                    replacing = true
+                }
+            }) {
+                ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile,
+                              canContinueTask: !local) { outcome in
                     if let warning = outcome.warning { checkWarning = warning.isEmpty ? nil : warning }
                     // A launch or polling problem cannot stand in for a completed
                     // check or erase an earlier result on the same proposal.
@@ -499,7 +512,9 @@ private struct ReviewEditor: View {
                         if note.isEmpty { note = "Please fix the failed proposal check." }
                         checkExcerpt = excerpt
                         problem = ""
+                        reviewFixAfterCheck = outcome.reviewTaskFix
                     }
+                    testing = false
                 }
             }
     }

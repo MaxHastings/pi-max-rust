@@ -9,6 +9,7 @@ struct CheckRequest {
 struct CheckOutcome {
     let record: String
     let excerpt: String?
+    let reviewTaskFix: Bool
     let progress: String?
     let keepExcerpt: Bool
     // No completion leaves prior warnings in place. A completed check
@@ -19,6 +20,7 @@ struct CheckOutcome {
 struct ProposalCheck: View {
     let review: String
     let swiftFile: Bool
+    let canContinueTask: Bool
     let finish: (CheckOutcome) -> Void
     @State private var details: Fields?
     @State private var error = ""
@@ -26,7 +28,8 @@ struct ProposalCheck: View {
 
     var body: some View {
         if let details {
-            CheckSheet(request: CheckRequest(details: details, file: nil, originalRequest: nil), finish: finish)
+            CheckSheet(request: CheckRequest(details: details, file: nil, originalRequest: nil),
+                       canContinueTask: canContinueTask, finish: finish)
         } else {
             VStack(alignment: .leading, spacing: 15) {
                 Text(swiftFile ? "Type-check the Swift proposal" : "Test this proposal before applying").font(.title2.bold())
@@ -48,6 +51,7 @@ struct ProposalCheck: View {
 
 struct CheckSheet: View {
     let request: CheckRequest
+    var canContinueTask = false
     let finish: (CheckOutcome) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var running = false
@@ -98,7 +102,11 @@ struct CheckSheet: View {
         })
     }
 
-    private func close(output: String? = nil) {
+    private var attachment: String {
+        proposal ? [details["command"], result["status"], excerpt].compactMap { $0 }.joined(separator: "\n") : excerpt
+    }
+
+    private func close(attach: Bool = false, reviewTaskFix: Bool = false) {
         let status = [result["status"], result["summary"], result["link"]].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         // Only a confirmed command exit has a bounded status independent of
         // project output. Setup and polling errors can contain private paths.
@@ -110,11 +118,9 @@ struct CheckSheet: View {
             progress = nil
         }
         let record = completed == nil ? status : (details["command"] ?? "") + "\n" + status
-        let selected = output.map { text in
-            proposal ? [details["command"], result["status"], text].compactMap { $0 }.joined(separator: "\n") : text
-        }
-        finish(CheckOutcome(record: record, excerpt: selected, progress: progress,
-                            keepExcerpt: keepExcerpt && output != nil, warning: result["checkWarning"]))
+        finish(CheckOutcome(record: record, excerpt: attach ? attachment : nil,
+                            reviewTaskFix: reviewTaskFix, progress: progress,
+                            keepExcerpt: keepExcerpt && attach, warning: result["checkWarning"]))
     }
 
     private func start() {
@@ -235,8 +241,20 @@ struct CheckSheet: View {
                                     Button("Prepare correction…") { prepare(output, fromStart: swiftCheck) }
                                 }
                             } else {
-                                Button("Use excerpt") { close(output: excerpt) }
-                                    .disabled(excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                let empty = excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                Button(canContinueTask ? "Attach only" : "Use excerpt") { close(attach: true) }
+                                    .disabled(empty)
+                                    .help("Return with the excerpt attached. Nothing is sent.")
+                                if canContinueTask {
+                                    let bytes = attachment.utf8.count
+                                    Text("\(bytes) of 2,400 bytes")
+                                        .font(.caption).foregroundStyle(bytes > 2400 ? Color.red : Color.secondary)
+                                        .help("Includes the command and status. Trim the excerpt to fit.")
+                                    Button("Review task fix…") { close(attach: true, reviewTaskFix: true) }
+                                        .buttonStyle(.borderedProminent)
+                                        .disabled(empty || bytes > 2400)
+                                        .help("Review the task with this excerpt and the unapproved drafts. Nothing is sent yet.")
+                                }
                             }
                         }
                     }

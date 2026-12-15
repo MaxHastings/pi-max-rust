@@ -424,9 +424,12 @@ discard, or approve the exact changes. An unfinished task stays labeled
 even after a successful check. A check does not establish completeness.
 Pausing stores a review locally only with your permission.
 
-If a proposal check fails, inspect an excerpt and choose **Use excerpt**.
-For a live task, **Fix failed check** starts with the unapproved drafts,
-including both files in a pair. Review or change the objective and output.
+If a proposal check fails, choose **Prepare correction** and inspect the
+excerpt. For a live task, **Review task fix** opens the original task
+with the unapproved drafts, including both files in a pair. The 2,400-byte
+limit includes the command and status. Review or change the objective and output.
+**Back to change** returns to the proposal without sending anything.
+Edits to the attached output, including clearing it, carry back with you.
 Choose **Read same files locally** and inspect the originals, drafts and
 first request. If you include check output, the preview also identifies
 checks that failed or were interrupted on these starting drafts. This
@@ -443,8 +446,16 @@ For other feedback, **Reconsider task** starts from disk by default.
 Select **Use unapproved drafts** to keep the current work. Original bytes of each target must still match.
 Other files may have changed. No editable ranges, check logs or prior
 approvals carry over. Sending retires the old review. A replacement needs
-its own checks and approval. Reopening a paused review clears the source
-selection, so a new investigation starts from disk.
+its own checks and approval.
+
+When a review has no task list, including after reopening a paused pair,
+**Use unapproved drafts** requires a fresh source review. **Review draft
+files locally** reads only the listed originals, including deeply nested
+paths. A new file needs no other source. **Include other sources** lets
+you select more context. Inspect the current files and drafts before
+**Start from drafts**.
+Only the draft files are editable. Extra sources are read-only, and old
+lookups and permissions stay out. **Restart from disk** omits the drafts.
 
 ## Create task
 
@@ -669,8 +680,10 @@ substitutes `<check>` and `<project>` for known build and project paths
 in the draft. The local log remains unchanged. Other paths, source and
 secrets can still appear. Review and remove private details.
 
-**Use excerpt** attaches the command, exit status and edited excerpt
+**Attach only** (or **Use excerpt** outside a live task) returns to the
+proposal and attaches the command, exit status and edited excerpt
 to the correction as untrusted evidence, separate from your instruction.
+For a live task you can still choose **Fix failed check** from there.
 Choosing a new excerpt replaces that attachment. Expand it to inspect it
 or choose **Remove output**. Review the full request before sending.
 On a revised proposal, **Reuse last correction** restores the previous

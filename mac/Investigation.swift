@@ -105,7 +105,9 @@ struct InvestigationSheet: View {
     struct Replacement {
         let review: String
         let paired: Bool
-        let back: () -> Void
+        let originals: [String]
+        let newSource: String
+        let back: (String) -> Void
     }
 
     struct Saved {
@@ -198,6 +200,9 @@ struct InvestigationSheet: View {
                         return
                     }
                     choices = rows
+                    if continuing, let replacement, previousScope == nil {
+                        selected = Set(rows.filter { replacement.originals.contains($0[1]) }.map { $0[0] })
+                    }
                 }
                 let reason = catalog["reason"]
                 catalog = result
@@ -256,7 +261,9 @@ struct InvestigationSheet: View {
             } else {
                 if local {
                     Text("Choose a source scope").font(.title2.bold())
-                    if catalog["reason"] != nil {
+                    if continuing, let replacement, previousScope == nil {
+                        Text(verbatim: "Include existing draft files. Other inputs are read-only.\n" + replacement.originals.filter { $0 != replacement.newSource }.joined(separator: "\n"))
+                    } else if catalog["reason"] != nil {
                         Text("Your selections are still checked. Add or remove files before reading locally. Only names, sizes and the reviewed request have been sent.")
                     } else {
                         Text("Nothing sent. Select only files Qwen may search. Review their contents locally before deciding what to share.")
@@ -320,7 +327,9 @@ struct InvestigationSheet: View {
     }
 
     private func read() {
-        var input = ["op":"snapshot", "continueDraft":continuing && iterative && previousScope != nil ? "yes" : "no", "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
+        let fresh = catalog["scope"] == nil ? "originals" : "selected"
+        let resume = continuing ? (previousScope == nil ? fresh : "yes") : "no"
+        var input = ["op":"snapshot", "continueDraft":resume, "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
                      "catalog":catalog["scope"] ?? "", "approved":"[" + selected.sorted().joined(separator: ",") + "]",
                      "scope": review["scope"] ?? "", "purpose": discovery != nil ? "discovery" : task ? "task" : "question"]
         if let history {
@@ -370,10 +379,25 @@ struct InvestigationSheet: View {
 
     @ViewBuilder private var leaveReview: some View {
         if let replacement {
-            Button("Back to change") { forget(); replacement.back() }
+            Button("Back to change") { forget(); replacement.back(output) }
                 .keyboardShortcut(.cancelAction)
         } else {
             Button("Cancel") { forget(); dismiss() }
+        }
+    }
+
+    private var startingPoint: some View {
+        Picker("Starting point", selection: $continuing) {
+            Text("Use unapproved drafts").tag(true)
+            Text("Restart from disk").tag(false)
+        }.pickerStyle(.segmented).onChange(of: continuing) {
+            if continuing {
+                iterative = true
+                carry = false
+                newSource = replacement?.newSource ?? ""
+                if previousScope == nil { related = replacement?.paired == true }
+                else if replacement?.paired == true { related = true }
+            }
         }
     }
 
@@ -392,7 +416,7 @@ struct InvestigationSheet: View {
                 Toggle("Work iteratively", isOn: $iterative)
                     .help("Let Qwen search, draft, inspect and revise in memory until ready for review.")
             }
-            if !continuing || replacement?.paired != true {
+            if !continuing || (previousScope != nil && replacement?.paired != true) {
                 Toggle("Allow a related draft in a second file", isOn: $related)
             }
         }
@@ -424,16 +448,7 @@ struct InvestigationSheet: View {
                     if fromSuggestion {
                         Text("Edit the objective and review current files. Previous permissions have expired. No command or write will run.")
                     } else if replacement != nil {
-                        Picker("Starting point", selection: $continuing) {
-                            Text("Use unapproved drafts").tag(true)
-                            Text("Restart from disk").tag(false)
-                        }.pickerStyle(.segmented).onChange(of: continuing) {
-                            if continuing {
-                                iterative = true
-                                carry = false
-                                if replacement?.paired == true { related = true }
-                            }
-                        }
+                        startingPoint
                         Text(continuing ? "Review the task and current drafts before sharing. No command runs and nothing is applied." :
                              "Earlier drafts stay out. Qwen can choose another target within the new grant.")
                     } else {
@@ -454,7 +469,7 @@ struct InvestigationSheet: View {
                     HStack {
                         Button("Read same files locally", action: read)
                             .buttonStyle(.borderedProminent)
-                            .disabled(priorNames.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled((priorNames.isEmpty && (!continuing || newSource.isEmpty)) || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if replacement != nil {
                             Button("Choose different files…") {
                                 carry = false
@@ -624,10 +639,18 @@ struct InvestigationSheet: View {
                         .buttonStyle(.borderedProminent)
                 }
             } else if replacement != nil {
-                Text("Choose a fresh set of project files. Qwen will start from the current files, the request and any check output below. Earlier lookups and drafts stay out.")
+                if reuse == nil { startingPoint }
+                if continuing, let replacement {
+                    Text("Qwen can revise only these drafts. Additional files are read-only. No earlier permissions carry over.")
+                    Text(verbatim: replacement.originals.joined(separator: "\n")).font(.callout.monospaced()).textSelection(.enabled)
+                } else {
+                    Text("Choose a fresh set of project files. Qwen will start from disk with the request and any check output below. Earlier lookups and drafts stay out.")
+                }
                 taskFields
-                Text("Review names from the project root or a folder within it. Leave the extension blank for common source types.")
-                folderFields
+                if !continuing {
+                    Text("Review names from the project root or a folder within it. Leave the extension blank for common source types.")
+                    folderFields
+                }
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                 HStack {
                     leaveReview
@@ -636,7 +659,14 @@ struct InvestigationSheet: View {
                     }
                     Spacer()
                     if reading { ProgressView().controlSize(.small) }
-                    reviewFiles
+                    if continuing {
+                        Button("Include other sources…") { folder = ""; suffix = ""; listNames(local: true) }
+                        Button("Review draft files locally", action: read)
+                            .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        reviewFiles
+                    }
                 }
             } else {
                 if let discovery, !adding {
