@@ -1,5 +1,22 @@
 import SwiftUI
 
+// A local suggestion for the title field. Use a request that will be
+// saved with the title, never an attached file or an assistant reply.
+enum ThreadTitle {
+    static func request(_ message: String, task: Bool) -> String? {
+        let focus = task ? message.range(of: "\n\nImmediate objective\n") : nil
+        let start = focus?.upperBound ?? message.startIndex
+        let line = message[start...].drop(while: { $0.isWhitespace }).prefix(while: { !$0.isNewline })
+        var title = ""
+        for character in line.prefix(72) {
+            let piece = character.isWhitespace ? " " : String(character)
+            if title.utf8.count + piece.utf8.count > 200 { break }
+            title += piece
+        }
+        return title.isEmpty ? nil : title
+    }
+}
+
 // Only style code and bold spans. Keep URLs, HTML and the contents of
 // code fences inert. Diffs, evidence and saved records stay verbatim.
 struct AssistantText: View {

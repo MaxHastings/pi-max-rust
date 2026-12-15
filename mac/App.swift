@@ -75,6 +75,11 @@ private struct Turn: Identifiable {
     var superseded = false
     var sessionEntry: Bool { progress != nil && !superseded }
 
+    var titleSuggestion: String? {
+        guard label != "Saved turn", label != "Resumed review" else { return nil }
+        return ThreadTitle.request(message, task: label == "Task")
+    }
+
     var localTranscript: String {
         // The restored text already includes its task. Keep later checks
         // appended to it without wrapping the same task on every return.
@@ -708,13 +713,10 @@ private struct ThreadViewState {
     var summary: String {
         if let savedTitle { return savedTitle }
         guard let first = turns.first else { return draft.isEmpty ? "New thread" : "Unsent draft" }
-        var sample = first.message
-        if let objective = first.reviewObjective, !objective.isEmpty {
-            sample = objective
-        } else if first.label == "Task", let focus = sample.range(of: "\n\nImmediate objective\n") {
-            sample = String(sample[focus.upperBound...])
+        if let objective = first.reviewObjective, let summary = ThreadTitle.request(objective, task: false) {
+            return summary
         }
-        return sample.split(separator: "\n").first.map { String($0.prefix(72)) } ?? first.label
+        return first.titleSuggestion ?? first.label
     }
 
     var title: String { "Thread \(number) · \(summary)" }
@@ -1002,7 +1004,8 @@ private struct Workspace: View {
         open[threadID] = currentThread
         let pending = open.filter { needsSave($0.key, $0.value) }.sorted { $0.value.number < $1.value.number }
         let rows = pending.map { id, thread in
-            LeaveProject.Thread(id: id, number: thread.number, turns: thread.turns.map(\.localTranscript), draft: thread.draft)
+            let title = thread.turns.lazy.filter(needsSave).compactMap(\.titleSuggestion).first
+            return LeaveProject.Thread(id: id, number: thread.number, title: title, turns: thread.turns.map(\.localTranscript), draft: thread.draft)
         }
         leaving = LeaveProject(destination: destination, direction: dirty ? text : nil,
                                canSaveDirection: !noObjective, endsUndo: directionRecord["beforeImport"] != nil, threads: rows)
@@ -2412,15 +2415,16 @@ private struct Workspace: View {
     }
 
     private func threadSelection(_ mode: ThreadSelection) -> some View {
-        let title: String
+        let title: String?
         switch mode {
         case .save:
-            title = String(currentThread.summary.prefix(42)).replacingOccurrences(of: "\t", with: " ")
+            title = savedTitle
         case .history(let index):
             title = savedTitles.indices.contains(index) ? savedTitles[index] : "Saved thread"
         }
         return ConversationSelection(root: root, mode: mode, revision: archiveRevision, location: archiveLocation,
-                                     current: turns.map(\.localTranscript), retryTasks: turns.map(\.taskToRemember),
+                                     current: turns.map(\.localTranscript), suggestions: turns.map(\.titleSuggestion),
+                                     retryTasks: turns.map(\.taskToRemember),
                                      draft: answer, close: { selection = nil }, restore: { text in
                 selection = nil
                 includePlan = false
@@ -2443,7 +2447,7 @@ private struct Workspace: View {
                 selection = nil
                 refreshSavedThread()
                 if indices.count == turns.count { savedTitle = title }
-            }, title: title)
+            }, originalTitle: title)
     }
 
     private var showPaused: Bool {

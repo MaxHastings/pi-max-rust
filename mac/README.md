@@ -192,7 +192,8 @@ review before switching. Only one thread can run at a time.
 
 Before quitting or opening another folder, Native offers to keep unsaved
 work. **Stay** returns to the workspace. Select Direction or any threads
-to keep, inspect each transcript and name the snapshots. Each thread saves
+to keep. Check the suggested titles and edit them if needed. When a new
+request is available, Native suggests a title from it locally. Each thread saves
 the displayed text including unsent guidance and the workspace draft in
 the project archive on this Mac. Separate attachments, check excerpts
 and retry settings are excluded. A draft from an edit request reopens as
@@ -202,7 +203,8 @@ Direction saves first and ends Undo import. The selected thread snapshots
 save together. If that step fails, Direction stays saved and the threads
 stay open. **Save thread** (⌘S) offers the current thread with a suggested
 title. **Choose turns** lets you inspect the full text of any turn or
-save a subset. Check for sensitive data, including diffs, output, filenames
+save a subset. Suggestions follow the selected requests until you edit
+the title yourself. Check for sensitive data, including diffs, output, filenames
 and pasted evidence. An unsent draft has a separate checkbox, selected
 by default only when the thread has no turns.
 **Save on this Mac** appends a snapshot to an unencrypted file. Expand

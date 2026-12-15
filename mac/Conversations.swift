@@ -44,6 +44,7 @@ struct LeaveProject: Identifiable {
     struct Thread: Identifiable {
         let id: String
         let number: Int
+        let title: String?
         let turns: [String]
         let draft: String
     }
@@ -75,7 +76,7 @@ struct SaveBeforeLeaving: View {
     }
 
     private func title(_ thread: LeaveProject.Thread) -> String {
-        titles[thread.id] ?? "Thread \(thread.number) · \(date)"
+        titles[thread.id] ?? thread.title ?? "Thread \(thread.number) · \(date)"
     }
 
     private func save() {
@@ -282,6 +283,7 @@ struct ConversationSelection: View {
     let revision: String
     let location: String
     let current: [String]
+    let suggestions: [String?]
     let retryTasks: [SavedTask?]
     let draft: String
     let close: () -> Void
@@ -289,7 +291,16 @@ struct ConversationSelection: View {
     let ask: (String, String) -> Void
     let startTask: (InvestigationSheet.Request) -> Void
     let didSave: (Set<Int>, Bool, String) -> Void
-    @State var title: String
+    let originalTitle: String?
+    @State private var customTitle: String?
+    private var title: String {
+        if let customTitle { return customTitle }
+        if let originalTitle, entry != nil || selected.count == turns.count { return originalTitle }
+        for index in suggestions.indices where selected.contains(index) {
+            if let suggestion = suggestions[index] { return suggestion }
+        }
+        return selected.isEmpty ? "Unsent draft" : "Saved turns"
+    }
     @State private var turns: [String] = []
     @State private var selected: Set<Int> = []
     @State private var includeDraft = false
@@ -460,7 +471,8 @@ struct ConversationSelection: View {
                 }
             }
             if entry == nil {
-                TextField("Conversation title", text: $title).accessibilityLabel("Conversation title")
+                TextField("Conversation title", text: Binding(get: { title }, set: { customTitle = $0 }))
+                    .accessibilityLabel("Conversation title")
                     .font(.title3).textFieldStyle(.roundedBorder)
                 Text("Selected turns can include code, file paths and output. Saved locally without encryption. Nothing is sent.")
                     .font(.callout).foregroundStyle(.secondary)

@@ -4,6 +4,11 @@ import SwiftUI
 @main
 struct ChangeTranscriptTests {
     @MainActor static func main() {
+        precondition(ThreadTitle.request("Build toward the objective.\n\nImmediate objective\nFix menu focus\n\nDetails", task: true) == "Fix menu focus")
+        precondition(ThreadTitle.request("\n  Simple\tquestion\nMore", task: false) == "Simple question")
+        precondition(ThreadTitle.request(" \n", task: false) == nil)
+        let emoji = String(repeating: "📘", count: 70)
+        precondition(ThreadTitle.request(emoji, task: false)?.utf8.count == 200)
         let log = TaskCheck.decode(#"[{"swift":false,"command":"cargo test","status":"Failed","output":"log\n\"quoted\"","scratch":"copy","partial":true,"repair":"excerpt"}]"#)
         precondition(log.count == 1 && !log[0].swift && log[0].partial)
         precondition(log[0].output == "log\n\"quoted\"" && log[0].repair == "excerpt")
