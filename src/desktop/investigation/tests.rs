@@ -4020,3 +4020,45 @@ fn a_failed_draft_retry_distinguishes_actual_checks_from_pasted_or_inherited_cla
         assert_eq!(out["unchanged"], "yes");
     }
 }
+
+#[test]
+fn nested_reads_use_one_current_excerpt_without_bridging_gaps_or_upgrading_searches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(
+        root.join("a.rs"),
+        "// one\n// two\n// three\n// four\n// five\n// six\n",
+    )
+    .unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut replies = [
+        r#"{"lookup":["read",1,2,2]}"#,
+        r#"{"lookup":["read",1,1,3]}"#,
+        r#"{"lookup":["read",1,2,3]}"#,
+        r#"{"lookups":[["find","four"],["read",1,5,6]]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":4,"last":4,"lines":["// denied"]}]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":2,"last":2,"lines":["// revised"]}],"summary":"Edited line two."}"#
+    ].into_iter().enumerate();
+    let (result, _) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            let (i, action) = replies.next().unwrap();
+            if i >= 2 {
+                assert_eq!(sent.matches("// two").count(), 1);
+                assert!(sent.contains("lines 1–3") && !sent.contains("lines 2–2"));
+                assert!(sent.rfind("Task reminder").unwrap() > sent.rfind("// two").unwrap());
+            }
+            if i == 3 {
+                assert!(sent.contains("0 new lines"));
+            }
+            if i == 5 {
+                assert!(sent.contains("Edit rejected"));
+            }
+            Ok(action.into())
+        })
+        .unwrap();
+    assert!(replies.next().is_none());
+    assert_eq!(
+        result["proposed"],
+        "// one\n// revised\n// three\n// four\n// five\n// six\n"
+    );
+}

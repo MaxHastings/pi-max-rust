@@ -371,6 +371,11 @@ line until the result limit. Each response is requested as JSON. The limit
 is 1,800 tokens, or 3,600 with a current read. Native validates the complete
 object before acting on it.
 
+The current request repeats the approved task after the file excerpts.
+Nested reads of the same version share one excerpt. When a read adds
+no lines, activity says so. Partial overlaps and separate ranges stay
+distinct. Search results cannot replace a direct read.
+
 Each edit replaces one or more ranges of numbered lines from current
 reads of the same file version. Search hits cannot authorize edits.
 After an edit, earlier results for that file expire. Older results can

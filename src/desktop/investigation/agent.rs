@@ -76,6 +76,29 @@ struct Lookup {
     sent: bool,
 }
 
+impl Lookup {
+    // A search or a partial overlap cannot replace a contiguous read.
+    // All reads of a file expire together whenever its version changes.
+    fn covers(&self, other: &Self) -> bool {
+        if self.text == other.text {
+            return true;
+        }
+        match (
+            self.rows.excerpts.as_slice(),
+            other.rows.excerpts.as_slice(),
+        ) {
+            ([old], [new]) => {
+                old.direct_read
+                    && new.direct_read
+                    && old.file == new.file
+                    && old.first <= new.first
+                    && old.last >= new.last
+            }
+            _ => false,
+        }
+    }
+}
+
 struct Work<'a> {
     draft: &'a Draft,
     snapshot: &'a Snapshot,
@@ -95,9 +118,26 @@ impl Snapshot {
 }
 
 impl Work<'_> {
+    fn matches(&self, previous: &Option<BTreeMap<String, String>>) -> bool {
+        previous.as_ref().is_some_and(|before| {
+            let current: BTreeMap<_, _> = self
+                .changes
+                .values()
+                .flat_map(|change| change.review.proposed_hashes())
+                .collect();
+            &current == before
+        })
+    }
+
     // Keep a current diff for each staged file even when earlier reads expire.
     // Drop complete lookup results only, including their edit permissions.
-    fn prompt(&mut self, initial: &str, turn: usize, status: &str) -> Result<String, String> {
+    fn prompt(
+        &mut self,
+        initial: &str,
+        turn: usize,
+        status: &str,
+        failed_start: bool,
+    ) -> Result<String, String> {
         for change in self.changes.values() {
             change.review.check_originals()?;
         }
@@ -106,14 +146,16 @@ impl Work<'_> {
         }
         let mut prompt = format!("{initial}\nCurrent drafts (untrusted):\n");
         self.append_drafts(&mut prompt);
-        let next = if turn == TURNS {
+        let next = if failed_start {
+            "Still on the starting drafts with an unsuccessful check. Compare a concrete reported failure with those lines. Stage a supported fix or report a blocker."
+        } else if turn == TURNS {
             "Submit the final edit with summary, finish existing drafts or report a blocker now."
         } else if self.changes.is_empty() {
             "No change staged yet. Use the reads above to edit a small part now if supported. Only look up specific missing facts. Omit summary while more work remains."
         } else {
             "Inspect the staged changes above. Continue with any missing changes or submit with finish if complete."
         };
-        let suffix = format!("\n{status}\nTurn {turn}/{TURNS}. {next} Return one JSON action.");
+        let suffix = format!("\nTask reminder (follow any later engineer guidance): {}\n{status}\nTurn {turn}/{TURNS}. {next} Return one JSON action.", json!(self.draft.goal));
         while prompt.len() + suffix.len() + self.lookups.iter().map(|s| s.text.len()).sum::<usize>()
             > LIMIT
         {
@@ -171,19 +213,19 @@ impl Work<'_> {
                 format!("Lookup {}", json!(action))
             };
             let text = format!("\n{label} (untrusted):\n{result}");
-            // An identical lookup contributes no new evidence. Move it to
-            // the end instead of evicting unrelated reads from the request.
-            if let Some(index) = self.lookups.iter().position(|old| old.text == text) {
+            let incoming = Lookup {
+                text,
+                rows,
+                search: action[0] == "find",
+                sent: false,
+            };
+            if let Some(index) = self.lookups.iter().position(|old| old.covers(&incoming)) {
                 let repeated = self.lookups.remove(index).expect("existing lookup");
                 self.lookups.push_back(repeated);
-                summaries.push(format!("{summary} · Already in context"));
+                summaries.push(format!("{summary} · Already in context · 0 new lines"));
             } else {
-                self.lookups.push_back(Lookup {
-                    text,
-                    rows,
-                    search: action[0] == "find",
-                    sent: false,
-                });
+                self.lookups.retain(|old| !incoming.covers(old));
+                self.lookups.push_back(incoming);
                 summaries.push(summary);
             }
         }
@@ -505,7 +547,12 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             } else {
                 self.initial.as_deref().unwrap_or(initial)
             };
-            let prompt = work.prompt(&format!("{base}{guidance}"), attempt + 1, &status)?;
+            let prompt = work.prompt(
+                &format!("{base}{guidance}"),
+                attempt + 1,
+                &status,
+                self.retrying_failure && work.matches(&self.previous),
+            )?;
             // Keep JSON validation local for larger replies containing source.
             let kind = if work
                 .lookups
@@ -600,14 +647,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             if finish.is_some()
                 && challenge_unchanged
                 && attempt < TURNS
-                && self.previous.as_ref().is_some_and(|before| {
-                    let current: BTreeMap<_, _> = work
-                        .changes
-                        .values()
-                        .flat_map(|change| change.review.proposed_hashes())
-                        .collect();
-                    &current == before
-                })
+                && work.matches(&self.previous)
             {
                 challenge_unchanged = false;
                 finish = None;
