@@ -4,6 +4,13 @@ import SwiftUI
 @main
 struct ChangeTranscriptTests {
     @MainActor static func main() {
+        let fence = "```swift\nlet literal = \"**text**\"\n```"
+        let rendered = AssistantText.formatted("**Answer** · `count`\n\n" + fence + "\n[go](file:///local)")
+        precondition(String(rendered.characters) == "Answer · count\n\n" + fence + "\n[go](file:///local)")
+        precondition(rendered.runs.allSatisfy { $0.link == nil })
+        for unfinished in ["", "**bold", "`path", "\n", "🦀\n```\nunclosed\n**"] {
+            precondition(String(AssistantText.formatted(unfinished).characters) == unfinished)
+        }
         let draft = AgentActivity.Step("Task 6 of 24 · Staged src/lib.rs · version 2")
         precondition(draft.draft && draft.detail == "Drafted src/lib.rs · version 2")
         let search = AgentActivity.Step("Request 2 of 11 · Search · Staged notes.md · 3 lines")

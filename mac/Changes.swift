@@ -1,5 +1,43 @@
 import SwiftUI
 
+// Only style code and bold spans. Keep URLs, HTML and the contents of
+// code fences inert. Diffs, evidence and saved records stay verbatim.
+struct AssistantText: View {
+    let text: String
+
+    static func formatted(_ text: String) -> AttributedString {
+        var result = AttributedString()
+        var fenced = false
+        for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            if index > 0 { result.append(AttributedString("\n")) }
+            if line.hasPrefix("```") || fenced {
+                if line.hasPrefix("```") { fenced.toggle() }
+                var code = AttributedString(String(line))
+                code.font = .system(size: 13, design: .monospaced)
+                result.append(code)
+                continue
+            }
+            var start = line.startIndex
+            for span in line.matches(of: #/`[^`]+`|\*\*[^*]+\*\*/#) {
+                result.append(AttributedString(String(line[start..<span.range.lowerBound])))
+                let code = span.output.first == "`"
+                let length = code ? 1 : 2
+                var run = AttributedString(String(span.output.dropFirst(length).dropLast(length)))
+                run.font = code ? .system(size: 13, design: .monospaced) : .system(size: 14, weight: .semibold)
+                if code { run.backgroundColor = .primary.opacity(0.07) }
+                result.append(run)
+                start = span.range.upperBound
+            }
+            result.append(AttributedString(String(line[start...])))
+        }
+        return result
+    }
+
+    var body: some View {
+        Text(Self.formatted(text)).font(.system(size: 14))
+    }
+}
+
 // Display only completed actions from the runtime. The original transcript
 // stays available for details, including grouped reads and truncated output.
 struct AgentActivity: View {
@@ -123,7 +161,7 @@ struct ChangeTranscript: View {
                             .frame(height: 224)
                     } label: {
                         HStack {
-                            Label("View diff", systemImage: "plusminus.square")
+                            Label("View diff", systemImage: "arrow.left.arrow.right")
                             Text("+\(part.added)  −\(part.removed)").monospacedDigit()
                         }.font(.callout.bold())
                     }

@@ -5,11 +5,16 @@ folder such as a hidden checkout. Opening the folder stays local.
 Use **Find files** (⌘P) to browse or edit. The local-only build also supports
 Direction, objectives, plans, saved conversations and Cargo checks.
 
+The sidebar lists open threads, with a pencil beside unsent drafts. Select
+a thread to switch. **Saved threads** opens the conversation library.
+Expand **Direction** to edit it or manage objectives. Use **⌘⌥S** to hide
+or show the sidebar. The folder at the bottom switches projects.
+
 With a model configured, type a message and press **Send** (⌘Return).
 Qwen gets your message, including any text you pasted or added to it.
 This asks for a read-only answer without opening files or including
-Direction. **Reply** continues the exchange. **New question** starts
-fresh. The line below the composer tells you what goes with the message.
+Direction. The next message continues the exchange. **Tools (+) → New
+question** starts fresh. The line below the composer tells you what goes with the message.
 Hover over it to see the model and destination. Use **Tools → Preview
 message** to inspect the exact request. Selecting a saved plan requires
 review before sending.
@@ -18,7 +23,8 @@ review before sending.
 draft, the answer appears as a removable attachment. **Discuss** selects one result as background for a
 question, including a historical turn after reopening. Check the selected
 text before sending or choose **Remove**. A saved turn can contain code.
-Neither action restores earlier permissions.
+Neither action restores earlier permissions. Look under the ellipsis for
+earlier answers, copying and **Use as plan**.
 
 Use **Maintain** for a read-only project review or **Tools** for project
 files, investigation and individual edits. Tasks, progress, diffs and
@@ -62,9 +68,10 @@ Qwen to choose from names and sizes. Review that request first. Native
 previews the chosen files locally, then asks before sharing their contents.
 If the name list itself exceeds the limits, narrow the folder or extension.
 
-To work toward a specific objective, type it as a **New question** and
-choose **Build** with a direction or **Maintain** with or without one. Review
-the task, including your objective and Direction. **Start task** lets
+For a specific objective, type it in the composer. Choose **Build** for
+a change or **Maintain** for an issue. Both use your message and any
+Direction, leaving prior chat out. With no Direction, **Build** uses your
+words directly. Review the task and its scope. **Start task** lets
 Qwen prepare an iterative draft of up to two files. You can limit editable
 files or turn off the second file under **Change request**. It skips
 the suggestion request. **Include saved plan** carries the plan selection
@@ -98,9 +105,9 @@ an in-memory draft. Approval to run checks or apply changes is separate.
 ## Saving and continuing conversations
 
 Use **New thread** (⌘N) to work on a separate question or task in the
-same project. The history button next to the thread number opens
-**Project conversations**. Switch to an open thread there to return to
-its transcript, draft and reply context. Direction and plan belong to
+same project. Choose an open thread in the sidebar to return to
+its transcript, draft and reply context. **Saved threads** opens
+**Project conversations**. Direction and plan belong to
 the project. An old answer can refer to an earlier version of either.
 Check the next request before sending. Finish the current request or
 review before switching. Only one thread can run at a time.
@@ -1302,11 +1309,14 @@ Follow-ups in a conversation begun from the plan include it again.
 
 ## Showing project evidence
 
-If a question needs project evidence, Qwen may suggest a literal search.
-Review search opens Find in folder with an editable extension and search
-term. You choose the folder. Opening the suggestion reads no project files.
-Search locally, review the results and decide what to add to your draft.
-Sending the next message requires a separate review.
+To answer a question using the current source, type it and choose **Ask
+project**. Native prepares the same local preview as Build or Maintain.
+Review the question and sources before **Allow and investigate**. Qwen
+can search and read the approved files without editing them. Earlier chat
+is excluded. Turn off **Include saved plan** to ask about current files.
+If a lookup decision is malformed after successful reads, Native discards
+the decision and can use the remaining budget to answer from those reads.
+**Send** stays conversational and never requests a search.
 
 Open Project files from the message box. Folder names lists a single
 directory without reading file contents. It skips links, hidden entries and

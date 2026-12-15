@@ -42,7 +42,7 @@ struct SnapshotPreview: View {
                 ScrollView {
                     Text(verbatim: goal).font(.body).lineSpacing(3).padding(12).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                }.background(.background, in: RoundedRectangle(cornerRadius: 8))
+                }.background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
             }
         } else {
             inputs
@@ -318,12 +318,14 @@ struct InvestigationSheet: View {
                     if projectSources {
                         Text(title).font(.title2.bold())
                         TextEditor(text: $question).font(.body).frame(height: 100)
-                            .accessibilityLabel(discovery.map { $0 == .build ? "Build focus" : "Maintenance focus" } ?? "Task description")
+                            .accessibilityLabel(discovery.map { $0 == .build ? "Build focus" : "Maintenance focus" } ?? (task ? "Task description" : "Project question"))
                             .padding(6).background(.background, in: RoundedRectangle(cornerRadius: 8))
                         if discovery != nil {
                             Text("Qwen can recommend a task or report no finding. No edits or commands.")
-                        } else {
+                        } else if task {
                             Toggle("Allow a second file in the draft", isOn: $related)
+                        } else {
+                            Text("Read-only question. No edits or commands.")
                         }
                         if priorPlan != nil {
                             Toggle("Include the saved plan", isOn: $includePlan)
@@ -528,14 +530,16 @@ struct InvestigationSheet: View {
         content.onAppear {
             guard !opened else { return }
             opened = true
-            if previewSameFiles && previousScope != nil {
-                related = true
+            if previewSameFiles, let scope = previousScope {
+                let prior = call(["op":"task_files", "scope":scope])
+                if let problem = prior["error"] { error = problem; return }
+                related = fromSuggestion || replacement?.paired == true || prior["allowRelated"] == "yes"
                 read()
-            } else if task && (discovery != nil || iterative) && saved == nil && replacement == nil &&
+            } else if (!task || discovery != nil || iterative) && saved == nil && replacement == nil &&
                         history == nil && reuse == nil && output.isEmpty && !fixingTask {
                 // The composer describes the local preview. Manual selection
                 // always lists names only until the engineer chooses files.
-                related = discovery == nil
+                related = task && discovery == nil
                 projectSources = true
                 listNames(local: true)
             }
@@ -632,12 +636,32 @@ struct InvestigationSheet: View {
         if continuing { return "Continue from drafts" }
         if replacement != nil { return "Reconsider task" }
         if task && review["iterative"] == "yes" { return "Review task" }
-        return task ? "Create task" : "Investigate"
+        return task ? "Create task" : "Ask project"
+    }
+
+    private var simplePreview: Bool {
+        !adding && review["prompt"] != nil && history == nil && !carry && replacement == nil &&
+            output.isEmpty && !fixingTask && planRevision == nil && saved == nil &&
+            review["targetNames"] == nil && review["newSource"] == nil &&
+            (review["iterative"] == "yes" || review["draftScope"] == nil)
+    }
+
+    private var reviewHeight: CGFloat {
+        if simplePreview { return 425 }
+        if review["iterative"] == "yes" { return 655 }
+        return output.isEmpty && !fixingTask && review["draftScope"] == nil ? 510 : 590
     }
 
     private var investigation: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title2.bold())
+        VStack(alignment: .leading, spacing: simplePreview ? 9 : 12) {
+            HStack(spacing: 12) {
+                Text(title).font(.title2.bold())
+                if simplePreview {
+                    Spacer()
+                    Text(verbatim: root).foregroundStyle(.secondary).lineLimit(1)
+                        .truncationMode(.middle).help(root).textSelection(.enabled)
+                }
+            }
                 .sheet(isPresented: $choosingTargets) {
                     let raw = review["targetNumbers"] ?? "[]"
                     if let numbers = try? JSONDecoder().decode([Int].self, from: Data(raw.utf8)) {
@@ -647,25 +671,34 @@ struct InvestigationSheet: View {
                         Button("Back") { choosingTargets = false }.padding()
                     }
                 }
-            Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
+            if !simplePreview { Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled) }
             if priorPlan != nil && review["prompt"] == nil {
                 Toggle("Include this saved plan in file suggestions and lookups", isOn: $includePlan)
             } else if planRevision != nil {
                 Text("Includes the saved plan on every lookup and any authorized edit draft.").bold()
             }
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
-                Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
+                Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? ""))
+                    .font(.callout).textSelection(.enabled)
                 if history != nil { Text("Selected historical turns are included in each request.").bold() }
                 let count = Int(review["sourceCount"] ?? "") ?? files.count
-                Text("Qwen can read \(count == 1 ? "1 file" : "\(count) files"). Your request, attachments, names, matching declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
                 let requests = review["requests"] ?? "0"
                 let budget = (Int(review["investigationBytes"] ?? "") ?? 0).formatted()
                 let working = review["iterative"] == "yes"
+                let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
+                let reading = count == 1 ? "1 file" : "\(count) files"
+                if simplePreview {
+                    Label(working ? "Read \(reading) and draft \(targets) in memory" : "Read \(reading) to \(task ? "suggest a task" : "answer your question")",
+                          systemImage: working ? "pencil.line" : "magnifyingglass")
+                        .font(.headline).padding(.top, 5)
+                    Text("Qwen can receive your request, file names, matching declarations and source lines. No commands or writes.")
+                } else {
+                    Text("Qwen can read \(reading). Your request, attachments, names, matching declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
+                }
                 if working {
                     let seconds = review["seconds"] ?? "0"
                     let repairs = review["actionRepairs"] ?? "0"
-                    let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
-                    Text("Draft \(targets) in memory. No commands or writes.").bold()
+                    if !simplePreview { Text("Draft \(targets) in memory. No commands or writes.").bold() }
                     Text("Up to \(requests) requests of \(budget) bytes in \(seconds) seconds, including up to \(repairs) retries for invalid actions. Requests may repeat results, your guidance, drafts, diffs and parser feedback.").font(.callout)
                     if let names = review["targetNames"] {
                         HStack {
@@ -678,7 +711,7 @@ struct InvestigationSheet: View {
                             Text(verbatim: names).font(.callout.monospaced()).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }.frame(maxHeight: 56)
-                    } else {
+                    } else if !simplePreview {
                         HStack {
                             Text("Any listed file can be a draft target.").bold()
                             Button("Choose editable files…") { choosingTargets = true }
@@ -692,7 +725,7 @@ struct InvestigationSheet: View {
                     }
                     if replacement != nil { Text("Starting retires the old proposal. If no new draft arrives, you can retry the old one but cannot apply it.").bold() }
                 } else {
-                    Text("Investigation · Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results. No commands or writes.")
+                    Text("Up to \(requests) requests in 90 seconds, \(budget) bytes each. Requests repeat earlier results." + (simplePreview ? "" : " No commands or writes.")).font(.callout)
                     if review["draftScope"] != nil {
                         let limit = review["allowRelated"] == "yes"
                             ? "Draft up to two files, with up to 5 extra requests each. Review and approve both together before writing."
@@ -704,8 +737,15 @@ struct InvestigationSheet: View {
                 if let carried = review["carried"] {
                     Text(verbatim: carried).font(.callout.bold())
                 }
-                Toggle("Retry one interrupted request within these limits", isOn: $retryInterrupted)
-                    .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
+                HStack {
+                    Toggle("Retry one interrupted request within these limits", isOn: $retryInterrupted)
+                        .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
+                    if simplePreview && working {
+                        Spacer()
+                        Button("Choose editable files…") { choosingTargets = true }
+                            .help("By default Qwen may draft changes to any listed source.")
+                    }
+                }.font(.callout)
                 SnapshotPreview(files: files, prompt: prompt,
                                 goal: history == nil && !carry && planRevision == nil && output.isEmpty && replacement == nil ? question : nil)
                     .id(review["draftScope"])
@@ -839,7 +879,7 @@ struct InvestigationSheet: View {
                     }
                 }
             }
-        }.padding(22).frame(width: 735, height: review["iterative"] == "yes" ? 655 : output.isEmpty && !fixingTask && review["draftScope"] == nil ? 510 : 590).disabled(reading).interactiveDismissDisabled()
+        }.padding(22).frame(width: 735, height: reviewHeight).disabled(reading).interactiveDismissDisabled()
     }
 }
 

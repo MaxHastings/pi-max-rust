@@ -30,8 +30,6 @@ struct EvidenceSelection: Identifiable {
     let id = UUID()
     var fixFile: String?
     var originalRequest: String?
-    var suffix = ""
-    var query = ""
 }
 
 private struct Excerpt: Hashable {
@@ -63,9 +61,7 @@ struct EvidenceEditor: View {
         self.root = root
         self.add = add
         fixing = selection.fixFile != nil
-        _source = State(initialValue: fixing ? .tail : selection.query.isEmpty ? .folder : .locate)
-        _query = State(initialValue: selection.query)
-        _suffix = State(initialValue: selection.suffix)
+        _source = State(initialValue: fixing ? .tail : .folder)
     }
 
     private func reset() {
