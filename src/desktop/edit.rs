@@ -735,10 +735,13 @@ impl Edit {
         Ok(review)
     }
 
-    pub(super) fn review_spans(self, spans: &[Span]) -> Result<Option<Review>, PatchError> {
+    pub(super) fn review_spans(self, spans: &mut [Span]) -> Result<Option<Review>, PatchError> {
         if spans.is_empty() {
             return Err(PatchError::Format("Include a replacement range."));
         }
+        // Task ranges all refer to the same file version. Their order
+        // carries no meaning. Reject overlap and unread lines as before.
+        spans.sort_unstable_by_key(|span| span.first);
         let (proposed, _) = apply_spans(self.base(), spans, None, |n| self.editable(n))?;
         // Undoing a staged edit is a valid step inside an iterative
         // task. There is nothing to approve for this file now.

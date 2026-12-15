@@ -41,7 +41,7 @@ On the first turn choose a lookup. On later turns use the current reads to stage
 To keep the engineer informed, any action may include "note":"one short sentence about a concrete finding, change or remaining work". Your last three notes can follow you across turns. Give useful updates when something changes, without narration, source quotes or claims about checks. Use one line under 200 bytes.
 Edit a file by replacing ranges from a current read. Example for file 2 version 0, replacing lines 7–8 with two lines and deleting line 12:
 {{"edit":2,"version":0,"spans":[{{"first":7,"last":8,"lines":["    example();","    return;"]}},{{"first":12,"last":12,"lines":[]}}]}}
-Use the file number and version shown with the read. Use absolute line numbers starting at 1, both ends inclusive, in ascending order without overlap. Only lines in current reads are editable. Use one string per replacement line with indentation. To insert, include an adjacent original line and repeat it in the replacement. A successful edit increments that file's version. Use refreshed reads for the new version when available. Request any missing lines.
+Use the file number and version shown with the read. Use absolute line numbers starting at 1, both ends inclusive. Ranges must not overlap. Only lines in current reads are editable. Use one string per replacement line with indentation. To insert, include an adjacent original line and repeat it in the replacement. A successful edit increments that file's version. Use refreshed reads for the new version when available. Request any missing lines.
 When the edit completes the task, add "summary":"what changed, why, and how to verify" inside that same edit object to submit for human review. Omit summary to inspect the diff or continue working. Submit existing drafts with {{"finish":"what changed, why, and how to verify"}}. Include tests where useful.
 On submission, request the most useful first check for the staged code by adding "check":"library" (Cargo library tests), "check":"project" (including integration tests) or "check":"swift" (Swift compilation). Example: {{"finish":"Changed the parser and added a regression test. Verify the boundary case.","check":"library"}}. This suggests a check for review. Only Native confirms which checks ran. For mixed Rust and Swift drafts explain what to check on both sides.
 If blocked or a consequential decision is needed, return {{"blocked":"explain and recommend a next step"}}. Keep summary, finish and blocked to one short paragraph under 1,200 bytes. You have up to {TURNS} turns. Older lookups can expire."#
@@ -528,7 +528,7 @@ impl Work<'_> {
         )))
     }
 
-    fn stage(&mut self, file: usize, version: usize, spans: &[Span]) -> Result<Stage, String> {
+    fn stage(&mut self, file: usize, version: usize, spans: &mut [Span]) -> Result<Stage, String> {
         let current = self.version(file);
         if self
             .draft
@@ -998,12 +998,12 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 Some(Action::Edit {
                     edit,
                     version,
-                    spans,
+                    mut spans,
                     note,
                     summary,
                     ..
                 }) if summary.is_empty() || valid(&summary) => {
-                    let stage = work.stage(edit, version, &spans)?;
+                    let stage = work.stage(edit, version, &mut spans)?;
                     if !matches!(stage, Stage::Rejected(_)) {
                         work.publish(&self.steering, edit);
                     }

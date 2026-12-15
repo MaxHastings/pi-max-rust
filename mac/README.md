@@ -528,7 +528,8 @@ Native points this out to Qwen. Qwen decides how to proceed.
 Search results cannot replace a direct read.
 
 Each edit replaces one or more ranges of numbered lines from current
-reads of the same file version. Search hits cannot authorize edits.
+reads of the same file version. Ranges may arrive in any order.
+An overlap rejects the entire edit. Search hits cannot authorize edits.
 After an edit, earlier results for that file expire. Native refreshes
 up to four ranges of previously read lines and their replacements from
 the new draft. Only numbered lines that fit in the current request

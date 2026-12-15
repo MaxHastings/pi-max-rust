@@ -3877,7 +3877,7 @@ fn grouped_reads_reuse_unused_space_without_authorizing_discarded_rows() {
 }
 
 #[test]
-fn grouped_reads_can_authorize_disjoint_spans_but_search_cannot_fill_a_gap() {
+fn disjoint_spans_can_arrive_in_either_order_but_search_cannot_fill_a_gap() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     fs::write(root.join("a.rs"), "fn a() {}\nfn hidden() {}\nfn a() {}\n").unwrap();
@@ -3886,7 +3886,7 @@ fn grouped_reads_can_authorize_disjoint_spans_but_search_cannot_fill_a_gap() {
     let mut replies = [
         r#"{"lookups":[["read",1,1,1],["find","hidden"],["read",1,3],["read",2,1]]}"#,
         r#"{"edit":1,"version":0,"spans":[{"first":1,"last":2,"lines":["fn lost() {}"]}]}"#,
-        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn left() {}"]},{"first":3,"last":3,"lines":["fn right() {}"]}]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":3,"last":3,"lines":["fn right() {}"]},{"first":1,"last":1,"lines":["fn left() {}"]}]}"#,
         r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn b() { left() }"]}]}"#,
         FINISH,
     ].into_iter().enumerate();
@@ -3919,6 +3919,29 @@ fn grouped_reads_can_authorize_disjoint_spans_but_search_cannot_fill_a_gap() {
         "fn left() {}\nfn hidden() {}\nfn right() {}\n"
     );
     assert_eq!(task.rows.completed, 4);
+}
+
+#[test]
+fn reordered_task_ranges_still_reject_an_overlap_as_a_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut actions = [
+        LOOK,
+        r#"{"edit":1,"version":0,"spans":[{"first":3,"last":3,"lines":[]},{"first":1,"last":3,"lines":["fn lost() {}"]}]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":2,"last":2,"lines":["fn kept() {}"]}],"summary":"Updated"}"#,
+    ].into_iter();
+    let (fields, _) = task
+        .run(&prompt, &scope, |_, _, _| {
+            Ok(actions.next().unwrap().into())
+        })
+        .unwrap();
+    assert!(fields["activity"]
+        .as_str()
+        .unwrap()
+        .contains("non-overlapping"));
+    assert_eq!(fields["proposed"], "fn a() {}\nfn kept() {}\nfn c() {}\n");
 }
 
 #[test]
