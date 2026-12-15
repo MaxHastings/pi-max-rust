@@ -169,6 +169,7 @@ struct InvestigationSheet: View {
     var history: Fields? = nil
     var replacement: Replacement? = nil
     let root: String
+    @Environment(\.cargoProject) private var cargoProject
     let task: Bool
     let reuse: String?
     let priorPlan: String?
@@ -210,7 +211,9 @@ struct InvestigationSheet: View {
         return testPreview
     }
 
-    private var hasRust: Bool { files.contains { $0.first?.hasSuffix(".rs") == true } }
+    private var hasRust: Bool {
+        cargoProject && files.compactMap(\.first).contains { $0.hasSuffix(".rs") && isCargoInput($0) }
+    }
     private var hasSwift: Bool { files.contains { $0.first?.hasSuffix(".swift") == true } }
     private var defaultChecks: String { hasRust ? (hasSwift ? "both" : "cargo") : "swift" }
 

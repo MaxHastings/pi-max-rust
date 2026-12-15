@@ -145,14 +145,25 @@ struct PlanOverview<Actions: View>: View {
     }
 }
 
-// An applied pair is displayed as two paths. The order of the edits
-// must not decide whether a linked Cargo check is available.
+extension EnvironmentValues {
+    @Entry var cargoProject: Bool = false
+}
+
+// Match the paths copied into a Cargo check. Rust still validates every
+// actual input at preview and launch.
+func isCargoInput(_ path: String) -> Bool {
+    if ["Cargo.toml", "Cargo.lock", "build.rs"].contains(path) { return true }
+    return (path.hasSuffix(".rs") || path.hasSuffix(".sb")) &&
+        ["src/", "tests/", "examples/", "benches/"].contains(where: path.hasPrefix)
+}
+
 func offersCargoCheck(_ files: String) -> Bool {
-    files.split(separator: "\n").contains { !$0.hasSuffix(".swift") }
+    files.components(separatedBy: "\n").contains(where: isCargoInput)
 }
 
 struct PlanComparison: View {
     let root: String
+    @Environment(\.cargoProject) private var cargoProject
     let file: String
     let revision: String
     let cargoCheck: String?
@@ -212,7 +223,7 @@ struct PlanComparison: View {
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-                if matched && offersCargoCheck(file) {
+                if matched && cargoProject && offersCargoCheck(file) {
                     Button("Review Cargo tests…") {
                         let preview = call(["op":"check_preview", "root":root, "suite":"library",
                                             "changeId":"", "linkedFile":file, "planRevision":revision])

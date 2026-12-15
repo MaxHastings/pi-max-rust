@@ -128,6 +128,16 @@ fn directory(path: PathBuf) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+// A metadata-only hint for the desktop. Check preparation repeats it
+// against the current directory before inspecting a toolchain or inputs.
+pub(super) fn cargo_project(root: &Path, home: &Path) -> bool {
+    root != home
+        && root.starts_with(home)
+        && ["Cargo.toml", "Cargo.lock"]
+            .iter()
+            .all(|f| root.join(f).symlink_metadata().is_ok_and(|m| m.is_file()))
+}
+
 impl Check {
     pub(super) fn prepare(
         root: PathBuf,
@@ -137,12 +147,7 @@ impl Check {
     ) -> Result<Self, String> {
         let suite = Suite::parse(suite)?;
         let root = directory(root)?;
-        if home.starts_with(&root)
-            || !root.starts_with(home)
-            || ["Cargo.toml", "Cargo.lock"]
-                .iter()
-                .any(|f| !root.join(f).symlink_metadata().is_ok_and(|m| m.is_file()))
-        {
+        if !cargo_project(&root, home) {
             return Err("Choose a trusted Cargo project below your home folder with a manifest and lockfile.".into());
         }
         let meta = root.metadata().map_err(|e| e.to_string())?;
@@ -771,6 +776,23 @@ mod tests {
             excerpt_source("error[E0609]", scratch, root),
             "error[E0609]"
         );
+    }
+
+    #[test]
+    fn cargo_project_requires_both_files_under_home_and_rechecks_links() {
+        use std::fs;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("Cargo.toml"), "").unwrap();
+        assert!(!cargo_project(&root, home.path()));
+        fs::write(root.join("Cargo.lock"), "").unwrap();
+        assert!(cargo_project(&root, home.path()));
+        assert!(!cargo_project(&root, &root));
+        assert!(!cargo_project(&root, &home.path().join("other")));
+        fs::rename(root.join("Cargo.lock"), root.join("old")).unwrap();
+        std::os::unix::fs::symlink("old", root.join("Cargo.lock")).unwrap();
+        assert!(!cargo_project(&root, home.path()));
     }
 
     #[test]

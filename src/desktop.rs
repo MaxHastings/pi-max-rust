@@ -1447,6 +1447,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     if op == "load" {
         let mut fields = board.fields();
         fields["thread"] = json!(state.open_threads(&root)?);
+        if check::cargo_project(&root, &home) {
+            fields["cargoProject"] = json!("yes");
+        }
         return Ok(fields);
     }
     state.verify_project(&root)?;

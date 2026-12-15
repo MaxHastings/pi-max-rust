@@ -139,6 +139,7 @@ private func reviewFiles(_ fields: Fields) -> [Fields] {
 
 private struct ReviewEditor: View {
     let root: String
+    @Environment(\.cargoProject) private var cargoProject
     let chooseSources: Bool
     let priorPlan: String?
     let reconsider: (InvestigationSheet.Request, String) -> Void
@@ -159,6 +160,14 @@ private struct ReviewEditor: View {
     @State private var leaving = false
     private var separateChecks: Bool { fields["separateChecks"] == "yes" }
     private var swiftFile: Bool { shown["path"]?.hasSuffix(".swift") == true }
+    private var canCheckSwift: Bool { separateChecks || swiftFile }
+    private var canCheckCargo: Bool {
+        guard cargoProject, separateChecks || !swiftFile else { return false }
+        return files.allSatisfy {
+            let path = $0["draftPath"] ?? ""
+            return isCargoInput(path) || (separateChecks && path.hasSuffix(".swift"))
+        }
+    }
     private var requestedCheck: String? {
         guard let suite = fields["requestedCheck"],
               (suite == "swift" ? swiftResult : cargoResult) == nil else { return nil }
@@ -177,15 +186,16 @@ private struct ReviewEditor: View {
     @State private var testing: CheckRequest?
 
     private var checkInputs: String {
+        guard canCheckSwift || canCheckCargo else { return "No built-in check for this change." }
         var parts = [String]()
         if let requestedCheck {
             let name = requestedCheck == "swift" ? "Swift compilation" : requestedCheck == "project" ? "Cargo project tests" : "Cargo library tests"
             parts.append("Qwen suggests \(name).")
         }
-        if separateChecks || !swiftFile {
+        if canCheckCargo {
             parts.append("Cargo reads package files, build.rs, Rust and .sb sources under src, tests, examples and benches.")
         }
-        if separateChecks || swiftFile { parts.append("Swift reads the module folder’s Swift files, bridging header and proposed files in its tests folder.") }
+        if canCheckSwift { parts.append("Swift reads the module folder’s Swift files, bridging header and proposed files in its tests folder.") }
         parts.append("Local preview only, up to 8 MiB per check.")
         return parts.joined(separator: " ")
     }
@@ -275,6 +285,7 @@ private struct ReviewEditor: View {
         if checkWarning != nil { return "Apply with check warning" }
         if fields["diagnostic"] != nil { return "Apply despite syntax error" }
         if !checked {
+            if !canCheckSwift && !canCheckCargo { return "Apply without a check" }
             return swiftFile ? "Apply without compiler result" : "Apply without test result"
         }
         return "Apply reviewed change"
@@ -634,7 +645,7 @@ private struct ReviewEditor: View {
 
     private var actions: some View {
         HStack(spacing: 12) {
-            if separateChecks {
+            if canCheckSwift && canCheckCargo {
                 Button("Check both…") {
                     let result = call(["op":"check_preview", "proposalId":fields["review"] ?? "",
                                        "suite":requestedCheck == "library" ? "library" : "project", "both":"yes"])
@@ -645,8 +656,8 @@ private struct ReviewEditor: View {
                     checkButton(swift: false)
                     checkButton(swift: true)
                 }.fixedSize().help(checkInputs)
-            } else {
-                checkButton(swift: swiftFile).help(checkInputs)
+            } else if canCheckSwift || canCheckCargo {
+                checkButton(swift: canCheckSwift).help(checkInputs)
             }
             if hasCheckDetails {
                 Button(checkTitle) {
@@ -750,6 +761,7 @@ private struct Workspace: View {
     }
     @AppStorage("lastProject") private var lastProject = ""
     @State private var root = ""
+    @State private var cargoProject = false
     @Environment(\.colorScheme) private var colorScheme
     private var palette: WorkspacePalette { WorkspacePalette(colorScheme) }
     private var projectName: String { URL(fileURLWithPath: root).lastPathComponent }
@@ -896,6 +908,7 @@ private struct Workspace: View {
         root = path
         showingDirection = false
         showingPlan = false
+        cargoProject = result["cargoProject"] == "yes"
         threadID = result["thread"] ?? ""
         threadNumber = 1
         savedTitle = nil
@@ -1656,14 +1669,16 @@ private struct Workspace: View {
                                     }.font(.callout).padding(.top, 5)
                                     if let file = turn.appliedFile {
                                         HStack {
-                                            if offersCargoCheck(file) {
+                                            if cargoProject && offersCargoCheck(file) {
                                                 Button("Test project…") { reviewTests(turn) }
                                                     .disabled(busy || editingFile || !answer.isEmpty)
                                             }
-                                            Button("Request fix…") {
-                                                if let retry = taskForFix(turn) { requestFix(retry) }
-                                                else { evidence = EvidenceSelection(fixFile: file, originalRequest: turn.originalRequest) }
-                                            }.disabled(busy || editingFile || !answer.isEmpty)
+                                            if modelConfigured {
+                                                Button("Request fix…") {
+                                                    if let retry = taskForFix(turn) { requestFix(retry) }
+                                                    else { evidence = EvidenceSelection(fixFile: file, originalRequest: turn.originalRequest) }
+                                                }.disabled(busy || editingFile || !answer.isEmpty)
+                                            }
                                         }
                                     }
                                     if let task = turn.task, !turn.plainChat {
@@ -2228,8 +2243,10 @@ private struct Workspace: View {
                 .help("Run local Git status for this checkout, including other work. Git can read private files and history. No uploads or saved results.")
             SidebarRow("Plan", "doc.text", expanded: showingPlan) { showingPlan.toggle() }
             if showingPlan { planSection.padding(.horizontal, 8) }
-            SidebarRow("Cargo tests", "testtube.2") { reviewTests() }
-                .disabled(!answer.isEmpty)
+            if cargoProject {
+                SidebarRow("Cargo tests", "testtube.2") { reviewTests() }
+                    .disabled(!answer.isEmpty)
+            }
             if plan["path"] != nil && turns.contains(where: \.sessionEntry) {
                 SidebarRow("Review session", "checklist") { reviewSession() }
                     .disabled(!answer.isEmpty)
@@ -2695,6 +2712,6 @@ private struct Workspace: View {
                 reviewedReceipts.formUnion(draft.receiptIDs)
             }
         }
-
+        .environment(\.cargoProject, cargoProject)
     }
 }

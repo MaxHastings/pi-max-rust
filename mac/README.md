@@ -977,8 +977,13 @@ checks the actual working project.
 
 ## Local Cargo tests
 
+Native shows Cargo actions for folders below your home folder with a
+regular Cargo.toml and Cargo.lock at the root. Reopen the project if you
+add them. Draft checks require files included in the check copy. Preview
+still validates the current inputs and tools before anything runs.
+
 For a **trusted** Cargo project, choose Cargo tests or Test project on
-an applied edit. Library only is selected each time. It runs
+an applied Cargo input. Library only is selected each time. It runs
 `cargo test --offline --locked --all-features --lib`. Project tests omits
 `--lib` so Cargo can also run integration tests and documentation tests
 for the default packages. Review the folder and exact command before
@@ -1499,7 +1504,7 @@ and the input result reports the difference. A match only describes those files
 at the time of reading. It cannot prove who saved the fingerprints, that
 tests passed or that the rest of the project is unchanged.
 
-After a match for a non-Swift file, **Review Cargo tests** opens a separate command review.
+After a match for a Cargo input, **Review Cargo tests** opens a separate command review.
 Native checks the same saved plan revision and all file fingerprints when
 preparing the command, immediately before starting the check and after
 Cargo exits. A changed plan or file before launch blocks the linked run.
