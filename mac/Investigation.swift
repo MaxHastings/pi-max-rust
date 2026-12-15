@@ -32,6 +32,53 @@ struct SnapshotPreview: View {
     }
 }
 
+private struct DraftTargets: View {
+    let files: [[String]]
+    @Binding var review: Fields
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: Set<Int> = []
+    @State private var problem = ""
+
+    private func restrict() {
+        let targets = chosen.sorted().map(String.init).joined(separator: ",")
+        let result = call(["op":"restrict_draft", "scope":review["draftScope"] ?? "",
+                           "prompt":review["prompt"] ?? "", "targets":"[" + targets + "]"])
+        guard result["targetNames"] != nil, result["draftScope"] != nil, result["prompt"] != nil else {
+            problem = result["error"] ?? "Could not narrow this request."
+            return
+        }
+        review.merge(result) { _, new in new }
+        dismiss()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Choose editable files").font(.title2.bold())
+            Text("Qwen can read all shared files. Only the files you check here can be changed in a draft. Saving still needs your approval.")
+            if let file = review["newSource"] {
+                Text(verbatim: "Reserved new file included · " + file).bold()
+            }
+            if review["resuming"] == "yes" { Text("Include every file with a draft you are continuing.") }
+            ScrollView {
+                VStack(alignment: .leading) {
+                    ForEach(0..<min(files.count, Int(review["sourceCount"] ?? "") ?? 0), id: \.self) { i in
+                        Toggle(isOn: Binding(get: { chosen.contains(i + 1) }, set: { on in
+                            if on { chosen.insert(i + 1) } else { chosen.remove(i + 1) }
+                        })) { Text(verbatim: files[i][0]) }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !problem.isEmpty { Text(verbatim: problem).foregroundStyle(.red) }
+            HStack {
+                Button("Back") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Review limited request", action: restrict)
+                    .disabled(chosen.isEmpty && review["newSource"] == nil).buttonStyle(.borderedProminent)
+            }
+        }.padding(22).frame(width: 580, height: 420)
+    }
+}
+
 struct InvestigationSheet: View {
     struct Replacement {
         let review: String
@@ -65,6 +112,7 @@ struct InvestigationSheet: View {
     }
     let begin: (Request) -> Void
     @State private var retryInterrupted = false
+    @State private var choosingTargets = false
 
     private func start(_ prompt: String, _ scope: String, retry: Bool = false) {
         begin(Request(prompt: prompt, scope: scope, question: question, output: output,
@@ -404,6 +452,20 @@ struct InvestigationSheet: View {
                     let seconds = review["seconds"] ?? "0"
                     let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
                     Text("Qwen can search, read and revise \(targets) in memory. Qwen can group four lookups per step. Each request can include earlier results, drafts, diffs and local parser feedback. Native may ask once for a fresh action after discarding invalid output. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. Pause to redirect or review early. Guidance is shared in subsequent requests. No commands or writes. Interrupted drafts can reach review.")
+                    if let names = review["targetNames"] {
+                        Text("Only these files may change in the draft").bold()
+                        ScrollView {
+                            Text(verbatim: names).font(.callout.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 56)
+                    } else {
+                        HStack {
+                            Text("Any listed file can be a draft target.").bold()
+                            Button("Choose editable files…") { choosingTargets = true }
+                        }.sheet(isPresented: $choosingTargets) {
+                            DraftTargets(files: files, review: $review)
+                        }
+                    }
                     if let path = review["newSource"] {
                         Text(verbatim: "One draft may create " + path + " · no file is created until Apply.").bold()
                     }
@@ -426,7 +488,7 @@ struct InvestigationSheet: View {
                 }
                 Toggle("Retry one interrupted request within these limits", isOn: $retryInterrupted)
                     .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
-                SnapshotPreview(files: files, prompt: prompt)
+                SnapshotPreview(files: files, prompt: prompt).id(review["draftScope"])
                 HStack {
                     if replacement == nil && saved == nil && review["resuming"] == nil {
                         Button("Add folder…") {
@@ -518,7 +580,7 @@ struct InvestigationSheet: View {
                         .disabled(folder.isEmpty || suffix.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.padding(22).frame(width: 735, height: output.isEmpty && review["draftScope"] == nil ? 510 : 590).disabled(reading).interactiveDismissDisabled()
+        }.padding(22).frame(width: 735, height: review["iterative"] == "yes" ? 655 : output.isEmpty && review["draftScope"] == nil ? 510 : 590).disabled(reading).interactiveDismissDisabled()
     }
 }
 

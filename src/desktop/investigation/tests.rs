@@ -3336,3 +3336,57 @@ fn reserved_file_submission_respects_diagnostics_in_the_other_draft() {
         assert!(!root.join("tests/new.rs").exists());
     }
 }
+
+#[test]
+fn narrowed_task_can_read_both_files_but_only_draft_in_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn context() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn target() {}\n").unwrap();
+    let (mut task, mut prompt, scope) = iterative_task(&root, true);
+    let before = prompt.clone();
+    for invalid in ["[0]", "[1,1]", "[3]", "[]", "[2,1]", "[\"a.rs\"]"] {
+        assert!(task.restrict_draft(&mut prompt, &scope, invalid).is_err());
+        assert_eq!(prompt, before);
+        assert!(task.accepts(&scope));
+    }
+    let details = task.restrict_draft(&mut prompt, &scope, "[2]").unwrap();
+    assert_eq!(details["targetNames"], "b.rs");
+    assert!(!task.accepts(&scope));
+    let narrowed = details["draftScope"].as_str().unwrap();
+    assert!(task.restrict_draft(&mut prompt, narrowed, "[1,2]").is_err());
+    let mut replies = [
+        r#"{"lookups":[["read",1,1],["read",2,1]]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn forbidden() {}"]}],"summary":"no"}"#,
+        r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn allowed() {}"]}],"summary":"ok"}"#,
+    ].into_iter().enumerate();
+    let (result, review) = task
+        .run(&prompt, narrowed, |sent, _, _| {
+            let (i, reply) = replies.next().unwrap();
+            assert!(sent.contains("ONLY file numbers [2]") && !sent.contains("forbidden"));
+            if i == 2 {
+                assert!(sent.contains("fn context()") && sent.contains("read-only context"));
+            }
+            Ok(reply.into())
+        })
+        .unwrap();
+    assert!(result["companion"].is_null());
+    assert_eq!(result["proposed"], "fn allowed() {}\n");
+    let (mut fresh, prompt, fresh_scope) = iterative_task(&root, true);
+    let mut details = json!({"prompt":prompt});
+    fresh
+        .resume(&review.unwrap().seeds(), &mut details)
+        .unwrap();
+    let mut resumed = details["prompt"].as_str().unwrap().to_owned();
+    assert!(fresh
+        .restrict_draft(&mut resumed, &fresh_scope, "[1]")
+        .is_err());
+    fresh
+        .restrict_draft(&mut resumed, &fresh_scope, "[2]")
+        .unwrap();
+    assert!(fresh.initial.unwrap().contains("ONLY file numbers [2]"));
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn context() {}\n"
+    );
+}

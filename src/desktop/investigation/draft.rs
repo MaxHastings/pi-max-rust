@@ -34,6 +34,7 @@ pub(super) struct Draft {
     pub(super) root: PathBuf,
     pub(super) goal: String,
     pub(super) new_source: Option<(String, Edit)>,
+    pub(super) targets: Option<Vec<usize>>,
     pub(super) output: String,
     pub(super) plan: String,
 }
@@ -59,6 +60,7 @@ impl Pending {
                 root,
                 goal: goal.into(),
                 new_source: None,
+                targets: None,
                 output: output.into(),
                 plan,
             }
@@ -88,6 +90,56 @@ impl Pending {
         let mut record = self.snapshot.into_record(self.rows);
         record.rechecks = self.rechecks;
         record
+    }
+
+    // Narrow the immutable preview in place. No source is read again. A
+    // fresh grant ID invalidates the broader send, even for identical paths.
+    pub fn restrict_draft(
+        &mut self,
+        prompt: &mut String,
+        scope: &str,
+        selection: &str,
+    ) -> Result<Value, String> {
+        let invalid = "Choose draft targets from the current task.";
+        if !self.iterative || !self.accepts_draft(scope) {
+            return Err(invalid.into());
+        }
+        let draft = self.draft.as_mut().ok_or(invalid)?;
+        let mut targets: Vec<usize> = serde_json::from_str(selection).map_err(|_| invalid)?;
+        if draft.targets.is_some()
+            || targets.windows(2).any(|w| w[0] >= w[1])
+            || targets
+                .iter()
+                .any(|n| *n == 0 || *n > self.snapshot.files.len())
+        {
+            return Err(invalid.into());
+        }
+        let mut names: Vec<&str> = targets
+            .iter()
+            .map(|i| self.snapshot.files[*i - 1].0.as_str())
+            .collect();
+        if let Some((file, _)) = &draft.new_source {
+            targets.push(self.snapshot.files.len() + 1);
+            names.push(file);
+        }
+        if targets.is_empty() || self.staged.keys().any(|i| !targets.contains(i)) {
+            return Err(
+                "Select at least one target and include all drafts being continued.".into(),
+            );
+        }
+        let rule = format!("\nEdit permission: ONLY file numbers {} may change. Other files are read-only context. If the task needs another file, report a blocker.", json!(targets));
+        if prompt.len() + rule.len() + LOOKUP_RESERVE > super::INVESTIGATION_BYTES {
+            return Err("Shorten the request or choose fewer files.".into());
+        }
+        prompt.push_str(&rule);
+        if let Some(initial) = &mut self.initial {
+            initial.push_str(&rule);
+        }
+        draft.targets = Some(targets);
+        draft.scope = format!("draft-{}", ID.fetch_add(1, Ordering::Relaxed));
+        Ok(
+            json!({"draftScope":draft.scope,"prompt":prompt,"targetNames":names.join("\n"),"canAdd":"no"}),
+        )
     }
 
     pub fn accepts(&self, scope: &str) -> bool {

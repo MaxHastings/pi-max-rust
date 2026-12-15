@@ -232,6 +232,14 @@ or lookups. A completed retry starts a chat with that evidence.
 From **Inspect sources**, **Create task** or a fresh task review, select
 **Work iteratively** before reading files. Choose whether a second file
 may change. Review the first request and every file in the snapshot.
+By default the agent can draft in any file in the reviewed list. Choose
+**Choose editable files** to limit changes to specific files while keeping
+others available for reading. **Review limited request** replaces the broader
+request. The new preview lists eligible files and adds a restriction to the
+prompt. Rust enforces it on every edit, including after guidance. A reserved
+new file remains eligible. Include every staged file when continuing a draft.
+Start over to expand the list. Fresh tasks need a new review.
+
 **Allow iterative draft** lets Qwen alternate searches, numbered reads
 and edits to an in-memory copy. The model can revisit either draft after
 working on the other. Each request can include the goal, the approved

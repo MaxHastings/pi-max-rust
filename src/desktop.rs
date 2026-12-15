@@ -268,6 +268,23 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.refining = true;
         return Ok(details);
     }
+    if op == "restrict_draft" {
+        let Session {
+            preview,
+            investigation,
+            ..
+        } = &mut *state;
+        let invalid = "Review a current task first.";
+        let prompt = preview
+            .as_mut()
+            .filter(|p| input["prompt"] == p.as_str())
+            .ok_or(invalid)?;
+        return investigation.as_mut().ok_or(invalid)?.restrict_draft(
+            prompt,
+            field("scope")?,
+            field("targets")?,
+        );
+    }
     // A replacement preview keeps the original review alive until Send.
     // Back drops the new grant. No other operation can consume either.
     if state.review.is_some()

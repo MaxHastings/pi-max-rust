@@ -216,6 +216,16 @@ impl Work<'_> {
             .files
             .get_mut(file.checked_sub(1).ok_or("Invalid file.")?)
             .ok_or("File outside reviewed scope.")?;
+        if self
+            .draft
+            .targets
+            .as_ref()
+            .is_some_and(|targets| !targets.contains(&file))
+        {
+            return Ok(Stage::Rejected(format!(
+                "Edit rejected · File {file} is read-only context."
+            )));
+        }
         let prior = self.changes.get(&file);
         if prior.is_none() && self.changes.len() >= if self.snapshot.allow_related { 2 } else { 1 }
         {

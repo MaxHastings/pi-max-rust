@@ -715,6 +715,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                    "canAdd": if self.files.len() < Scope::Narrow.limits().0 && self.files.iter().map(|(_, text)| text.len()).sum::<usize>() < MAX_BYTES {"yes"} else {"no"}});
         if iterative {
             details["iterative"] = json!("yes");
+            details["sourceCount"] = json!(self.files.len().to_string());
             details["requests"] = json!(agent::TURNS.to_string());
             details["seconds"] = json!(agent::WINDOW.as_secs().to_string());
         }
