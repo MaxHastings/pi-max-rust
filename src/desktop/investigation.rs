@@ -191,6 +191,7 @@ pub(super) struct Snapshot {
 
 // The reminder names suites only. Output for a retry comes from the new request.
 pub(super) struct TaskRecord {
+    pub(super) allow_related: bool,
     // One-based indices in the exact ordered list, never a grant.
     pub(super) targets: Option<Vec<usize>>,
     pub(super) rechecks: std::collections::BTreeSet<&'static str>,
@@ -554,6 +555,7 @@ fn read_file(
 impl Snapshot {
     pub(super) fn into_record(self, evidence: Evidence) -> TaskRecord {
         TaskRecord {
+            allow_related: self.allow_related,
             targets: None,
             rechecks: Default::default(),
             scope: self.scope,
@@ -750,7 +752,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
         let conclusion = if self.purpose != Purpose::Question {
             self.task_result()
         } else {
-            r#"When there is enough evidence or the scope cannot answer, return {"finish":true} for the final explanation."#
+            r#"As soon as the evidence answers the question or the scope cannot answer, return only {"finish":true}. Do not put an answer in the JSON. You will give the final explanation separately."#
         };
         let instructions = if iterative {
             if self.purpose != Purpose::Task {
@@ -990,6 +992,14 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
             // lookup access first. The final round cannot retry or search.
             let decision: Decision = match serde_json::from_str(&reply) {
                 Ok(decision) if reply.trim_start().starts_with('{') => decision,
+                // End lookup access upon an invalid decision. Only a read-only
+                // question with completed source evidence can still spend
+                // its reserved explanation request. Discard the entire reply.
+                _ if self.purpose == Purpose::Question && evidence.reusable() => {
+                    finish = true;
+                    step = "Ignored invalid response · Using earlier evidence".into();
+                    continue;
+                }
                 _ => {
                     require_proposal_keys(&reply)?;
                     if self.purpose == Purpose::Question || finish || !evidence.reusable() {
@@ -1024,7 +1034,10 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
                     step = "Qwen ended the search".into();
                     continue;
                 }
-                decision if self.purpose != Purpose::Question => {
+                decision
+                    if self.purpose != Purpose::Question
+                        || matches!(decision, Decision::Blocked { .. }) =>
+                {
                     return evidence.conclude(decision, &activity, &prompt, self.allow_related)
                 }
                 _ => return Err("Qwen did not choose a lookup or finish the investigation.".into()),

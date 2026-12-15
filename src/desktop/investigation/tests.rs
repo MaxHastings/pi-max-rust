@@ -600,6 +600,44 @@ fn duplicate_lookup_fields_stop_the_investigation_before_another_request() {
 }
 
 #[test]
+fn read_only_questions_can_explain_existing_evidence_after_a_bad_decision() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "visible").unwrap();
+    fs::write(root.join("b.txt"), "unread").unwrap();
+    let snapshot = Snapshot::read(&root, ".", "txt", None).unwrap();
+    let preview = snapshot.preview("Where is it?", "").unwrap();
+    let mut calls = 0;
+    let result = snapshot
+        .investigate(
+            &mut false,
+            preview["prompt"].as_str().unwrap(),
+            &mut Evidence::default(),
+            |prompt, _, format| {
+                calls += 1;
+                match calls {
+                    1 => Ok(r#"{"lookup":["read",1,1]}"#.into()),
+                    2 => Ok(r#"{"lookup":["read",2,1],"answer":"ignored payload"}"#.into()),
+                    3 => {
+                        assert_eq!(format, Reply::Text);
+                        assert!(prompt.contains("visible"));
+                        assert!(!prompt.contains("ignored payload") && !prompt.contains("unread"));
+                        Ok("From the first file.".into())
+                    }
+                    _ => panic!("lookup authority ended"),
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(calls, 3);
+    assert_eq!(result["reply"], "From the first file.");
+    assert!(result["activity"]
+        .as_str()
+        .unwrap()
+        .contains("Ignored invalid response"));
+}
+
+#[test]
 fn bounds_files_and_actions_even_for_repeated_or_invalid_requests() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().canonicalize().unwrap();
@@ -2062,6 +2100,7 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
         .unwrap();
     {
         let mut state = SESSION.lock().unwrap();
+        state.open_threads(&root).unwrap();
         state.review = review;
         state.review.as_mut().unwrap().record_check(
             first["review"].as_str().unwrap(),
