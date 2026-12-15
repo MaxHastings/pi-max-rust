@@ -9,6 +9,9 @@ struct ChangeTranscriptTests {
         precondition(LiveDraft.decode("[]").isEmpty && LiveDraft.decode("incomplete").isEmpty)
         precondition(AgentActivity.Step("Cargo on draft copy · Failed or interrupted").warning)
         precondition(AgentActivity.Step("Cargo on draft copy · Exited successfully").icon == "testtube.2")
+        precondition(AgentActivity.Step("Swift on draft copy · Exited successfully · Compilation only").icon == "testtube.2")
+        precondition(AgentActivity.Step("Swift on draft copy · Failed or interrupted").warning)
+        precondition(AgentActivity.Step("Check unavailable · Changed input").warning)
         let fence = "```swift\nlet literal = \"**text**\"\n```"
         let rendered = AssistantText.formatted("**Answer** · `count`\n\n" + fence + "\n[go](file:///local)")
         precondition(String(rendered.characters) == "Answer · count\n\n" + fence + "\n[go](file:///local)")

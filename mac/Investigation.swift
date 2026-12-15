@@ -193,38 +193,50 @@ struct InvestigationSheet: View {
         return testPreview
     }
 
-    private func previewTests(_ enabled: Bool) {
+    private var hasRust: Bool { files.contains { $0.first?.hasSuffix(".rs") == true } }
+    private var hasSwift: Bool { files.contains { $0.first?.hasSuffix(".swift") == true } }
+    private var defaultChecks: String { hasRust ? (hasSwift ? "both" : "cargo") : "swift" }
+
+    private func previewTests(_ enabled: Bool, checks: String? = nil) {
         testPreview = [:]
         error = ""
         showingTestInputs = false
         guard enabled, let scope = review["draftScope"] else { return }
+        let selected = checks ?? defaultChecks
         reading = true
         Task {
-            let result = await Task.detached { call(["op":"task_test_preview", "scope":scope]) }.value
+            let result = await Task.detached { call(["op":"task_test_preview", "scope":scope, "checks":selected]) }.value
             reading = false
             if let problem = result["error"] { error = problem }
-            else { testPreview = result }
+            else { testPreview = result; testPreview["selected"] = selected }
         }
     }
 
     @ViewBuilder private var testOptions: some View {
-        if review["iterative"] == "yes" && files.contains(where: { $0.first?.hasSuffix(".rs") == true }) {
-            Toggle("Test and fix", isOn: Binding(get: { tests["testGrant"] != nil }, set: previewTests))
-                .help("Preview local Cargo inputs, including manifests and tests. Only Start & test permits execution and sharing failure output.")
+        if review["iterative"] == "yes" && (hasRust || hasSwift) {
+            Toggle("Check and fix", isOn: Binding(get: { tests["testGrant"] != nil }, set: { previewTests($0) }))
+                .help("Preview local inputs. Only Start & check permits execution and sharing failure output.")
+            if hasRust && hasSwift && (!tests.isEmpty || !error.isEmpty) {
+                Menu("Change checks") {
+                    Button("Cargo and Swift") { previewTests(true, checks: "both") }
+                    Button("Cargo only") { previewTests(true, checks: "cargo") }
+                    Button("Swift only") { previewTests(true, checks: "swift") }
+                }.fixedSize()
+            }
         }
     }
 
     @ViewBuilder private var testDetails: some View {
-        if let inputs = tests["inputs"], let command = tests["command"] {
+        if let command = tests["command"] {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(verbatim: command).font(.callout.monospaced().weight(.medium))
                     Spacer()
-                    Button(showingTestInputs ? "Back to request" : "Inspect \(inputs.split(separator: "\n").count) test inputs") {
+                    Button(showingTestInputs ? "Back to request" : "Inspect inputs") {
                         showingTestInputs.toggle()
                     }
                 }
-                Text("Qwen can test Rust-only drafts while working or on submission. Up to two sandboxed copies and builds stay on this Mac. Trust the project first. Qwen may receive 2,160 bytes of failure output, including data outside your read list. Only Apply changes your project.")
+                Text("Two rounds on changed drafts · up to \(tests["runs"] ?? "2") sandboxed copies kept locally. Trust the project first. Qwen can receive 2,160 bytes per failed command in round one, including data outside the read list. Only Apply changes your project.")
                     .fixedSize(horizontal: false, vertical: true)
             }.font(.callout)
         }
@@ -838,8 +850,14 @@ struct InvestigationSheet: View {
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
                 if showingTestInputs, let inputs = tests["inputs"] {
                     ScrollView {
-                        Text("Build scripts, dependencies and tests can execute offline with Xcode, stable Rust and cached packages. Copies can take substantial space. Stopping may leave helpers running.")
-                        Text(verbatim: inputs + "\n" + (tests["inputDigest"] ?? "")).font(.callout.monospaced())
+                        if tests["selected"] != "swift" {
+                            Text("Cargo can execute build scripts, dependencies and tests offline with Xcode, stable Rust and cached packages.")
+                        }
+                        if tests["selected"] != "cargo" {
+                            Text("Swift compiles the module and proposed test sources only. Xcode and macro helpers share the outer sandbox. No linking or running tests.")
+                        }
+                        Text("The listed tools run only on matching drafts. Copies can take substantial space. Stopping may leave helpers running.")
+                        Text(verbatim: inputs).font(.callout.monospaced())
                             .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }
                 } else {
@@ -866,7 +884,7 @@ struct InvestigationSheet: View {
                     Spacer()
                     leaveReview
                     if working, let draft = review["draftScope"] {
-                        Button(!tests.isEmpty ? "Start & test" : replacement == nil ? "Start task" : continuing ? "Start from drafts" : "Start from disk") {
+                        Button(!tests.isEmpty ? "Start & check" : replacement == nil ? "Start task" : continuing ? "Start from drafts" : "Start from disk") {
                             start(prompt, draft, retry: retryInterrupted)
                         }.buttonStyle(.borderedProminent)
                     } else if let draft = review["draftScope"] {

@@ -440,6 +440,7 @@ mod tests {
                 library_only: false,
                 success: true,
                 swift: false,
+                parent_module: false,
             }),
         });
         let label = "first.rs\nsecond.rs";

@@ -743,6 +743,7 @@ mod tests {
                 digest: "e".repeat(64),
                 success: false,
                 swift: false,
+                parent_module: false,
                 library_only: false,
             },
         );
@@ -917,6 +918,7 @@ mod tests {
                 digest: "c".repeat(64),
                 success: false,
                 swift: false,
+                parent_module: false,
                 library_only: true,
             },
         );

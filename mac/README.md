@@ -126,31 +126,33 @@ same files again locally and opens the current request for approval.
 unchanged files. Review permissions before **Start task**. This can produce
 an in-memory draft. Ordinary Start grants no permission to run commands.
 
-### Test and fix during a task
+### Check and fix during a task
 
-For a trusted Cargo project, select **Test and fix** to preview local
-test inputs. Inspect the command, file list and digest before **Start & test**.
-This authorizes up to two runs of `cargo test --offline --locked --all-features`
-on distinct Rust-only drafts in this task. Qwen can request a run while
-working. Submission checks the latest draft if needed and within the same
-budget. Each run uses the
-proposal sandbox described below. Build scripts, dependencies and tests
-can execute. Private temporary copies and build files remain on this Mac.
-Stopping the task may leave helpers running. Apply still requires approval.
+Select **Check and fix** to preview commands and local inputs before
+**Start & check**. Native offers offline Cargo project tests for Rust and
+Swift compilation for a supported module. Use **Change checks** in a mixed
+project to narrow that choice. If the approved tools cannot cover every
+draft, use the individual checks in review. Ordinary Start runs no commands.
 
-The test input list can include files outside Qwen’s read list. The first
-failure can send up to 2,160 bytes of diagnostic or test output to the
-same provider. Qwen can refer back to that excerpt across edits until
-another test attempt. Native identifies the file versions it tested.
-That output may contain private data from any test input.
-Use ordinary Start and review check output yourself if it is sensitive.
-When time and requests remain, Qwen can repair and resubmit without a
-separate prompt. The test grant expires with the task.
+Qwen can request checks while working. Submission also checks unverified
+drafts. In each of two rounds each matching tool can run once on changed
+inputs. Cargo runs `cargo test --offline --locked --all-features` and Swift
+runs `swiftc -c` on separate sandboxed copies. Swift compiles the module
+and proposed tests, without linking or running them. Rust build scripts,
+dependencies and tests can execute. Only use trusted projects. Copies and
+builds stay on this Mac. Stopping may leave helpers running.
 
-Review shows the result for the draft that was checked. Changed inputs
-prevent starting a check under the old preview. If the draft changes after
-a failed check, the failure stays unresolved until a matching recheck.
-A successful exit says nothing about omitted files or test coverage.
+Review the commands, inputs and digests. The list can include files outside
+Qwen’s read list. Each failed command in the first round can send up to
+2,160 bytes of output to the same provider. This may include private data
+from any input. The excerpt stays available across edits until the next
+attempt. If time and requests remain Qwen can repair and resubmit.
+Permissions expire with the task. Only Apply changes working files.
+
+Native rechecks the preview before launching each command. A changed
+draft or changed input invalidates the corresponding result. An earlier
+failure stays unresolved until a matching recheck. An exit code alone
+cannot establish test coverage or app behavior.
 
 ## Saving and continuing conversations
 

@@ -59,7 +59,8 @@ struct AgentActivity: View {
             } else { status = String(line) }
             draft = status.hasPrefix("Staged ")
             warning = ["Edit rejected", "Invalid action", "Task interrupted", "Output limit", "Retrying interrupted",
-                       "Cargo on draft copy · Failed", "Cargo check unavailable"]
+                       "Cargo on draft copy · Failed", "Cargo check unavailable",
+                       "Swift on draft copy · Failed", "Check unavailable", "Checks skipped"]
                 .contains(where: status.hasPrefix) || (draft && status.hasSuffix(" · Syntax error"))
             if draft { detail = "Drafted " + status.dropFirst(7) }
             else if !running && status.hasPrefix("Drafting a change to ") {
@@ -72,7 +73,7 @@ struct AgentActivity: View {
             else if status.hasPrefix("Removed draft · ") { icon = "arrow.uturn.backward" }
             else if status.hasPrefix("Read ") { icon = "doc.text" }
             else if status.hasPrefix("Search") { icon = "magnifyingglass" }
-            else if status.hasPrefix("Cargo on draft copy") { icon = "testtube.2" }
+            else if status.hasPrefix("Cargo on draft copy") || status.hasPrefix("Swift on draft copy") { icon = "testtube.2" }
             else if status.hasPrefix("Qwen · ") { icon = "text.bubble" }
             else { icon = running ? "circle.dotted" : "list.bullet" }
         }

@@ -100,12 +100,22 @@ impl Proposal {
         root: &Path,
         targets: &[&str],
         changes: &[Replacement<'_>],
+        parent_module: bool,
     ) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let parent = targets
             .iter()
             .map(|target| target.rsplit_once('/').map_or("", |(dir, _)| dir))
             .min_by_key(|dir| Path::new(dir).components().count())
             .ok_or("Review a Swift proposal first.")?;
+        let parent = if parent_module {
+            let (dir, child) = parent.rsplit_once('/').unwrap_or(("", parent));
+            if !matches!(child, "tests" | "Tests") {
+                return Err("Missing Swift test folder.".into());
+            }
+            dir
+        } else {
+            parent
+        };
         let mut paths = Vec::new();
         for &target in targets {
             evidence::check_path(target)?;
@@ -162,18 +172,74 @@ impl Proposal {
 
     pub fn swift(root: &Path, id: &str, changes: &[Replacement<'_>]) -> Result<Self, String> {
         let targets: Vec<_> = changes.iter().map(|c| c.path).collect();
-        let files = Self::swift_inputs(root, &targets, changes)?;
+        let files = Self::swift_inputs(root, &targets, changes, false)?;
         Self::new(id, changes, files)
     }
 
-    pub fn swift_with_tests(&self) -> bool {
-        self.targets
-            .windows(2)
-            .any(|pair| Path::new(&pair[0]).parent() != Path::new(&pair[1]).parent())
+    // A task authorizes one fixed module. Revalidate the entire preview
+    // before each compilation, including tests that may be edited later.
+    // As with manual checks, only proposed tests accompany the module.
+    pub(super) fn swift_task(
+        root: &Path,
+        id: &str,
+        scope: &[String],
+        changes: &[Replacement<'_>],
+        digest: Option<&str>,
+    ) -> Result<Self, String> {
+        let targets: Vec<_> = scope.iter().map(String::as_str).collect();
+        if changes.iter().any(|c| !targets.contains(&c.path)) {
+            return Err("Swift draft outside the approved module.".into());
+        }
+        let files = Self::swift_inputs(root, &targets, changes, false)?;
+        let mut copy = Self {
+            id: id.into(),
+            targets: scope.to_vec(),
+            files,
+        };
+        if let Some(expected) = digest {
+            if expected != copy.original_digest(changes) {
+                return Err("Swift inputs changed. Review the check again.".into());
+            }
+            let depth = scope
+                .iter()
+                .map(|name| name.matches('/').count())
+                .min()
+                .unwrap();
+            copy.targets = changes.iter().map(|c| c.path.to_owned()).collect();
+            copy.files.retain(|name, _| {
+                name.matches('/').count() == depth || copy.targets.contains(name)
+            });
+        }
+        Ok(copy)
     }
 
-    pub fn swift_digest(root: &Path, targets: &[&str]) -> Result<String, String> {
-        Ok(Self::fingerprint(&Self::swift_inputs(root, targets, &[])?))
+    pub fn swift_with_tests(&self) -> bool {
+        let mut folders = self.files.keys().map(|path| Path::new(path).parent());
+        let first = folders.next().flatten();
+        folders.any(|folder| folder != first)
+    }
+
+    pub fn uses_parent_module(&self) -> bool {
+        // Test-only task edits can still compile against their approved
+        // module. Reconstruct it on comparison without saving another path.
+        self.files.keys().any(|name| {
+            self.targets
+                .iter()
+                .all(|target| name.matches('/').count() < target.matches('/').count())
+        })
+    }
+
+    pub fn swift_digest(
+        root: &Path,
+        targets: &[&str],
+        parent_module: bool,
+    ) -> Result<String, String> {
+        Ok(Self::fingerprint(&Self::swift_inputs(
+            root,
+            targets,
+            &[],
+            parent_module,
+        )?))
     }
 
     fn read_inputs(
@@ -372,7 +438,7 @@ mod tests {
         assert_eq!(copy.files[peer], b"before");
         let applied = root.join("applied");
         copy.stage(&applied).unwrap();
-        let fresh = || Proposal::swift_digest(&applied, &[file, test]);
+        let fresh = || Proposal::swift_digest(&applied, &[file, test], false);
         assert_eq!(copy.digest(), fresh().unwrap());
         fs::write(applied.join(test), "different").unwrap();
         assert_ne!(copy.digest(), fresh().unwrap());

@@ -241,7 +241,7 @@ private struct ReviewEditor: View {
             if checkWarning != nil { return "Apply all with check warning" }
             if files.contains(where: { $0["diagnostic"] != nil }) { return "Apply all despite syntax error" }
             if !checked { return "Apply all without a check" }
-            if separateChecks && receipts.count < 2 { return "Apply all with one check" }
+            if separateChecks && fields["taskTested"] != "yes" && receipts.count < 2 { return "Apply all with one check" }
             return "Apply all \(files.count) files"
         }
         if checkWarning != nil { return "Apply with check warning" }
@@ -516,7 +516,7 @@ private struct ReviewEditor: View {
                 }
             }
         } else {
-            if let tested = fields["taskCheck"], cargoResult == nil {
+            if let tested = fields["taskCheck"], receipts.isEmpty {
                 Text(verbatim: tested).font(.callout.weight(.medium)).textSelection(.enabled)
             }
             if let checkWarning {

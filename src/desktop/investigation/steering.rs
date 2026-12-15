@@ -17,7 +17,7 @@ pub(in crate::desktop) struct Steering {
 
 #[derive(Default)]
 struct Updates {
-    testing: Option<Instant>,
+    testing: Option<(Instant, &'static str)>,
     drafts: Option<String>,
 }
 
@@ -57,7 +57,7 @@ impl Steering {
         }
     }
 
-    pub(super) fn testing(&self, started: Option<Instant>) -> bool {
+    pub(super) fn testing(&self, started: Option<(Instant, &'static str)>) -> bool {
         let Ok(state) = self.state.lock() else {
             return false;
         };
@@ -84,9 +84,9 @@ impl Steering {
         }
         output["taskScope"] = json!(self.scope);
         if let Ok(mut updates) = self.updates.lock() {
-            if let Some(start) = updates.testing {
+            if let Some((start, tool)) = updates.testing {
                 output["phase"] = json!(format!(
-                    "Testing draft copy · Cargo · {}s",
+                    "Checking draft copy · {tool} · {}s",
                     start.elapsed().as_secs()
                 ));
             }

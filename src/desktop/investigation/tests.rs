@@ -2110,6 +2110,7 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
                 library_only: false,
                 success: false,
                 swift: false,
+                parent_module: false,
             },
         );
         state.thread.last_task = Some(task.snapshot.into_record(task.rows));
@@ -4725,6 +4726,7 @@ fn identical_replacement_during_repair_keeps_the_version_and_rejects_its_summary
             library_only: true,
             success: false,
             swift: false,
+            parent_module: false,
         },
     );
     let (mut retry, prompt, grant) = iterative_task_with_output(&root, false, "test failed");
@@ -4786,6 +4788,7 @@ fn a_failed_draft_retry_distinguishes_actual_checks_from_pasted_or_inherited_cla
         library_only: true,
         success,
         swift: false,
+        parent_module: false,
     };
     let fields = prior.fields();
     let id = fields["review"].as_str().unwrap();

@@ -44,6 +44,7 @@ impl Suite {
 
 const MAX_OUTPUT: usize = 32768;
 
+#[derive(Clone, Copy)]
 pub(super) struct Replacement<'a> {
     pub path: &'a str,
     pub original: Option<&'a str>,
@@ -175,19 +176,24 @@ impl Check {
         id: &str,
         changes: &[Replacement<'_>],
     ) -> Result<Self, String> {
+        let mut check = Self::prepare_swift(root, home)?;
+        check.proposal = Some(proposal::Proposal::swift(&check.root, id, changes)?);
+        Ok(check)
+    }
+
+    fn prepare_swift(root: PathBuf, home: &Path) -> Result<Self, String> {
         let root = directory(root)?;
         if home.starts_with(&root) || !root.starts_with(home) {
             return Err("Choose a trusted Swift project below your home folder.".into());
         }
         directory(DEVELOPER.into())?;
         let meta = root.metadata().map_err(|e| e.to_string())?;
-        let proposal = proposal::Proposal::swift(&root, id, changes)?;
         Ok(Self {
             runner: Runner::Swift,
             root,
             identity: (meta.dev(), meta.ino()),
             reference: None,
-            proposal: Some(proposal),
+            proposal: None,
         })
     }
 
@@ -508,6 +514,8 @@ pub(super) struct CheckedInputs {
     pub success: bool,
     #[serde(default)]
     pub swift: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parent_module: bool,
 }
 
 impl CheckedInputs {
@@ -528,7 +536,7 @@ impl CheckedInputs {
 
     pub fn current_digest(&self, root: &Path, swift_targets: &[&str]) -> Result<String, String> {
         if self.swift {
-            return proposal::Proposal::swift_digest(root, swift_targets);
+            return proposal::Proposal::swift_digest(root, swift_targets, self.parent_module);
         }
         proposal::Proposal::current_digest(root)
     }
@@ -644,6 +652,7 @@ impl Run {
                             library_only: copy.library_only,
                             success: code.success(),
                             swift: self.swift,
+                            parent_module: false,
                         },
                     );
                     warning = review.check_warning();
@@ -805,6 +814,7 @@ mod tests {
             library_only: true,
             success: false,
             swift: false,
+            parent_module: false,
         };
         review.record_check(approval["review"].as_str().unwrap(), record);
         review.record_check(
@@ -814,6 +824,7 @@ mod tests {
                 library_only: false,
                 success: true,
                 swift: false,
+                parent_module: false,
             },
         );
         let acceptance = review.fields();
@@ -945,6 +956,7 @@ mod tests {
                 library_only,
                 success,
                 swift: false,
+                parent_module: false,
             };
             pair.record_check(&id, proposal(true, true));
             pair.record_check(&id, proposal(true, false));
@@ -963,6 +975,7 @@ mod tests {
                     library_only: false,
                     success: true,
                     swift: true,
+                    parent_module: false,
                 },
             );
             let mut acceptance = pair.fields();
@@ -1166,6 +1179,7 @@ mod tests {
             proposal::Proposal::swift(&root, "1", &[replacement(name, "before", "after")]).unwrap();
         let checked = CheckedInputs {
             swift: true,
+            parent_module: false,
             library_only: false,
             success: true,
             digest: proposal.digest(),

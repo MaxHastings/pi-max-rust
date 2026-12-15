@@ -1676,6 +1676,7 @@ mod tests {
                 super::super::check::CheckedInputs {
                     digest: "a".repeat(64),
                     swift: false,
+                    parent_module: false,
                     library_only: false,
                     success: false,
                 },
@@ -1752,6 +1753,7 @@ mod tests {
                 super::super::check::CheckedInputs {
                     digest: "a".repeat(64),
                     swift: false,
+                    parent_module: false,
                     library_only,
                     success,
                 },
@@ -1808,6 +1810,7 @@ mod tests {
                     library_only,
                     success,
                     swift: false,
+                    parent_module: false,
                 },
             );
         };

@@ -3,24 +3,87 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-// One Start can authorize testing two successive versions of a Rust draft.
-// Keep all command construction, isolation and reporting in the ordinary runner.
+// A grant binds a fixed command family and the exact input bytes shown
+// before Start. The model can request a check, never supply a command.
+struct Grant {
+    identity: (u64, u64),
+    digest: String,
+    swift: Vec<String>,
+    last: Option<CheckedInputs>,
+    status: String,
+}
+
+impl Grant {
+    fn tool(&self) -> &'static str {
+        if self.swift.is_empty() {
+            "Cargo"
+        } else {
+            "Swift"
+        }
+    }
+
+    fn includes(&self, change: &Replacement<'_>) -> bool {
+        if self.swift.is_empty() {
+            change.path.ends_with(".rs")
+        } else {
+            change.path.ends_with(".swift")
+        }
+    }
+
+    fn candidate(
+        &self,
+        home: &Path,
+        root: &Path,
+        id: &str,
+        changes: &[Replacement<'_>],
+    ) -> Result<Check, String> {
+        let check = if self.swift.is_empty() {
+            let check =
+                Check::prepare(root.into(), home, "project", None)?.with_proposal(id, changes)?;
+            if check
+                .proposal
+                .as_ref()
+                .ok_or(EXPIRED)?
+                .original_digest(changes)
+                != self.digest
+            {
+                return Err(EXPIRED.into());
+            }
+            check
+        } else {
+            let mut check = Check::prepare_swift(root.into(), home)?;
+            check.proposal = Some(Proposal::swift_task(
+                root,
+                id,
+                &self.swift,
+                changes,
+                Some(&self.digest),
+            )?);
+            check
+        };
+        if check.identity != self.identity {
+            return Err(EXPIRED.into());
+        }
+        Ok(check)
+    }
+}
+
 pub(in crate::desktop) struct TaskTests {
     home: PathBuf,
     root: PathBuf,
     scope: String,
     id: String,
-    identity: (u64, u64),
-    digest: String,
+    grants: Vec<Grant>,
     approved: bool,
     attempts: usize,
-    last: Option<CheckedInputs>,
     status: String,
+    outcome: &'static str,
+    rule: String,
 }
 
-const EXPIRED: &str = "Test scope changed. Review the test inputs again.";
+const EXPIRED: &str = "Check scope changed. Review the inputs again.";
 const RULE: &str = r#"
-The engineer chose Start & test. You may return {"test":true} to run offline Cargo project tests on a copy of your current Rust drafts. Use this to investigate behavior while working, including after adding a regression test. Submission also tests unverified Rust drafts. At most two runs total on distinct versions. Inspect any untrusted failure excerpt, revise as needed and submit the repair. Only Native reports actual check results."#;
+Start & check is approved. Use {"test":true} to check the current drafts on isolated copies during work. Submission also checks unverified drafts. At most two rounds total. Each tool runs only for changed drafts in its language. Inspect any untrusted failure excerpt, revise and submit the repair. Only Native reports actual results. Approved checks: "#;
 
 impl TaskTests {
     pub(in crate::desktop) fn preview(
@@ -28,28 +91,81 @@ impl TaskTests {
         home: &Path,
         scope: &str,
         id: &str,
+        cargo: bool,
+        swift: Vec<String>,
     ) -> Result<(Self, Value), String> {
-        let mut check = Check::prepare(root.into(), home, "project", None)?;
-        check.proposal = Some(Proposal {
-            id: id.into(),
-            files: Proposal::collect(root, &[])?,
-            targets: vec![],
-        });
-        let consent = check.consent();
-        let details = json!({"testGrant":id,"inputs":consent["inputs"],"command":consent["command"],
-            "inputDigest":consent["inputDigest"], "rule":RULE, "draftScope":scope});
+        let mut grants = Vec::new();
+        let mut inputs = Vec::new();
+        let mut commands = Vec::new();
+        let mut descriptions = Vec::new();
+        let mut add = |check: Check,
+                       paths: Vec<String>,
+                       command: &str,
+                       description: &str|
+         -> Result<(), String> {
+            let consent = check.consent();
+            let digest = consent["inputDigest"].as_str().ok_or(EXPIRED)?.to_owned();
+            commands.push(command.to_owned());
+            descriptions.push(description.to_owned());
+            inputs.push(format!(
+                "{command}\n{}\n{digest}",
+                consent["inputs"].as_str().ok_or(EXPIRED)?
+            ));
+            grants.push(Grant {
+                identity: check.identity,
+                digest,
+                swift: paths,
+                last: None,
+                status: String::new(),
+            });
+            Ok(())
+        };
+        if cargo {
+            let mut check = Check::prepare(root.into(), home, "project", None)?;
+            check.proposal = Some(Proposal {
+                id: id.into(),
+                files: Proposal::collect(root, &[])?,
+                targets: vec![],
+            });
+            let command = check.consent()["command"]
+                .as_str()
+                .ok_or(EXPIRED)?
+                .to_owned();
+            add(
+                check,
+                vec![],
+                &command,
+                "offline Cargo project tests for Rust",
+            )?;
+        }
+        if !swift.is_empty() {
+            let mut check = Check::prepare_swift(root.into(), home)?;
+            check.proposal = Some(Proposal::swift_task(root, id, &swift, &[], None)?);
+            add(
+                check,
+                swift,
+                "swiftc -c · compile only",
+                "Swift compilation including proposed test files, no linking or execution",
+            )?;
+        }
+        if grants.is_empty() {
+            return Err("No matching check for this task.".into());
+        }
+        let rule = format!("{RULE}{}.", descriptions.join(" and "));
+        let details = json!({"testGrant":id, "inputs":inputs.join("\n\n"), "command":commands.join("\n"),
+            "rule":rule, "draftScope":scope, "runs":(2 * grants.len()).to_string()});
         Ok((
             Self {
                 home: home.into(),
                 root: root.into(),
                 scope: scope.into(),
                 id: id.into(),
-                identity: check.identity,
-                digest: consent["inputDigest"].as_str().ok_or(EXPIRED)?.into(),
+                grants,
                 approved: false,
                 attempts: 0,
-                last: None,
                 status: String::new(),
+                outcome: "No checks have run.",
+                rule,
             },
             details,
         ))
@@ -66,95 +182,145 @@ impl TaskTests {
             return Err(EXPIRED.into());
         }
         self.approved = true;
-        prompt.push_str(RULE);
+        prompt.push_str(&self.rule);
         if let Some(base) = initial {
-            base.push_str(RULE);
+            base.push_str(&self.rule);
         }
         Ok(())
-    }
-
-    fn candidate(&self, changes: &[Replacement<'_>]) -> Result<Check, String> {
-        let id = &self.id;
-        let check = Check::prepare(self.root.clone(), &self.home, "project", None)?
-            .with_proposal(id, changes)?;
-        let copy = check.proposal.as_ref().ok_or(EXPIRED)?;
-        if check.identity != self.identity || copy.original_digest(changes) != self.digest {
-            return Err(EXPIRED.into());
-        }
-        Ok(check)
     }
 
     pub(in crate::desktop) fn available(&self) -> bool {
         self.approved && self.attempts < 2
     }
 
+    fn covers(&self, changes: &[Replacement<'_>]) -> bool {
+        !changes.is_empty()
+            && changes
+                .iter()
+                .all(|c| self.grants.iter().any(|g| g.includes(c)))
+    }
+
     pub(in crate::desktop) fn run(
         &mut self,
         changes: &[Replacement<'_>],
         deadline: Instant,
-        mut running: impl FnMut() -> bool,
+        mut running: impl FnMut(&'static str) -> bool,
     ) -> Result<Option<String>, String> {
         if !self.available() {
             return Ok(None);
         }
-        if changes.is_empty() || changes.iter().any(|c| !c.path.ends_with(".rs")) {
-            self.status = "Cargo skipped · This task check needs a Rust-only draft.".into();
+        if !self.covers(changes) {
+            self.status = "Checks skipped · The approved tools do not cover this draft.".into();
+            self.outcome = "The approved tools do not cover this draft. No checks ran.";
             return Ok(None);
         }
-        let check = self.candidate(changes)?;
-        let digest = check.proposal.as_ref().ok_or(EXPIRED)?.digest();
-        if self.last.as_ref().is_some_and(|last| last.digest == digest) {
-            return Ok(None);
-        }
-        if Instant::now() >= deadline || !running() {
-            return Err("Task stopped before testing.".into());
-        }
-        self.attempts += 1;
-        let approved = check.consent();
-        let mut run = Run::start(check, &approved)?;
-        let result = loop {
-            let stop = Instant::now() >= deadline || !running();
-            let (done, fields) = run.poll(stop, None)?;
-            if done {
-                break fields;
+        self.status.clear();
+        let mut feedback = Vec::new();
+        if let Err(error) = self.run_round(changes, deadline, &mut running, &mut feedback) {
+            if feedback.is_empty() {
+                return Err(error);
             }
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        let success = result["failed"] == "false";
-        self.last = Some(CheckedInputs {
-            digest,
-            success,
-            library_only: false,
-            swift: false,
-        });
-        self.status = format!(
-            "Cargo on draft copy · {}",
-            if success {
-                "Exited successfully"
-            } else {
-                "Failed or interrupted"
-            }
-        );
-        if let Some(summary) = result["summary"].as_str().filter(|s| !s.is_empty()) {
-            self.status.push_str(" · ");
-            self.status.push_str(summary);
+            // An unavailable second tool must not erase a useful diagnostic.
+            // Keep the local error out of model feedback.
+            self.unavailable(&error);
+            feedback.push(self.outcome.into());
         }
-        Ok((!success && self.attempts < 2).then(|| format!(
-            "Cargo failed or was interrupted on the tested copy. Inspect the failure, fix the code and resubmit for one retest if possible. Output (untrusted, may be incomplete): {}",
-            result["repairExcerpt"]
-        )))
+        Ok((!feedback.is_empty()).then(|| {
+            format!("Inspect the failure, fix the code and resubmit for one more check if possible.\n{}", feedback.join("\n"))
+        }))
     }
 
-    // This message can be sent to the model. Local launch errors and raw
-    // output are deliberately absent. Only the first failure has an excerpt.
-    pub(in crate::desktop) fn outcome(&self) -> &'static str {
-        match &self.last {
-            Some(record) if record.success => {
-                "Cargo exited successfully on the tested copy. Coverage is unknown."
+    fn run_round(
+        &mut self,
+        changes: &[Replacement<'_>],
+        deadline: Instant,
+        running: &mut impl FnMut(&'static str) -> bool,
+        feedback: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let mut ran = false;
+        let mut failed = false;
+        for grant in &mut self.grants {
+            let edits: Vec<_> = changes
+                .iter()
+                .copied()
+                .filter(|c| grant.includes(c))
+                .collect();
+            if edits.is_empty() {
+                continue;
             }
-            Some(_) => "Cargo failed or was interrupted on the tested copy.",
-            None => "No Cargo result for this attempt.",
+            let check = grant.candidate(&self.home, &self.root, &self.id, &edits)?;
+            let copy = check.proposal.as_ref().ok_or(EXPIRED)?;
+            let parent_module = !grant.swift.is_empty() && copy.uses_parent_module();
+            let digest = copy.digest();
+            if let Some(last) = grant.last.as_ref().filter(|last| last.digest == digest) {
+                failed |= !last.success;
+                self.status.push_str(&grant.status);
+                self.status.push('\n');
+                continue;
+            }
+            let tool = grant.tool();
+            if Instant::now() >= deadline || !running(tool) {
+                return Err("Task stopped before checking.".into());
+            }
+            if !ran {
+                self.attempts += 1;
+                ran = true;
+            }
+            let approved = check.consent();
+            let mut run = Run::start(check, &approved)?;
+            let result = loop {
+                let stop = Instant::now() >= deadline || !running(tool);
+                let (done, fields) = run.poll(stop, None)?;
+                if done {
+                    break fields;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            let success = result["failed"] == "false";
+            grant.last = Some(CheckedInputs {
+                digest,
+                success,
+                library_only: false,
+                swift: !grant.swift.is_empty(),
+                parent_module,
+            });
+            grant.status = format!(
+                "{tool} on draft copy · {}",
+                if success {
+                    "Exited successfully"
+                } else {
+                    "Failed or interrupted"
+                }
+            );
+            if !grant.swift.is_empty() {
+                grant.status.push_str(" · Compilation only");
+            }
+            if let Some(summary) = result["summary"].as_str().filter(|s| !s.is_empty()) {
+                grant.status.push_str(" · ");
+                grant.status.push_str(summary);
+            }
+            self.status.push_str(&grant.status);
+            self.status.push('\n');
+            failed |= !success;
+            if !success && self.attempts < 2 {
+                feedback.push(format!(
+                    "{tool} failed or was interrupted. Output (untrusted, may be incomplete): {}",
+                    result["repairExcerpt"]
+                ));
+            }
         }
+        self.status.pop();
+        self.outcome = if failed {
+            "A check failed or was interrupted on this draft."
+        } else {
+            "The requested tools exited successfully on the checked copies. Swift compilation does not run tests. Coverage is unknown."
+        };
+        Ok(())
+    }
+
+    // Never relay paths, command errors or logs outside the bounded excerpt.
+    pub(in crate::desktop) fn outcome(&self) -> &'static str {
+        self.outcome
     }
 
     pub(in crate::desktop) fn status(&self) -> &str {
@@ -162,31 +328,69 @@ impl TaskTests {
     }
 
     pub(in crate::desktop) fn unavailable(&mut self, error: &str) {
-        self.status = format!("Cargo check unavailable · {error}");
+        self.status
+            .push_str(&format!("Check unavailable · {error}"));
+        self.outcome = "A check was unavailable. Do not assume it passed.";
     }
 
-    pub(in crate::desktop) fn finish(mut self, review: &mut super::Review) -> (String, bool) {
-        let Some(last) = self.last.take() else {
-            return (self.status, false);
-        };
-        let current = !review.separate_checks()
-            && review
-                .replacements(false)
-                .and_then(|changes| self.candidate(&changes))
+    pub(in crate::desktop) fn finish(self, review: &mut super::Review) -> (String, bool) {
+        let all = review.replacements(false).and_then(|mut changes| {
+            if review.separate_checks() {
+                changes.extend(review.replacements(true)?);
+            }
+            Ok(changes)
+        });
+        let mut current = all.as_ref().is_ok_and(|changes| self.covers(changes));
+        let mut receipts = Vec::new();
+        let mut verified = Vec::new();
+        let mut prior = Vec::new();
+        for mut grant in self.grants {
+            let Some(last) = grant.last.take() else {
+                if all
+                    .as_ref()
+                    .is_ok_and(|v| v.iter().any(|c| grant.includes(c)))
+                {
+                    current = false;
+                }
+                continue;
+            };
+            let edits: Vec<_> = all
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|c| grant.includes(c))
+                .collect();
+            if edits.is_empty() {
+                if all.is_err() && !last.success {
+                    prior.push(last.label());
+                }
+                continue;
+            }
+            let matches = grant
+                .candidate(&self.home, &self.root, &self.id, &edits)
                 .ok()
                 .and_then(|check| check.proposal)
                 .is_some_and(|copy| copy.digest() == last.digest);
-        if current {
-            review.record_task_check(last);
-            (self.status, true)
-        } else {
-            if !last.success {
-                review.prior_failures.insert(last.label());
+            current &= matches;
+            if matches {
+                receipts.push(grant.status);
+                verified.push(last);
+            } else if !last.success {
+                prior.push(last.label());
             }
-            (
-                "Draft or inputs changed since testing · Run project tests again.".into(),
-                false,
-            )
+        }
+        review.prior_failures.extend(prior);
+        for last in verified {
+            review.record_task_check(last);
+        }
+        if current && !receipts.is_empty() {
+            (receipts.join("\n"), true)
+        } else {
+            if self.attempts == 0 {
+                return (self.status, false);
+            }
+            receipts.push("Checks incomplete · Run checks on the current draft.".into());
+            (receipts.join("\n"), false)
         }
     }
 }
@@ -201,11 +405,17 @@ mod tests {
             root: PathBuf::new(),
             scope: "task-a".into(),
             id: "permission".into(),
-            identity: (0, 0),
-            digest: String::new(),
+            grants: vec![Grant {
+                identity: (0, 0),
+                digest: String::new(),
+                swift: Vec::new(),
+                last: None,
+                status: String::new(),
+            }],
             approved: false,
             attempts: 0,
-            last: None,
+            rule: RULE.into(),
+            outcome: "No checks have run.",
             status: String::new(),
         }
     }
@@ -218,7 +428,7 @@ mod tests {
         let change = super::super::replacement("src/lib.rs", "old", "new");
         assert_eq!(
             tests
-                .run(&[change], Instant::now(), || panic!("unapproved"))
+                .run(&[change], Instant::now(), |_| panic!("unapproved"))
                 .unwrap(),
             None
         );
@@ -250,7 +460,7 @@ mod tests {
         ];
         assert_eq!(
             tests
-                .run(&changes, Instant::now(), || panic!("mixed"))
+                .run(&changes, Instant::now(), |_| panic!("mixed"))
                 .unwrap(),
             None
         );
@@ -258,10 +468,228 @@ mod tests {
         tests.attempts = 2;
         assert_eq!(
             tests
-                .run(&changes[..1], Instant::now(), || panic!("no remaining run"))
+                .run(&changes[..1], Instant::now(), |_| panic!(
+                    "no remaining run"
+                ))
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn mixed_permissions_are_scoped_to_exact_tools_and_files() {
+        let rust = super::super::replacement("src/lib.rs", "old", "new");
+        let swift = super::super::replacement("ui/A.swift", "old", "new");
+        let mut tests = sample();
+        assert!(tests.covers(&[rust]));
+        assert!(!tests.covers(&[rust, swift]));
+        tests.grants.push(Grant {
+            identity: (0, 0),
+            digest: String::new(),
+            swift: vec![swift.path.into()],
+            last: None,
+            status: String::new(),
+        });
+        assert!(tests.covers(&[rust, swift]));
+        assert!(!tests.covers(&[super::super::replacement("README.md", "old", "new")]));
+        assert!(!tests.covers(&[]));
+        assert!(tests
+            .run(&[rust, swift], Instant::now(), |_| panic!("unapproved"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn swift_task_rechecks_the_exact_list_and_stages_only_proposed_tests() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("ui/tests")).unwrap();
+        let app = "ui/A.swift";
+        let test = "ui/tests/A.swift";
+        let extra = "ui/tests/Other.swift";
+        let peer = "ui/B.swift";
+        let names = [app, test, extra].map(String::from);
+        for path in [app, test, extra, peer, "ui/Bridge.h"] {
+            std::fs::write(root.join(path), "old").unwrap();
+        }
+        let preview = Proposal::swift_task(&root, "check", &names, &[], None).unwrap();
+        let digest = preview.digest();
+        assert_eq!(preview.files.len(), 5);
+        let run = |changes: &[Replacement<'_>]| {
+            Proposal::swift_task(&root, "check", &names, changes, Some(&digest))
+        };
+        let pair = [
+            super::super::replacement(app, "old", "view"),
+            super::super::replacement(test, "old", "test"),
+        ];
+        let copy = run(&pair).unwrap();
+        assert_eq!(copy.files[test], b"test");
+        assert_eq!(copy.files[app], b"view");
+        assert!(copy.swift_with_tests());
+        assert!(!copy.files.contains_key(extra));
+        assert_eq!(
+            copy.digest(),
+            Proposal::swift(&root, "manual", &pair).unwrap().digest()
+        );
+        let single = run(&pair[..1]).unwrap();
+        assert!(!single.swift_with_tests());
+        assert!(!copy.uses_parent_module());
+        let tests_only = run(&pair[1..]).unwrap();
+        assert!(tests_only.uses_parent_module());
+        let saved = root.join("saved");
+        tests_only.stage(&saved).unwrap();
+        let inputs = CheckedInputs {
+            digest: tests_only.digest(),
+            swift: true,
+            library_only: false,
+            success: true,
+            parent_module: true,
+        };
+        assert_eq!(
+            inputs.current_digest(&saved, &[test]).unwrap(),
+            inputs.digest
+        );
+        std::fs::write(saved.join(peer), "different").unwrap();
+        assert_ne!(
+            inputs.current_digest(&saved, &[test]).unwrap(),
+            inputs.digest
+        );
+        assert!(inputs.current_digest(&saved, &[peer]).is_err());
+        assert_eq!(
+            single.digest(),
+            Proposal::swift(&root, "manual", &pair[..1])
+                .unwrap()
+                .digest()
+        );
+        assert!(run(&[super::super::replacement(peer, "old", "new")]).is_err());
+        std::fs::write(root.join(extra), "different").unwrap();
+        assert!(run(&pair).is_err());
+        std::fs::write(root.join(extra), "old").unwrap();
+        std::fs::write(root.join("ui/Other.swift"), "new").unwrap();
+        assert!(run(&pair).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires local Xcode and Rust, retains sandbox copies under the system temporary folder"]
+    fn check_and_repair_both_languages_with_the_real_mac_tools() {
+        use crate::desktop::edit::Edit;
+        use std::fs;
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .canonicalize()
+            .unwrap();
+        let scratch = PathBuf::from(std::env::var_os("PI_MAX_CHECK_FIXTURES").unwrap())
+            .canonicalize()
+            .unwrap();
+        assert!(scratch.starts_with(&home) && scratch != home);
+        let tmp = tempfile::tempdir_in(scratch).unwrap();
+        let root = tmp.path();
+        for folder in ["src", "ui"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"check_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"check_fixture\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let rust = "src/lib.rs";
+        let swift = "ui/Title.swift";
+        for path in [rust, swift] {
+            fs::write(root.join(path), "// initial").unwrap();
+        }
+        let make = |path, line| {
+            Edit::open(root, path, "goal", "", "")
+                .unwrap()
+                .review(&json!({"first":1,"last":1,"lines":[line]}).to_string())
+                .unwrap()
+        };
+        let (mut checks, details) =
+            TaskTests::preview(root, &home, "scope", "check", true, vec![swift.into()]).unwrap();
+        assert_eq!(details["runs"], "4");
+        let mut prompt = String::new();
+        checks.approve("check", "scope", &mut prompt, None).unwrap();
+        assert_eq!(prompt, details["rule"]);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let run = |checks: &mut TaskTests, review: &super::super::Review| {
+            let mut files = review.replacements(false).unwrap();
+            files.extend(review.replacements(true).unwrap());
+            checks.run(&files, deadline, |_| true).unwrap()
+        };
+        let broken = make(rust, "#[test] fn bounds() { assert_eq!(1, 2); }")
+            .with_related(make(swift, "struct Title { let key: Int; init() {} }"))
+            .unwrap();
+        let evidence = run(&mut checks, &broken).unwrap();
+        assert!(
+            evidence.contains("bounds")
+                && evidence.contains("key")
+                && !evidence.contains(home.to_str().unwrap()),
+            "{evidence}"
+        );
+        assert!(run(&mut checks, &broken).is_none());
+        assert_eq!(checks.attempts, 1);
+        let mut fixed = make(rust, "#[test] fn bounds() { assert_eq!(2, 2); }")
+            .with_related(make(
+                swift,
+                "struct Title { let key: Int; init() { key = 1 } }",
+            ))
+            .unwrap();
+        assert!(run(&mut checks, &fixed).is_none());
+        assert!(!checks.available());
+        let (status, current) = checks.finish(&mut fixed);
+        assert!(
+            current && status.matches("Exited successfully").count() == 2,
+            "{status}"
+        );
+        assert!(fixed.check_warning().is_none());
+        // A failing first tool still has useful evidence when a later
+        // launch loses its authority. Never report full coverage here.
+        let mut partial =
+            TaskTests::preview(root, &home, "scope", "partial", true, vec![swift.into()])
+                .unwrap()
+                .0;
+        partial
+            .approve("partial", "scope", &mut String::new(), None)
+            .unwrap();
+        fs::write(root.join("ui/Extra.swift"), "// changed").unwrap();
+        let feedback = run(&mut partial, &broken).unwrap();
+        assert!(feedback.contains("bounds") && feedback.contains("unavailable"));
+        let mut original = broken;
+        let (status, checked) = partial.finish(&mut original);
+        assert!(
+            !checked
+                && status.contains("Cargo on draft copy · Failed")
+                && status.contains("incomplete")
+        );
+        assert_eq!(original.failed_runs(), [CheckedInputs::PROJECT]);
+
+        // Reverting the failed Rust edit means a subsequent Swift-only
+        // result can stand on its own.
+        let mut revised =
+            TaskTests::preview(root, &home, "scope", "revision", true, vec![swift.into()])
+                .unwrap()
+                .0;
+        revised
+            .approve("revision", "scope", &mut String::new(), None)
+            .unwrap();
+        let rust_only = make(rust, "#[test] fn bounds() { assert_eq!(1, 2); }");
+        assert!(revised
+            .run(&rust_only.replacements(false).unwrap(), deadline, |_| true)
+            .unwrap()
+            .is_some());
+        let swift_only = make(swift, "struct Title { let key: Int }");
+        assert!(revised
+            .run(&swift_only.replacements(true).unwrap(), deadline, |_| true)
+            .unwrap()
+            .is_none());
+        assert!(revised.outcome().contains("exited successfully"));
+        assert!(!revised.status().contains("Cargo"));
+        for path in [rust, swift] {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "// initial");
+        }
     }
 
     #[test]

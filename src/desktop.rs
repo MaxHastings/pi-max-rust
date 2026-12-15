@@ -932,7 +932,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             .investigation
             .as_mut()
             .ok_or("No task to test.")?
-            .preview_tests(&home, field("scope")?);
+            .preview_tests(
+                &home,
+                field("scope")?,
+                input["checks"].as_str().unwrap_or("cargo"),
+            );
     }
     let mut snapshot = state.investigation.take();
     let mut preview = state.preview.take();
@@ -1885,6 +1889,7 @@ mod tests {
                 library_only: false,
                 success: false,
                 swift: false,
+                parent_module: false,
             },
         );
         let fields = review.fields();

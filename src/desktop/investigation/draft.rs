@@ -259,7 +259,12 @@ impl Pending {
         (!self.iterative && self.snapshot.matches(scope)) || self.accepts_draft(scope)
     }
 
-    pub fn preview_tests(&mut self, home: &std::path::Path, scope: &str) -> Result<Value, String> {
+    pub fn preview_tests(
+        &mut self,
+        home: &std::path::Path,
+        scope: &str,
+        checks: &str,
+    ) -> Result<Value, String> {
         self.tests = None;
         let draft = self
             .draft
@@ -267,8 +272,27 @@ impl Pending {
             .filter(|d| self.iterative && d.scope == scope)
             .ok_or("Review an iterative task first.")?;
         let id = format!("tests-{}", ID.fetch_add(1, Ordering::Relaxed));
-        let (tests, details) =
-            crate::desktop::check::TaskTests::preview(&draft.root, home, scope, &id)?;
+        let cargo = matches!(checks, "cargo" | "both");
+        let swift = matches!(checks, "swift" | "both");
+        let files = &self.snapshot.files;
+        let sources: Vec<_> = files
+            .iter()
+            .filter(|(path, _)| swift && path.ends_with(".swift"))
+            .map(|(path, _)| path.clone())
+            .collect();
+        if (swift && sources.is_empty())
+            || (cargo && !files.iter().any(|(path, _)| path.ends_with(".rs")))
+        {
+            return Err("Choose checks for the listed languages.".into());
+        }
+        let (tests, details) = crate::desktop::check::TaskTests::preview(
+            &draft.root,
+            home,
+            scope,
+            &id,
+            cargo,
+            sources,
+        )?;
         self.tests = Some(tests);
         Ok(details)
     }
