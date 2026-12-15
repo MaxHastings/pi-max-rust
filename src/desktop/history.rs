@@ -269,16 +269,26 @@ pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value
             entry.restore(&mut result);
             Ok(result)
         }
-        Some("save_conversation") => {
+        Some("save_conversation" | "save_threads") => {
             history.check(input)?;
-            let invalid = "Name the conversation and select up to 256 plain text turns or a draft, up to 2 MiB total.";
-            let entry: Conversation =
-                serde_json::from_str(input["selection"].as_str().ok_or(invalid)?)
-                    .map_err(|_| invalid)?;
-            if !entry.valid() {
+            let invalid = "Each conversation needs a title and up to 256 plain text turns or a draft, up to 2 MiB per thread. Save a smaller selection in Project conversations.";
+            let selection = input["selection"].as_str().ok_or(invalid)?;
+            // Validate every selection before replacing the archive once.
+            // Leaving a project never adds retry metadata implicitly.
+            let entries: Vec<Conversation> = if input["op"] == "save_threads" {
+                let items: Vec<Conversation> =
+                    serde_json::from_str(selection).map_err(|_| invalid)?;
+                if items.iter().any(|item| item.retry.is_some()) {
+                    return Err(invalid.into());
+                }
+                items
+            } else {
+                vec![serde_json::from_str(selection).map_err(|_| invalid)?]
+            };
+            if entries.is_empty() || !entries.iter().all(Conversation::valid) {
                 return Err(invalid.into());
             }
-            history.archive.entries.push(entry);
+            history.archive.entries.extend(entries);
             let encoded = serde_json::to_string(&history.archive).map_err(|_| invalid)?;
             if history.archive.entries.len() > 256
                 || json!({"text":encoded}).to_string().len() > MAX_ARCHIVE
@@ -335,6 +345,57 @@ pub(super) fn context(profile: &Path, root: &Path, input: &Value) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_threads_save_together_without_restoring_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("profile");
+        let list = || handle(&profile, &root, &json!({"op":"conversations"})).unwrap();
+        let original = list();
+        let save = |items: Value| {
+            handle(
+                &profile,
+                &root,
+                &json!({
+                    "op": "save_threads",
+                    "historyRevision": original["historyRevision"],
+                    "selection": items.to_string()
+                }),
+            )
+        };
+        let failed = json!({"title":"Checks","turns":["First check failed","Other check failed"],"draft":""});
+        let draft = json!({"title":"First message","turns":[],"draft":"  unsent 🦀\n"});
+        let mut invalid = draft.clone();
+        invalid["title"] = json!(" ");
+        let mut with_retry = failed.clone();
+        with_retry["retry"] = json!({"goal":"hidden","paths":["a.rs"]});
+        assert!(save(json!([])).is_err());
+        assert!(save(json!([failed, invalid])).is_err());
+        assert!(save(json!([draft, with_retry])).is_err());
+        assert_eq!(list(), original);
+        let saved = save(json!([failed, draft])).unwrap();
+        assert!(save(json!([failed])).is_err());
+        let current = list();
+        assert_eq!(current["historyRevision"], saved["historyRevision"]);
+        assert_eq!(current["titles"], r#"["Checks","First message"]"#);
+        assert!(!current.to_string().contains("unsent"));
+        for (index, expected) in [failed, draft].iter().enumerate() {
+            let opened = handle(
+                &profile,
+                &root,
+                &json!({
+                    "op": "open_conversation",
+                    "entry": index.to_string(),
+                    "historyRevision": saved["historyRevision"]
+                }),
+            )
+            .unwrap();
+            assert_eq!(opened["draft"], expected["draft"]);
+            assert_eq!(opened["turns"], expected["turns"].to_string());
+            assert!(opened.get("retryTask").is_none());
+        }
+    }
 
     #[test]
     fn explicit_saves_preserve_old_turns_and_reject_stale_or_wrong_projects() {

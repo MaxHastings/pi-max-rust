@@ -369,7 +369,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     }
     if matches!(
         op,
-        "conversations" | "open_conversation" | "save_conversation"
+        "conversations" | "open_conversation" | "save_conversation" | "save_threads"
     ) {
         if state.review.is_some()
             || state.preview.is_some()
