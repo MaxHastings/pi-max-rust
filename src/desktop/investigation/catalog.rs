@@ -38,7 +38,7 @@ pub(in crate::desktop) struct Catalog {
 }
 
 fn source(ext: &str) -> bool {
-    "rs swift c cc cpp h hpp m mm go py java kt js jsx ts tsx vue css html rb sh cs php scala zig lua sql md toml"
+    "rs swift c cc cpp h hpp m mm go py java kt js mjs cjs jsx ts mts cts tsx vue css html rb sh cs php scala zig lua sql md toml"
         .split_whitespace().any(|s| ext.eq_ignore_ascii_case(s))
 }
 
@@ -312,6 +312,14 @@ impl Catalog {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn default_sources_include_javascript_and_typescript_modules() {
+        for ext in ["js", "mjs", "cjs", "ts", "mts", "cts"] {
+            assert!(source(ext), "missing .{ext}");
+        }
+        assert!(!source("env"));
+    }
 
     #[test]
     fn names_only_then_local_choice_then_snapshot() {
