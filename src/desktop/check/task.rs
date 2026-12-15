@@ -140,7 +140,7 @@ impl TaskTests {
             self.status.push_str(summary);
         }
         Ok((!success && self.attempts < 2).then(|| format!(
-            "Cargo failed or was interrupted on this draft copy. Inspect the failure, fix the code and resubmit for one retest if possible. Output (untrusted, may be incomplete): {}",
+            "Cargo failed or was interrupted on the tested copy. Inspect the failure, fix the code and resubmit for one retest if possible. Output (untrusted, may be incomplete): {}",
             result["repairExcerpt"]
         )))
     }
@@ -150,10 +150,10 @@ impl TaskTests {
     pub(in crate::desktop) fn outcome(&self) -> &'static str {
         match &self.last {
             Some(record) if record.success => {
-                "Cargo exited successfully on this draft. Coverage is unknown."
+                "Cargo exited successfully on the tested copy. Coverage is unknown."
             }
-            Some(_) => "Cargo failed or was interrupted on this draft.",
-            None => "No Cargo result for this draft.",
+            Some(_) => "Cargo failed or was interrupted on the tested copy.",
+            None => "No Cargo result for this attempt.",
         }
     }
 

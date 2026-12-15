@@ -136,7 +136,9 @@ Stopping the task may leave helpers running. Apply still requires approval.
 
 The test input list can include files outside Qwen’s read list. The first
 failure can send up to 2,160 bytes of diagnostic or test output to the
-same provider. That output may contain private data from any test input.
+same provider. Qwen can refer back to that excerpt across edits until
+another test attempt. Native identifies the file versions it tested.
+That output may contain private data from any test input.
 Use ordinary Start and review check output yourself if it is sensitive.
 When time and requests remain, Qwen can repair and resubmit without a
 separate prompt. The test grant expires with the task.
