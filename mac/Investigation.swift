@@ -815,10 +815,11 @@ struct InvestigationSheet: View {
                         Text(verbatim: "Last change in this thread · " + recent.replacingOccurrences(of: "\n", with: ", "))
                             .font(.callout).foregroundStyle(.secondary).lineLimit(2).help(recent)
                     }
-                    let seconds = review["seconds"] ?? "0"
+                    let seconds = Int(review["seconds"] ?? "") ?? 0
+                    let duration = seconds.isMultiple(of: 60) ? "\(seconds / 60) min" : "\(seconds) sec"
                     let repairs = review["actionRepairs"] ?? "0"
                     if !simplePreview { Text("Draft \(targets) in memory." + (tests.isEmpty ? " No commands or writes." : "")).bold() }
-                    DisclosureGroup("Up to \(requests) requests · \(budget) bytes each · \(seconds) seconds") {
+                    DisclosureGroup("Up to \(requests) requests · \(budget) bytes each · \(duration)") {
                         Text("Includes up to \(repairs) retries for invalid actions and 2 for cut-off replies. After a cutoff, draft replies can use up to 6,000 tokens until the next edit. Requests may repeat results, guidance, the last three Qwen notes, drafts, diffs and parser feedback.")
                     }.font(.callout)
                     if let names = review["targetNames"] {

@@ -58,7 +58,7 @@ use crate::proposal::ProposalError;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Total budget for one request, including the response body.
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Budget for establishing the connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

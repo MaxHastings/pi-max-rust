@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 pub(super) const ACTION_REPAIRS: usize = 3;
 pub(super) const TURNS: usize = 40;
-pub(super) const WINDOW: Duration = Duration::from_secs(300);
+// A slow edit or check needn't consume most of the same 40-request grant.
+pub(super) const WINDOW: Duration = Duration::from_secs(10 * 60);
 const LIMIT: usize = super::TASK_BYTES;
 const INVALID_ACTION: &str = "Invalid action discarded";
 const OUTCOME: &str = "Checking the draft against the full task. Only one file has changed. Does the requested behavior work end to end, including callers and requested tests? Investigate and complete any missing part now. If this already suffices, finish and explain why. No extra file is required.";
@@ -131,9 +132,9 @@ fn recovery_hint(reply: &str) -> (&'static str, &'static str) {
 // Keep a short window for the first approved check. After a failure
 // use the observed runtime to decide when to check a repair.
 fn check_due(attempt: usize, left: Duration, prior: Option<Duration>) -> bool {
-    let reserve = prior.map_or(Duration::from_secs(45), |elapsed| {
-        elapsed + Duration::from_secs(20)
-    });
+    // Starting another model request can cost its entire timeout before
+    // we get another opportunity to check the draft.
+    let reserve = prior.unwrap_or(Duration::from_secs(45)) + crate::chat::TOTAL_TIMEOUT;
     !left.is_zero() && (attempt >= TURNS || left <= reserve)
 }
 
@@ -1350,13 +1351,14 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
 
 #[test]
 fn reserve_check_time_without_extending_the_task() {
-    assert!(!check_due(30, Duration::from_secs(46), None));
-    assert!(check_due(30, Duration::from_secs(45), None));
+    let request = crate::chat::TOTAL_TIMEOUT;
+    assert!(!check_due(30, request + Duration::from_secs(46), None));
+    assert!(check_due(30, request + Duration::from_secs(45), None));
     assert!(check_due(TURNS, Duration::from_secs(60), None));
     assert!(!check_due(TURNS, Duration::ZERO, None));
     let first = Some(Duration::from_secs(24));
-    assert!(!check_due(30, Duration::from_secs(60), first));
-    assert!(check_due(30, Duration::from_secs(40), first));
+    assert!(!check_due(30, request + Duration::from_secs(25), first));
+    assert!(check_due(30, request + Duration::from_secs(24), first));
     assert!(check_due(TURNS, Duration::from_secs(60), first));
     assert!(!check_due(TURNS, Duration::ZERO, first));
 }

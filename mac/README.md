@@ -521,8 +521,9 @@ notice before continuing. Checks on paths and directory identities are
 best effort against concurrent changes. Use a trusted working folder.
 
 An iterative task can start up to 40 requests of 80,000 bytes each in
-five minutes. The larger limit keeps more previously read lines available
-for edits across files. **Explain evidence** can reuse the last task
+ten minutes. This gives slower edits and checks more time under the
+same request cap. With **Start & check**, Native allows for a full request
+timeout when deciding whether to check a draft near the deadline. **Explain evidence** can reuse the last task
 request under a separate preview. Ordinary investigations and file
 corrections retain their smaller limits. Qwen
 can group up to four searches or reads per request. Each direct read
