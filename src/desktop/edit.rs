@@ -923,16 +923,35 @@ impl Review {
 
     // The replacement already mapped the exact read mask through insertions
     // and deletions. Only these runs can be refreshed without a new lookup.
-    pub(super) fn staged_ranges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    pub(super) fn staged_ranges(&self, spans: &[Span]) -> impl Iterator<Item = (usize, usize)> {
+        // review_spans validated and sorted the replacements in the old
+        // coordinates. Translate only their starts to prioritize refreshes.
+        // The mapped read mask below remains the sole source of ranges.
+        let (mut before, mut after) = (0, 0);
+        let mut starts = spans
+            .iter()
+            .map(|span| {
+                let start = after + (span.first - before);
+                before = span.last;
+                after = start - 1 + span.lines.len();
+                start
+            })
+            .peekable();
         let mut offset = 0;
-        self.proposed
+        let ranges = self
+            .proposed
             .editable
             .chunk_by(|a, b| a == b)
             .filter_map(move |run| {
                 let start = offset + 1;
                 offset += run.len();
                 run[0].then_some((start, offset))
-            })
+            });
+        let (changed, others): (Vec<_>, Vec<_>) = ranges.partition(|&(first, last)| {
+            while starts.next_if(|&line| line < first).is_some() {}
+            starts.peek().is_some_and(|&line| line <= last)
+        });
+        changed.into_iter().chain(others)
     }
 
     pub(super) fn record_guidance(&mut self, notes: &str) {

@@ -563,7 +563,8 @@ The last valid draft stays available at its current version. Search hits
 cannot authorize edits.
 After an edit, earlier results for that file expire. Native refreshes
 up to four ranges of previously read lines and their replacements from
-the new draft. Only numbered lines that fit in the current request
+the new draft. Ranges containing the latest edits take priority over
+unchanged ranges. Only numbered lines that fit in the current request
 can be edited again without another read. Older results can
 also expire to make room for new evidence. When space runs low, Native
 favors current reads over older search results already shown to Qwen.

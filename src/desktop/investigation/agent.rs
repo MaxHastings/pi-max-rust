@@ -640,8 +640,8 @@ impl Work<'_> {
         // result budget. A diff alone never grants editability. Eviction and
         // truncation still revoke every line absent from the next prompt.
         let refresh: Vec<_> = review
-            .staged_ranges()
-            .take(4)
+            .staged_ranges(spans)
+            .take(GROUP_SIZE)
             .map(|(first, last)| vec![json!("read"), json!(file), json!(first), json!(last)])
             .collect();
         let message = format!(

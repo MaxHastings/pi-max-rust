@@ -3083,6 +3083,41 @@ fn shifted_reads_keep_unique_lines_in_context_and_editable() {
 }
 
 #[test]
+fn an_edit_to_a_later_read_stays_visible_and_editable_after_lines_shift() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = (1..=11)
+        .map(|n| format!("// row {n}\n"))
+        .collect::<String>();
+    fs::write(root.join("a.rs"), &source).unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut calls = 0;
+    let (fields, _) = task.run(&prompt, &scope, |sent, _, _| {
+        calls += 1;
+        Ok(match calls {
+            1 => r#"{"lookups":[["read",1,1,1],["read",1,3,3],["read",1,5,5],["read",1,7,7]]}"#.into(),
+            2 => r#"{"lookups":[["read",1,9,9],["read",1,11,11]]}"#.into(),
+            3 => r#"{"edit":1,"version":0,"spans":[{"first":11,"last":11,"lines":["// last"]},{"first":1,"last":1,"lines":["// top","// added"]}]}"#.into(),
+            4 => {
+                assert!(sent.contains(r#"[12,"// last"]"#));
+                assert_eq!(sent.matches("Read file 1 version 1").count(), GROUP_SIZE);
+                r#"{"edit":1,"version":1,"spans":[{"first":11,"last":12,"lines":["// over gap"]}]}"#.into()
+            }
+            5 => {
+                assert!(sent.contains("Edit rejected"));
+                r#"{"edit":1,"version":1,"spans":[{"first":12,"last":12,"lines":["// fixed"]}],"summary":"Done"}"#.into()
+            }
+            _ => panic!("unexpected turn")
+        })
+    }).unwrap();
+    assert!(fields["proposed"]
+        .as_str()
+        .unwrap()
+        .ends_with("// row 10\n// fixed\n"));
+    assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), source);
+}
+
+#[test]
 fn overlapping_reads_preserve_the_tail_without_enabling_a_gap() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
