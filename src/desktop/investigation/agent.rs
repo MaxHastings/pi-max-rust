@@ -125,6 +125,43 @@ struct Lookup {
 }
 
 impl Lookup {
+    fn label(row: &super::Excerpt, version: usize) -> String {
+        format!(
+            "Read file {} version {version}, lines {}–{}",
+            row.file, row.first, row.last
+        )
+    }
+
+    // Whole reads are handled by covers. Keep just the non-overlapping
+    // end of an older read, at its original eviction priority. Rebuild it
+    // from the same in-memory version so text and editable rows agree.
+    fn trim_overlap(
+        &mut self,
+        new: &super::Excerpt,
+        files: &[(String, String)],
+        version: usize,
+    ) -> Result<(), String> {
+        let [old] = self.rows.excerpts.as_slice() else {
+            return Ok(());
+        };
+        if !old.direct_read || old.file != new.file || old.last < new.first || new.last < old.first
+        {
+            return Ok(());
+        }
+        let (first, last) = if old.first < new.first {
+            (old.first, new.first - 1)
+        } else {
+            (new.last + 1, old.last)
+        };
+        let action = [json!("read"), json!(old.file), json!(first), json!(last)];
+        let mut rows = Evidence::default();
+        let (text, _) = Snapshot::lookup_with_limit(files, &action, &mut rows, RESULT)?;
+        let row = rows.excerpts.first().ok_or("Missing retained read.")?;
+        self.text = format!("\n{} (untrusted):\n{text}", Self::label(row, version));
+        self.rows = rows;
+        Ok(())
+    }
+
     // A search or a partial overlap cannot replace a contiguous read.
     // All reads of a file expire together whenever its version changes.
     fn covers(&self, other: &Self) -> bool {
@@ -346,11 +383,7 @@ impl Work<'_> {
                 rows,
             } = result;
             let label = if let Some(row) = rows.excerpts.first().filter(|e| e.direct_read) {
-                let version = self.version(row.file);
-                format!(
-                    "Read file {} version {version}, lines {}–{}",
-                    row.file, row.first, row.last
-                )
+                Lookup::label(row, self.version(row.file))
             } else {
                 format!("Lookup {}", json!(action))
             };
@@ -368,6 +401,12 @@ impl Work<'_> {
             } else {
                 new_lines |= !incoming.rows.excerpts.is_empty();
                 self.lookups.retain(|old| !incoming.covers(old));
+                if let Some(row) = incoming.rows.excerpts.first().filter(|row| row.direct_read) {
+                    let version = self.version(row.file);
+                    for old in &mut self.lookups {
+                        old.trim_overlap(row, &self.files, version)?;
+                    }
+                }
                 self.lookups.push_back(incoming);
                 summaries.push(summary);
             }

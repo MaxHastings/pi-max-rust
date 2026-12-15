@@ -3040,12 +3040,82 @@ fn iterative_authority_requires_current_reads_and_scope() {
 }
 
 #[test]
-fn iterative_task_drops_expired_reads_and_bounds_retries() {
+fn shifted_reads_keep_unique_lines_in_context_and_editable() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     fs::write(
         root.join("a.rs"),
         format!("fn old() {{}}\n{}", "// long line here\n".repeat(800)),
+    )
+    .unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut calls = 0;
+    let (fields, _) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            calls += 1;
+            assert!(sent.len() <= INVESTIGATION_BYTES);
+            Ok(match calls {
+                1..=11 => json!({"lookup":["read",1,calls]}).to_string(),
+                12 => {
+                    assert!(sent.contains("fn old()"));
+                    assert_eq!(sent.matches(r#"[40,"// long line here"]"#).count(), 1);
+                    STAGE.into()
+                }
+                13 => FINISH.into(),
+                _ => panic!("unexpected turn"),
+            })
+        })
+        .unwrap();
+    assert!(fields["proposed"]
+        .as_str()
+        .unwrap()
+        .starts_with("fn added()"));
+}
+
+#[test]
+fn overlapping_reads_preserve_the_tail_without_enabling_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(
+        root.join("a.rs"),
+        "// first\n// unseen\n// left\n// shared\n// tail\n",
+    )
+    .unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut calls = 0;
+    let edit = |first: usize, last: usize| {
+        json!({"edit":1,"version":0,"spans":[{"first":first,"last":last,"lines":["// changed"]}]})
+            .to_string()
+    };
+    let (fields, _) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            calls += 1;
+            Ok(match calls {
+                1 => r#"{"lookups":[["read",1,1,1],["read",1,4,5],["read",1,3,4]]}"#.into(),
+                2 => {
+                    assert_eq!(sent.matches("// shared").count(), 1);
+                    assert!(!sent.contains("// unseen"));
+                    edit(2, 2)
+                }
+                3 => {
+                    assert!(sent.contains("Edit rejected"));
+                    edit(3, 5)
+                }
+                4 => FINISH.into(),
+                _ => panic!("unexpected turn"),
+            })
+        })
+        .unwrap();
+    assert_eq!(fields["proposed"], "// first\n// unseen\n// changed\n");
+}
+
+#[test]
+fn iterative_task_drops_expired_reads_and_bounds_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(
+        root.join("a.rs"),
+        format!("fn old() {{}}\n{}", "// long line here\n".repeat(2900)),
     )
     .unwrap();
     let (mut task, prompt, scope) = iterative_task(&root, false);
@@ -3067,7 +3137,7 @@ fn iterative_task_drops_expired_reads_and_bounds_retries() {
                     assert!(sent.contains("Edit rejected"));
                     Ok(LOOK.into())
                 }
-                _ => Ok(json!({"lookup":["read",1,calls+1]}).to_string()),
+                _ => Ok(json!({"lookup":["read",1,1+(calls-2)*250]}).to_string()),
             }
         })
         .is_err());
