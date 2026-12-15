@@ -284,7 +284,11 @@ the first lookup, up to 40,000 bytes per request. The same limit applies
 when you review an explanation or clarification with those results.
 No new investigation requests start after 90 seconds. Stop reply cannot recall a request already in
 flight. Live and completed activity show the relative paths and counts of
-lines prepared for each request. Truncated results may omit files. Search
+lines prepared for each request. A crowded search shares its space across
+matching files and reports matching file numbers, counts and first line
+numbers when they fit. Qwen can narrow the same literal search to one
+file. A location without source cannot support a proposal. Only direct
+reads of current lines can extend an iterative edit. Search
 phrases and source lines stay out of this summary. Expand Latest investigation
 request to see the evidence prepared for the most recent call, including
 after a stop or failure. Delivery of an interrupted call is uncertain. Results can

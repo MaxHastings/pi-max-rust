@@ -3798,3 +3798,113 @@ fn reserved_source_and_existing_edits_share_the_same_draft_limit() {
         );
     }
 }
+
+#[test]
+fn crowded_search_finds_the_partner_without_authorizing_unseen_lines() {
+    let files = vec![
+        (
+            "first.rs".to_owned(),
+            format!(
+                "{}\n{}",
+                "token".repeat(950),
+                "token in first\n".repeat(200)
+            ),
+        ),
+        (
+            "partner.swift".to_owned(),
+            "import SwiftUI\nlet token = value\n".to_owned(),
+        ),
+    ];
+    for limit in [1500, LOOKUP_BYTES, 6000] {
+        let mut rows = Evidence::default();
+        let (result, activity) =
+            Snapshot::lookup_with_limit(&files, &[json!("find"), json!("TOKEN")], &mut rows, limit)
+                .unwrap();
+        assert!(result.contains("[1,201,1]") && result.contains("[2,1,2]"));
+        assert!(result.contains("let token = value") && !result.contains(&"token".repeat(950)));
+        assert!(result.len() <= limit + "Result truncated.\n".len());
+        assert!(activity.contains("Result truncated"));
+        assert!(rows
+            .excerpts
+            .iter()
+            .all(|row| !row.direct_read && !row.nonblank.contains(&1)));
+        assert!(rows
+            .excerpts
+            .iter()
+            .any(|row| row.file == 2 && row.nonblank.contains(&2)));
+    }
+    let mut rows = Evidence::default();
+    let (result, _) = Snapshot::lookup(
+        &files,
+        &[json!("find"), json!("token"), json!(2)],
+        &mut rows,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        "File 2 \"partner.swift\"\n[2,\"let token = value\"]\n"
+    );
+    for file in [json!(0), json!(3), json!("1")] {
+        assert!(
+            Snapshot::lookup(&files, &[json!("find"), json!("token"), file], &mut rows).is_err()
+        );
+    }
+    assert_eq!(rows.excerpts.len(), 1);
+}
+
+#[test]
+fn search_locations_without_source_do_not_count_as_inspection() {
+    let files = vec![("big.rs".to_owned(), "needle".repeat(500))];
+    let mut rows = Evidence::default();
+    let (result, _) =
+        Snapshot::lookup(&files, &[json!("find"), json!("needle")], &mut rows).unwrap();
+    assert!(result.contains("[1,1,1]") && !result.contains("needle"));
+    assert!(rows.excerpts.is_empty());
+    assert!(!rows.reusable());
+}
+
+#[test]
+fn crowded_search_maps_fit_a_group_and_expire_when_a_draft_changes() {
+    let files: Vec<_> = (1..=96)
+        .map(|n| (format!("{n}.rs"), "token\n".repeat(120)))
+        .collect();
+    let mut rows = Evidence::default();
+    let (result, _) =
+        Snapshot::lookup_with_limit(&files, &[json!("find"), json!("token")], &mut rows, 550)
+            .unwrap();
+    assert!(result.len() <= 550 + "Result truncated.\n".len());
+    assert!(result.contains("Matching files: 1 2 ") && result.contains(" 96 "));
+    assert_eq!(rows.excerpts.len(), result.matches("File ").count());
+    assert!(rows
+        .excerpts
+        .iter()
+        .all(|r| result.contains(&r.text) && !r.direct_read));
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(
+        root.join("a.rs"),
+        format!("fn old() {{}}\n// {}\n", "token".repeat(1400)),
+    )
+    .unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut replies = [
+        r#"{"lookups":[["find","token"],["read",1,1,1]]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
+        FINISH,
+    ]
+    .into_iter();
+    let (_, review) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            let action = replies.next().unwrap();
+            if action.starts_with(r#"{"edit":"#) {
+                assert!(sent.contains("[1,1,2]"));
+            }
+            if action == FINISH {
+                assert!(!sent.contains("[1,1,2]"));
+            }
+            Ok(action.into())
+        })
+        .unwrap();
+    assert!(replies.next().is_none() && review.is_some());
+}
