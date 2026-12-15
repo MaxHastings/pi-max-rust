@@ -1,13 +1,14 @@
 //! One task, one immutable disclosure scope. The working copy is in memory.
 //! Only complete edits reach review. No command or save tools.
+mod context;
 use super::{
-    draft::Draft, steering::Decision, Evidence, Pending, Reply, Snapshot, GROUP_BYTES as RESULT,
-    GROUP_SIZE,
+    draft::Draft, steering::Decision, Pending, Reply, Snapshot, GROUP_BYTES as RESULT, GROUP_SIZE,
 };
 use crate::chat::stream::Failure;
 use crate::desktop::edit::{displayable, Edit, PatchError, Review, Span, MAX_DRAFTS};
+use context::Context;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 
@@ -161,73 +162,6 @@ pub(super) struct Change {
     review: Review,
 }
 
-struct Lookup {
-    text: String,
-    rows: Evidence,
-    search: bool,
-    sent: bool,
-}
-
-impl Lookup {
-    fn label(row: &super::Excerpt, version: usize) -> String {
-        format!(
-            "Read file {} version {version}, lines {}–{}",
-            row.file, row.first, row.last
-        )
-    }
-
-    // Whole reads are handled by covers. Keep just the non-overlapping
-    // end of an older read, at its original eviction priority. Rebuild it
-    // from the same in-memory version so text and editable rows agree.
-    fn trim_overlap(
-        &mut self,
-        new: &super::Excerpt,
-        files: &[(String, String)],
-        version: usize,
-    ) -> Result<(), String> {
-        let [old] = self.rows.excerpts.as_slice() else {
-            return Ok(());
-        };
-        if !old.direct_read || old.file != new.file || old.last < new.first || new.last < old.first
-        {
-            return Ok(());
-        }
-        let (first, last) = if old.first < new.first {
-            (old.first, new.first - 1)
-        } else {
-            (new.last + 1, old.last)
-        };
-        let action = [json!("read"), json!(old.file), json!(first), json!(last)];
-        let mut rows = Evidence::default();
-        let (text, _) = Snapshot::lookup_with_limit(files, &action, &mut rows, self.text.len())?;
-        let row = rows.excerpts.first().ok_or("Missing retained read.")?;
-        self.text = format!("\n{} (untrusted):\n{text}", Self::label(row, version));
-        self.rows = rows;
-        Ok(())
-    }
-
-    // A search or a partial overlap cannot replace a contiguous read.
-    // All reads of a file expire together whenever its version changes.
-    fn covers(&self, other: &Self) -> bool {
-        if self.text == other.text {
-            return true;
-        }
-        match (
-            self.rows.excerpts.as_slice(),
-            other.rows.excerpts.as_slice(),
-        ) {
-            ([old], [new]) => {
-                old.direct_read
-                    && new.direct_read
-                    && old.file == new.file
-                    && old.first <= new.first
-                    && old.last >= new.last
-            }
-            _ => false,
-        }
-    }
-}
-
 struct Work<'a> {
     draft: &'a Draft,
     snapshot: &'a Snapshot,
@@ -236,9 +170,7 @@ struct Work<'a> {
     // An undo invalidates old versions and reads. It never grants a
     // fresh target or lets a new draft impersonate an earlier version.
     restored: BTreeMap<usize, usize>,
-    lookups: VecDeque<Lookup>,
-    notes: VecDeque<String>,
-    empty_rounds: usize,
+    context: Context,
 }
 
 impl Snapshot {
@@ -325,245 +257,6 @@ impl Work<'_> {
         })
     }
 
-    // Keep a current diff for each staged file even when earlier reads expire.
-    // Drop complete lookup results only, including their edit permissions.
-    fn prompt(
-        &mut self,
-        initial: &str,
-        turn: usize,
-        status: &str,
-        failed_start: bool,
-        time_left: Duration,
-        earlier: &[super::Excerpt],
-    ) -> Result<String, String> {
-        for change in self.changes.values() {
-            change.review.check_originals()?;
-        }
-        if turn == 1 {
-            return Ok(initial.to_owned());
-        }
-        let mut prompt = format!("{initial}\nCurrent drafts (untrusted):\n");
-        self.append_drafts(&mut prompt);
-        let next = if turn == TURNS {
-            "Include finish in the final edit, submit existing drafts or report a blocker now."
-        } else if self.empty_rounds >= 2 {
-            "Consecutive rounds returned no new source lines. Reconsider the approach. Use current evidence, try a different route or report a concrete blocker."
-        } else if failed_start {
-            "Still on the starting drafts with an unsuccessful check. Compare a concrete reported failure with those lines. Stage a supported fix or report a blocker."
-        } else if self.changes.is_empty() {
-            "No change staged yet. Use the reads above to edit a small part now if supported. Only look up specific missing facts. Omit finish while more work remains."
-        } else if self.snapshot.allow_related && self.changes.len() == 1 {
-            "Trace the requested outcome through the code that uses this change. Check for missing implementation and tests. Continue if needed before submitting."
-        } else {
-            "Inspect the staged changes above. Continue with any missing changes or submit with finish if complete."
-        };
-        let seconds = time_left.as_secs();
-        let suffix = format!("\nTask reminder (follow any later engineer guidance): {}\n{status}\nTurn {turn}/{TURNS}. About {seconds}s remain for new requests and any approved checks. {next} Return one JSON action.", json!(self.draft.goal));
-        while prompt.len() + suffix.len() + self.lookups.iter().map(|s| s.text.len()).sum::<usize>()
-            > LIMIT
-        {
-            // A broad search should not push editable code out of view
-            // while older search results are still taking up space.
-            // Leave the newest group alone, even for a repeated search.
-            let older = self.lookups.len().saturating_sub(GROUP_SIZE);
-            let expired = self
-                .lookups
-                .iter()
-                .take(older)
-                .position(|lookup| lookup.search && lookup.sent)
-                .unwrap_or(0);
-            self.lookups
-                .remove(expired)
-                .ok_or("Task context limit reached.")?;
-        }
-        // Spare space only. A reminder must never displace a current read
-        // or grant edit authority after that read expires.
-        let spare = LIMIT
-            - prompt.len()
-            - suffix.len()
-            - self.lookups.iter().map(|s| s.text.len()).sum::<usize>();
-        let mut reminders = String::new();
-        for note in self.notes.iter().rev() {
-            let line = format!(
-                "Earlier model note (untrusted, may be outdated): {}\n",
-                json!(note)
-            );
-            if reminders.len() + line.len() > spare {
-                break;
-            }
-            reminders.insert_str(0, &line);
-        }
-        // Only locations actually sent in this task. A path or range in
-        // this index cannot authorize an edit or bring back old text.
-        let mut locations = Vec::new();
-        for row in earlier.iter().rev() {
-            if !row.direct_read || self.version(row.file) != 0 {
-                continue;
-            }
-            let range = [row.file, row.first, row.last];
-            if locations.contains(&range)
-                || self
-                    .lookups
-                    .iter()
-                    .flat_map(|l| &l.rows.excerpts)
-                    .any(|current| {
-                        current.direct_read
-                            && current.file == row.file
-                            && current.first <= row.last
-                            && row.first <= current.last
-                    })
-            {
-                continue;
-            }
-            locations.push(range);
-            if locations.len() == 12 {
-                break;
-            }
-        }
-        if !locations.is_empty() {
-            let line = format!("Earlier reads now out of context [file,first,last]: {}. Locations only. Read specific lines again if still needed.\n", json!(locations));
-            if line.len() + reminders.len() <= spare {
-                reminders.push_str(&line);
-            }
-        }
-        for lookup in &self.lookups {
-            prompt.push_str(&lookup.text);
-        }
-        prompt.push_str(&reminders);
-        // Put the edit coordinates next to the next decision, after any
-        // evictions. Never take space from evidence to fit this index.
-        let index = self.edit_index();
-        if reminders.len() + index.len() <= spare {
-            prompt.push_str(&index);
-        }
-        prompt.push_str(&suffix);
-        Ok(prompt)
-    }
-
-    fn edit_index(&self) -> String {
-        let mut reads = BTreeMap::<usize, Vec<(usize, usize)>>::new();
-        for row in self.lookups.iter().flat_map(|l| &l.rows.excerpts) {
-            if row.direct_read && self.target_rejection(row.file).is_none() {
-                reads
-                    .entry(row.file)
-                    .or_default()
-                    .push((row.first, row.last));
-            }
-        }
-        if reads.is_empty() {
-            return String::new();
-        }
-        let mut index = String::from("\nCurrent edit options (inclusive lines):\n");
-        for (file, mut ranges) in reads {
-            ranges.sort_unstable();
-            index.push_str(&format!(
-                "edit {file}, version {}, ranges {}\n",
-                self.version(file),
-                json!(ranges)
-            ));
-        }
-        index
-    }
-
-    fn append_drafts(&self, prompt: &mut String) {
-        for (file, version) in &self.restored {
-            prompt.push_str(&format!(
-                "File {file} version {version} matches the original. No staged edit.\n"
-            ));
-        }
-        for (file, change) in &self.changes {
-            if *file > self.snapshot.files.len() {
-                prompt.push_str(&format!(
-                    "New source {}. No additional creation.\n",
-                    json!(self.files[file - 1].0)
-                ));
-            }
-            let diff = change.review.staged_diff();
-            // Leave room for fresh reads when several files have changed.
-            let budget = (RESULT * 2) / self.changes.len();
-            let body = if diff.len() <= budget.min(RESULT) {
-                diff
-            } else {
-                "Large diff omitted. Read the changed file."
-            };
-            prompt.push_str(&format!(
-                "File {file} version {} · {} lines\n{body}\n",
-                change.version,
-                self.files[file - 1].1.lines().count()
-            ));
-            if let Some(syntax) = change.review.parser_status() {
-                prompt.push_str(&format!("Local parser only: {}\n", json!(syntax)));
-            }
-        }
-    }
-
-    fn lookups(&mut self, actions: &[Vec<Value>]) -> Result<String, String> {
-        // One long range and four short ranges share the same ceiling.
-        // A group of searches alone uses just one page.
-        let budget = if actions.iter().any(|a| a[0] == "read") {
-            RESULT * GROUP_SIZE
-        } else {
-            RESULT
-        };
-        let results = Snapshot::lookup_group(&self.files, actions, budget)?;
-        let mut summaries = Vec::new();
-        let mut new_lines = false;
-        for (action, result) in actions.iter().zip(results) {
-            let super::LookupResult {
-                text,
-                summary,
-                rows,
-            } = result;
-            let label = if let Some(row) = rows.excerpts.first().filter(|e| e.direct_read) {
-                Lookup::label(row, self.version(row.file))
-            } else {
-                format!("Lookup {}", json!(action))
-            };
-            let text = format!("\n{label} (untrusted):\n{text}");
-            let incoming = Lookup {
-                text,
-                rows,
-                search: action[0] == "find",
-                sent: false,
-            };
-            if let Some(index) = self.lookups.iter().position(|old| old.covers(&incoming)) {
-                let repeated = self.lookups.remove(index).expect("existing lookup");
-                self.lookups.push_back(repeated);
-                summaries.push(format!("{summary} · Already in context · 0 new lines"));
-            } else {
-                new_lines |= !incoming.rows.excerpts.is_empty();
-                self.lookups.retain(|old| !incoming.covers(old));
-                if let Some(row) = incoming.rows.excerpts.first().filter(|row| row.direct_read) {
-                    let version = self.version(row.file);
-                    for old in &mut self.lookups {
-                        old.trim_overlap(row, &self.files, version)?;
-                    }
-                }
-                self.lookups.push_back(incoming);
-                summaries.push(summary);
-            }
-        }
-        self.empty_rounds = if new_lines { 0 } else { self.empty_rounds + 1 };
-        Ok(summaries.join("\n"))
-    }
-
-    // A whole lookup can expire before it fits in a request. Only record
-    // original lines that reached a completed request, once per lookup.
-    fn remember(&mut self, original: &mut Evidence) {
-        for lookup in self.lookups.iter_mut().filter(|lookup| !lookup.sent) {
-            original.excerpts.extend(
-                lookup
-                    .rows
-                    .excerpts
-                    .iter()
-                    .filter(|row| !self.changes.contains_key(&row.file))
-                    .cloned(),
-            );
-            lookup.sent = true;
-        }
-        original.completed = original.excerpts.len();
-    }
-
     fn new_target_rejection(&self) -> Option<Stage> {
         self.snapshot.check_capacity(self.changes.len() + self.restored.len() + 1)
             .err().map(|reason| Stage::Rejected(format!("Edit rejected · {reason} Keep working within the existing targets or report a blocker.")))
@@ -618,7 +311,7 @@ impl Work<'_> {
             self.files.push((path.clone(), String::new()));
         }
         self.files[file - 1].1 = review.staged_text().to_owned();
-        self.lookups.retain(|lookup| !lookup.search);
+        self.context.invalidate(file);
         let (added, removed) = review.counts();
         self.changes.insert(file, Change { version: 1, review });
         Ok(Stage::Accepted(format!(
@@ -659,10 +352,9 @@ impl Work<'_> {
             )));
         }
         let ranges: Vec<_> = self
-            .lookups
-            .iter()
-            .flat_map(|l| &l.rows.excerpts)
-            .filter(|row| row.direct_read && row.file == file)
+            .context
+            .reads()
+            .filter(|row| row.file == file)
             .map(|row| row.first..=row.last)
             .collect();
         if ranges.is_empty() {
@@ -694,9 +386,7 @@ impl Work<'_> {
             }
             Err(PatchError::Stop(message)) => return Err(message),
         };
-        self.lookups.retain(|result| {
-            !result.search && !result.rows.excerpts.iter().any(|row| row.file == file)
-        });
+        self.context.invalidate(file);
         let Some(review) = review else {
             let (_, original) = self
                 .snapshot
@@ -908,9 +598,7 @@ The engineer reserved one new source, file {number} at {}. It counts toward the 
             files,
             changes: staged,
             restored: BTreeMap::new(),
-            lookups: VecDeque::new(),
-            notes: VecDeque::new(),
-            empty_rounds: 0,
+            context: Context::default(),
         };
         let mut preview = initial.clone();
         work.append_drafts(&mut preview);
@@ -945,9 +633,7 @@ The engineer reserved one new source, file {number} at {}. It counts toward the 
             files: self.working_files(),
             changes: std::mem::take(&mut self.staged),
             restored: BTreeMap::new(),
-            lookups: VecDeque::new(),
-            notes: VecDeque::new(),
-            empty_rounds: 0,
+            context: Context::default(),
         };
         for (file, change) in &work.changes {
             work.files[*file - 1].1 = change.review.staged_text().to_owned();
@@ -983,6 +669,9 @@ The engineer reserved one new source, file {number} at {}. It counts toward the 
                 Some(hint) => format!("{status}. {hint}"),
                 None => status.clone(),
             };
+            for change in work.changes.values() {
+                change.review.check_originals()?;
+            }
             let prompt = work.prompt(
                 &format!("{base}{test_feedback}{guidance}"),
                 attempt + 1,
@@ -994,11 +683,7 @@ The engineer reserved one new source, file {number} at {}. It counts toward the 
             // A corrected edit needs the same space as the first attempt.
             // Never switch back to short lookup replies just because a
             // previous action was malformed. All replies are decoded locally.
-            let kind = if !work
-                .lookups
-                .iter()
-                .any(|lookup| lookup.rows.excerpts.iter().any(|row| row.direct_read))
-            {
+            let kind = if work.context.reads().next().is_none() {
                 Reply::Json
             } else if after_cutoff {
                 Reply::DraftAfterCutoff
@@ -1085,7 +770,7 @@ The engineer reserved one new source, file {number} at {}. It counts toward the 
             let mut update = None;
             let mut test_now = false;
             if !matches!(action, Some(Action::Lookup { .. } | Action::Lookups { .. })) {
-                work.empty_rounds = 0;
+                work.context.end_lookup_sequence();
             }
             let mut look_up = |actions: &[Vec<Value>]| -> Result<_, String> {
                 let summary = work.lookups(actions)?;
@@ -1188,10 +873,7 @@ The engineer reserved one new source, file {number} at {}. It counts toward the 
                 update.filter(|s| valid(s) && s.len() <= 200 && !s.contains(['\n', '\t']))
             {
                 activity.push_str(&format!("Qwen · {note}\n"));
-                if work.notes.len() == 3 {
-                    work.notes.pop_front();
-                }
-                work.notes.push_back(note);
+                work.context.note(note);
             }
             if finish.is_some()
                 && challenge_unchanged
