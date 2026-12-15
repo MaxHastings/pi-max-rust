@@ -2795,7 +2795,7 @@ fn iterative_task_drops_expired_reads_and_bounds_retries() {
                     assert!(sent.contains("Edit rejected"));
                     Ok(LOOK.into())
                 }
-                _ => Ok(r#"{"lookup":["read",1,2]}"#.into()),
+                _ => Ok(json!({"lookup":["read",1,calls+1]}).to_string()),
             }
         })
         .is_err());
@@ -3509,4 +3509,35 @@ fn retry_keeps_read_only_context_but_requires_a_new_grant() {
     assert!(dispatch(&json!({"op":"restrict_draft","scope":result["draftScope"],"prompt":result["prompt"],"targets":"[1,2]"})).is_err());
     dispatch(&json!({"op":"cancel"})).unwrap();
     *SESSION.lock().unwrap() = Session::default();
+}
+
+#[test]
+fn repeated_reads_do_not_crowd_out_other_current_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "// other facts\n".repeat(800)).unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, true);
+    let mut calls = 0;
+    let (_, review) = task
+        .run(&prompt, &scope, |sent, _, _| {
+            calls += 1;
+            assert!(sent.len() <= INVESTIGATION_BYTES);
+            match calls {
+                1 => Ok(LOOK.into()),
+                12 => {
+                    assert_eq!(sent.matches("Read file 2 version 0").count(), 1);
+                    assert!(sent.contains("Already in context") && sent.contains("fn old()"));
+                    Ok(STAGE.into())
+                }
+                13 => {
+                    assert!(!sent.contains("Read file 1 version 0"));
+                    Ok(FINISH.into())
+                }
+                _ => Ok(r#"{"lookup":["read",2,1]}"#.into()),
+            }
+        })
+        .unwrap();
+    assert!(review.is_some());
+    assert_eq!(task.rows.excerpts.len(), 2);
 }

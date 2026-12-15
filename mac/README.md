@@ -317,7 +317,10 @@ object before acting on it.
 Each edit replaces one or more ranges of numbered lines from current
 reads of the same file version. Search hits cannot authorize edits.
 After an edit, earlier results for that file expire. Older results can
-also expire to make room for new evidence. Only original source excerpts
+also expire to make room for new evidence. An identical lookup already
+in context moves to the end without duplicating the result. Each follow-up
+indicates how many turns have been used and whether any changes are staged.
+Only original source excerpts
 sent in completed requests can be reused for a later task.
 
 Qwen can submit a final edit with its explanation in the same response.
