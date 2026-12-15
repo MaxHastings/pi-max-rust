@@ -879,7 +879,11 @@ tests** explicitly authorizes both. Native checks the proposal and input
 digest again before launch. Changed inputs require another review.
 
 The run uses a private temporary folder with a read-only proposal copy
-and a separate writable build directory. The sandbox grants Cargo access
+and a separate writable build directory. Each proposal builds once.
+To reduce disk usage Native disables incremental compilation and debug
+info for the dev and test profiles on these copies. This leaves assertions
+enabled under Cargo’s default test profile. Build scripts that depend on
+debug info can behave differently. The sandbox grants Cargo access
 to the copy instead of the working project, with the same system tools
 and cached packages as a regular check. The source copy and build output
 stay on this Mac after exit, cancellation or failure. No automatic cleanup.

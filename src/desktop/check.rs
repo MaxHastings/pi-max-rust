@@ -213,8 +213,14 @@ impl Check {
                 suite,
                 toolchain,
                 registry,
-            } => json!({"suite":match suite { Suite::Library=>"library",Suite::Project=>"project"},
-                "command":format!("cargo {}",suite.args().join(" ")),"toolchain":toolchain,"registry":registry}),
+            } => {
+                let mut command = format!("cargo {}", suite.args().join(" "));
+                if self.proposal.is_some() {
+                    command.push_str(" · no debug info or incremental cache");
+                }
+                json!({"suite":match suite { Suite::Library=>"library",Suite::Project=>"project"},
+                "command":command,"toolchain":toolchain,"registry":registry})
+            }
             Runner::Swift => {
                 let command = if self
                     .proposal
@@ -284,6 +290,13 @@ impl Check {
                     symlink(&target, folder.join(REGISTRY))?;
                     cmd.arg("-D")
                         .arg(format!("{}={}", kind.to_uppercase(), target.display()));
+                }
+                // A proposal build is used once and never shared with
+                // later candidates. Keep test assertions and checks on.
+                if self.proposal.is_some() {
+                    cmd.env("CARGO_PROFILE_TEST_DEBUG", "0")
+                        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+                        .env("CARGO_INCREMENTAL", "0");
                 }
                 let bin = toolchain.join("bin");
                 cmd.arg("-p")
@@ -767,6 +780,16 @@ mod tests {
             reference: None,
             proposal: None,
         };
+        let mut proposal = fixture();
+        proposal.proposal = Some(proposal::Proposal {
+            id: "copy".into(),
+            targets: vec![],
+            files: Default::default(),
+        });
+        assert!(proposal.consent()["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("no debug info or incremental cache"));
         let details = fixture().consent();
         assert_eq!(
             details["command"],
