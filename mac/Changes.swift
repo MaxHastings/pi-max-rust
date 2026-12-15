@@ -213,6 +213,15 @@ struct TaskCheck: Decodable {
     let scratch: String
     let partial: Bool
     let repair: String
+    var suite: String?
+
+    // A fresh local preview can offer the same check. Don't silently
+    // turn library tests into project tests or a program into a compile.
+    var recheck: String? {
+        guard !repair.isEmpty, program == nil else { return nil }
+        if swift { return suite == "swift" ? "swift" : nil }
+        return suite == "project" ? "cargo" : nil
+    }
 
     // A manual run supersedes the earlier check for that tool, but
     // compilation alone cannot replace evidence from a standalone test.
@@ -222,7 +231,8 @@ struct TaskCheck: Decodable {
         } + manual
     }
 
-    static func manual(swift: Bool, record: String, result: [String: String], command: String?) -> TaskCheck {
+    static func manual(suite: String?, record: String, result: [String: String], command: String?) -> TaskCheck {
+        let swift = suite == "swift"
         var repair = ""
         if result["failed"] == "true", let excerpt = result["repairExcerpt"], !excerpt.isEmpty {
             let attachment = [command, result["status"], excerpt].compactMap { $0 }.joined(separator: "\n")
@@ -230,7 +240,7 @@ struct TaskCheck: Decodable {
         }
         return TaskCheck(swift: swift, program: nil, command: record, status: swift ? "Swift on a copy" : "Cargo on a copy",
                          output: result["output"] ?? "", scratch: result["scratch"] ?? "",
-                         partial: result["partial"] == "true", repair: repair)
+                         partial: result["partial"] == "true", repair: repair, suite: suite)
     }
 
     // Only offer a direct repair when the user doesn't have to choose

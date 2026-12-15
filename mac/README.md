@@ -186,15 +186,17 @@ cannot establish test coverage or app behavior.
 
 Open **Check results** to see the commands and local output for the
 reviewed drafts. If one current failure has a suggested excerpt,
-even after a manual check or an interrupted task, **Review Cargo fix**
-or **Review Swift fix** opens a preview directly from the diff. For
-a continuation without additional context or restrictions, scroll
-through the excerpt, draft names and task together. **Inspect request
-and files** shows the full prompt and sources. **Start fix** shares
-the request without running commands. Choose **Check and fix** to
-review new permissions for **Start & check**. To write your own
-feedback, choose **Request
-fix** in **Change options**. With multiple failures, choose the excerpt
+even after a manual check or an interrupted task, you can preview a fix
+directly from the diff. **Fix & recheck Cargo** and **Fix & recheck Swift**
+also preview fresh inputs for the same project tests or Swift compilation.
+Review the diagnostic and drafts before **Start & check**. Clear **Check
+and fix** to use **Start fix** without commands.
+
+Library-only tests, standalone programs and mixed drafts use **Review
+Cargo fix** or **Review Swift fix**. Choose checks explicitly in the new
+request. No earlier permission carries over. **Inspect request and files**
+shows the full prompt and sources. To add your own feedback, choose
+**Request fix** in **Change options**. With multiple failures, choose the excerpt
 in **Check results**. Inspect the task, drafts and excerpt before sending.
 The raw log is available during the open review. Saved conversations
 keep the summary, excluding the raw log.

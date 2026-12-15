@@ -394,7 +394,7 @@ impl TaskTests {
                 None => approved["command"].as_str().unwrap_or_default(),
             };
             grant.receipt = json!({
-                "swift": !grant.swift.is_empty(), "command": command, "program":program,
+                "swift": !grant.swift.is_empty(), "suite":approved["suite"], "command": command, "program":program,
                 "status": grant.status, "output": result["output"], "scratch":result["scratch"],
                 "partial": result["partial"] == "true",
                 "repair": if success || repair.is_empty() { String::new() } else {
@@ -928,6 +928,8 @@ mod tests {
         let (status, current, logs) = checks.finish(&mut fixed);
         assert_eq!(logs.len(), 2);
         assert!(logs.iter().all(|r| r["repair"] == ""));
+        assert_eq!(logs[0]["suite"], "project");
+        assert_eq!(logs[1]["suite"], "swift");
         assert!(
             current && status.matches("Exited successfully").count() == 2,
             "{status}"

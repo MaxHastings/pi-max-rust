@@ -113,7 +113,7 @@ struct CheckSheet: View {
             progress = nil
         }
         let record = completed == nil ? status : (details["command"] ?? "") + "\n" + status
-        let check = TaskCheck.manual(swift: details["suite"] == "swift", record: record, result: result, command: details["command"])
+        let check = TaskCheck.manual(suite: details["suite"], record: record, result: result, command: details["command"])
         return CheckReceipt(record: record, progress: progress, check: check,
                             succeeded: completed != nil && result["done"] == "true" && result["failed"] == "false",
                             warning: result["checkWarning"])

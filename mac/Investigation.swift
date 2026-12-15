@@ -143,6 +143,7 @@ struct InvestigationSheet: View {
         let originals: [String]
         let newSource: String
         let savedPaths: [String]?
+        let previewCheck: String?
         let back: (String) -> Void
     }
 
@@ -509,7 +510,7 @@ struct InvestigationSheet: View {
 
     private func read() { read(savedPaths: nil) }
 
-    private func read(savedPaths: [String]?) {
+    private func read(savedPaths: [String]?, previewCheck: String? = nil) {
         if projectSources || askForPaths {
             chosenPaths = Set(choices.filter { selected.contains($0[0]) }.map { $0[1] })
         }
@@ -554,6 +555,9 @@ struct InvestigationSheet: View {
             files = items
             review = result
             adding = false
+            if let previewCheck, result["iterative"] == "yes" {
+                previewTests(true, checks: previewCheck)
+            }
         }
     }
 
@@ -644,12 +648,12 @@ struct InvestigationSheet: View {
                 read()
             } else if previewSameFiles && continuing && previousScope == nil, let replacement {
                 related = replacement.paired || replacement.savedPaths != nil
-                read(savedPaths: replacement.savedPaths)
+                read(savedPaths: replacement.savedPaths, previewCheck: replacement.previewCheck)
             } else if previewSameFiles, let scope = previousScope {
                 let prior = call(["op":"task_files", "scope":scope])
                 if let problem = prior["error"] { error = problem; return }
                 related = fromSuggestion || replacement?.paired == true || prior["allowRelated"] == "yes"
-                read()
+                read(savedPaths: nil, previewCheck: replacement?.previewCheck)
             } else if (!task || discovery != nil || iterative) && saved == nil && (replacement == nil || previewProject) &&
                         history == nil && reuse == nil && output.isEmpty && !fixingTask {
                 // The composer describes the local preview. Manual selection

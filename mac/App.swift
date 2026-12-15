@@ -143,6 +143,7 @@ private struct ReviewEditor: View {
     let priorPlan: String?
     let reconsider: (InvestigationSheet.Request, String) -> Void
     @State private var replacing = false
+    @State private var repairPreview: TaskCheck?
     let fields: Fields
     let files: [Fields]
     let decide: (Bool, String?, Bool) -> Void
@@ -200,12 +201,14 @@ private struct ReviewEditor: View {
     }
 
     private func repairButton(_ check: TaskCheck) -> some View {
-        Button(check.swift ? "Review Swift fix…" : "Review Cargo fix…") {
-            if note.isEmpty { note = "Please fix the failed proposal check." }
-            checkExcerpt = check.repair
+        let suite = separateChecks ? nil : check.recheck
+        let tool = check.swift ? "Swift" : "Cargo"
+        return Button(suite == nil ? "Review \(tool) fix…" : "Fix & recheck \(tool)…") {
+            repairPreview = check
             problem = ""
             replacing = true
-        }.help("Preview the task, current drafts and this failure excerpt. Nothing is sent yet.")
+        }.help(suite == nil ? "Preview the task, drafts and failure excerpt. Nothing is sent yet." :
+            "Preview the fix and fresh local check inputs. Start & check authorizes sending and running. " + checkInputs)
     }
 
     private var checkTitle: String {
@@ -222,7 +225,7 @@ private struct ReviewEditor: View {
     @State private var section = "diff"
     @State var selectedIndex: Int
     private var paired: Bool { files.count > 1 }
-    private var fixingCheck: Bool { !checkExcerpt.isEmpty && !local }
+    private var fixingCheck: Bool { (repairPreview != nil || !checkExcerpt.isEmpty) && !local }
     private var continuingTask: Bool { fields["taskFiles"] != nil && !local }
     private var unfinishedTask: Bool {
         modelConfigured && !local && fields["interrupted"] == "yes"
@@ -322,19 +325,23 @@ private struct ReviewEditor: View {
         } else if replacing, let review = fields["review"] {
             let label = fields["proposalLabel"] ?? "previous proposal"
             let goal = fields["instruction"] ?? ""
-            let feedback = "\n\nFeedback on " + label + " (not applied)\n" + note
-            let request = note.isEmpty || goal.hasSuffix(feedback) ? goal : goal + feedback
+            let feedbackNote = repairPreview != nil && note.isEmpty ? "Please fix the failed proposal check." : note
+            let feedback = "\n\nFeedback on " + label + " (not applied)\n" + feedbackNote
+            let request = feedbackNote.isEmpty || goal.hasSuffix(feedback) ? goal : goal + feedback
             let originals = files.compactMap { $0["draftPath"] }
             InvestigationSheet(replacement: .init(review: review, paired: paired, originals: originals,
-                                                   newSource: fields["newSource"] ?? "", savedPaths: savedPaths, back: { output in
-                                   checkExcerpt = output
+                                                   newSource: fields["newSource"] ?? "", savedPaths: savedPaths,
+                                                   previewCheck: separateChecks ? nil : repairPreview?.recheck, back: { output in
+                                   // A preview isn't a correction draft. Keep only deliberate edits.
+                                   if output != repairPreview?.repair { checkExcerpt = output }
+                                   repairPreview = nil
                                    replacing = false
                                }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
-                               question: request, output: checkExcerpt, iterative: useDrafts || restartFromProject,
+                               question: request, output: repairPreview?.repair ?? checkExcerpt, iterative: useDrafts || restartFromProject,
                                previewSameFiles: useDrafts,
                                previewProject: restartFromProject,
-                               begin: { reconsider($0, note) }, related: useDrafts && paired,
+                               begin: { reconsider($0, feedbackNote) }, related: useDrafts && paired,
                                newSource: fields["newSource"] ?? "", continuing: useDrafts)
         } else if reviewingTaskFiles {
             TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
