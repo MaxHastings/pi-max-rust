@@ -515,7 +515,11 @@ A partial save can leave just the new file in place. Inspect any recovery
 notice before continuing. Checks on paths and directory identities are
 best effort against concurrent changes. Use a trusted working folder.
 
-Up to 40 requests of 40,000 bytes each can start in five minutes. Qwen
+An iterative task can start up to 40 requests of 80,000 bytes each in
+five minutes. The larger limit keeps more previously read lines available
+for edits across files. **Explain evidence** can reuse the last task
+request under a separate preview. Ordinary investigations and file
+corrections retain their smaller limits. Qwen
 can group up to four searches or reads per request. A short result leaves
 room for a longer one in the same group, regardless of request order.
 A read can request an inclusive range or continue from a starting line

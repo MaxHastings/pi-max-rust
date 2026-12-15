@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub(super) const ACTION_REPAIRS: usize = 3;
 pub(super) const TURNS: usize = 40;
 pub(super) const WINDOW: Duration = Duration::from_secs(300);
-const LIMIT: usize = super::INVESTIGATION_BYTES;
+const LIMIT: usize = super::TASK_BYTES;
 const INVALID_ACTION: &str = "Invalid action discarded";
 const OUTCOME: &str = "Checking the draft against the full task. Only one file has changed. Does the requested behavior work end to end, including callers and requested tests? Investigate and complete any missing part now. If this already suffices, finish and explain why. No extra file is required.";
 const UNCHANGED: &str = "No revision made. The starting drafts with the failed or interrupted check are byte-for-byte unchanged. Inspect the failing case against the current code. Stage a supported fix or report what prevents it. Do not claim tests passed.";

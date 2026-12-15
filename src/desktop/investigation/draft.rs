@@ -243,7 +243,7 @@ impl Pending {
             );
         }
         let rule = format!("\nEdit permission: ONLY file numbers {} may change. Other files are read-only context. If the task needs another file, report a blocker.", json!(targets));
-        if start + rule.len() + LOOKUP_RESERVE > super::INVESTIGATION_BYTES {
+        if start + rule.len() + LOOKUP_RESERVE > super::TASK_BYTES {
             return Err("Shorten the request or choose fewer files.".into());
         }
         prompt.truncate(start);
@@ -364,7 +364,7 @@ impl Pending {
             .as_mut()
             .ok_or("Preview project tests first.")?
             .approve(id, scope, prompt, self.initial.as_mut())?;
-        if prompt.len() + LOOKUP_RESERVE > super::INVESTIGATION_BYTES {
+        if prompt.len() + LOOKUP_RESERVE > super::TASK_BYTES {
             return Err("Shorten the task before testing.".into());
         }
         Ok(())

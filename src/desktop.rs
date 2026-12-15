@@ -1036,7 +1036,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Ok(json!({}));
     }
     if op == "explain" {
-        let prompt = investigation::explanation(field("evidence")?)?;
+        // A separate, fully previewed explanation can reuse the last
+        // iterative task request without performing another lookup.
+        let prompt = investigation::explanation(field("evidence")?, investigation::TASK_BYTES)?;
         state.fresh = true;
         return Ok(state.stage_preview(prompt));
     }

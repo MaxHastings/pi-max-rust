@@ -95,14 +95,21 @@ fn fresh_scope_reads_only_previous_names_and_needs_new_authorization() {
 #[test]
 fn explanation_reuses_only_the_question_and_existing_results() {
     let source="JSON lookup instructions\nQuestion: what?\nFiles: []\nLookup 1: untrusted\nQuestion: quoted text";
-    let prompt = explanation(source).unwrap();
+    let prompt = explanation(source, INVESTIGATION_BYTES).unwrap();
     assert!(!prompt.contains("JSON lookup instructions"));
     assert!(
         prompt.ends_with("Question: what?\nFiles: []\nLookup 1: untrusted\nQuestion: quoted text")
     );
-    assert_eq!(explanation(&prompt).unwrap(), prompt);
-    assert!(explanation("empty").is_err());
-    assert!(explanation(&format!("\nQuestion: {}", "x".repeat(INVESTIGATION_BYTES))).is_err());
+    assert_eq!(explanation(&prompt, INVESTIGATION_BYTES).unwrap(), prompt);
+    assert!(explanation("empty", INVESTIGATION_BYTES).is_err());
+    let large = format!("\nQuestion: {}", "x".repeat(INVESTIGATION_BYTES));
+    assert!(explanation(&large, INVESTIGATION_BYTES).is_err());
+    assert!(explanation(&large, TASK_BYTES).is_ok());
+    assert!(explanation(
+        &format!("\nQuestion: {}", "x".repeat(TASK_BYTES)),
+        TASK_BYTES
+    )
+    .is_err());
 }
 
 #[test]
@@ -748,7 +755,9 @@ fn final_investigation_keeps_the_earliest_and_latest_results_within_the_reviewed
     assert_eq!(result["activity"], live);
     let last = result["evidence"].as_str().unwrap();
     assert!(last.contains("record-01"));
-    assert!(explanation(last).unwrap().contains("record-01"));
+    assert!(explanation(last, INVESTIGATION_BYTES)
+        .unwrap()
+        .contains("record-01"));
     assert!(rows
         .clarification("follow up", "", None)
         .unwrap()
@@ -2790,6 +2799,7 @@ fn iterative_task_with_output(
     snapshot.purpose = Purpose::Task;
     snapshot.allow_related = related;
     let mut details = snapshot.preview_mode("goal", output, true).unwrap();
+    assert_eq!(details["investigationBytes"], TASK_BYTES.to_string());
     let task = Pending::new(
         snapshot,
         Evidence::default(),
@@ -3115,7 +3125,7 @@ fn iterative_task_drops_expired_reads_and_bounds_retries() {
     let root = dir.path().canonicalize().unwrap();
     fs::write(
         root.join("a.rs"),
-        format!("fn old() {{}}\n{}", "// long line here\n".repeat(2900)),
+        format!("fn old() {{}}\n{}", "// long line here\n".repeat(5200)),
     )
     .unwrap();
     let (mut task, prompt, scope) = iterative_task(&root, false);
@@ -3124,16 +3134,20 @@ fn iterative_task_drops_expired_reads_and_bounds_retries() {
     assert!(task
         .run(&prompt, &scope, |sent, _, _| {
             calls += 1;
-            assert!(sent.len() <= INVESTIGATION_BYTES);
+            assert!(sent.len() <= TASK_BYTES);
+            if calls == 13 {
+                assert!(sent.len() > INVESTIGATION_BYTES);
+                assert!(sent.contains("fn old()"));
+            }
             match calls {
                 1 => Err(Failure::Interrupted("broken stream".into())),
                 2 => Ok(r#"{"lookup":["read",1,1],"note":"Check the original function."}"#.into()),
-                13 => {
+                20 => {
                     assert!(!sent.contains("fn old()"));
                     assert!(sent.contains("Check the original function."));
                     Ok(STAGE.into())
                 }
-                14 => {
+                21 => {
                     assert!(sent.contains("Edit rejected"));
                     Ok(LOOK.into())
                 }
@@ -4732,7 +4746,7 @@ fn busy_searches_age_out_before_editable_reads_without_losing_the_latest_group()
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
-    let facts = (1..=14)
+    let facts = (1..=20)
         .map(|n| format!("// evidence-{n:02} search result\n").repeat(240))
         .collect::<String>();
     fs::write(root.join("b.rs"), facts).unwrap();
@@ -4740,20 +4754,20 @@ fn busy_searches_age_out_before_editable_reads_without_losing_the_latest_group()
     let mut turn = 0;
     let (fields, _) = task.run(&prompt, &scope, |sent, _, _| {
         turn += 1;
-        assert!(sent.len() <= INVESTIGATION_BYTES);
+        assert!(sent.len() <= TASK_BYTES);
         Ok(match turn {
             1 => LOOK.into(),
-            2..=11 => json!({"lookup":["find",format!("evidence-{:02}",turn-1)]}).to_string(),
-            12 => r#"{"lookups":[["find","evidence-11"],["find","evidence-12"],["find","evidence-13"],["find","evidence-14"]]}"#.into(),
-            13 => {
+            2..=17 => json!({"lookup":["find",format!("evidence-{:02}",turn-1)]}).to_string(),
+            18 => r#"{"lookups":[["find","evidence-17"],["find","evidence-18"],["find","evidence-19"],["find","evidence-20"]]}"#.into(),
+            19 => {
                 assert!(sent.contains("fn old()"));
                 assert!(!sent.contains("evidence-01"));
-                for n in 11..=14 {
+                for n in 17..=20 {
                     assert!(sent.contains(&format!("evidence-{n} search result")));
                 }
                 r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn kept() {}"]}]}"#.into()
             }
-            14 => FINISH.into(),
+            20 => FINISH.into(),
             _ => panic!("unexpected request"),
         })
     }).unwrap();
