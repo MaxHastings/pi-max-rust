@@ -225,7 +225,7 @@ struct CheckSheet: View {
                         Button(swiftCheck ? "Stop check" : "Stop Cargo") { stop = true }.disabled(stop)
                     } else {
                         Button("Close") { close() }
-                        if result["failed"] == "true", let output = result["excerptSource"], !output.isEmpty {
+                        if modelConfigured, result["failed"] == "true", let output = result["excerptSource"], !output.isEmpty {
                             if excerpt.isEmpty {
                                 if let diagnostic = result["firstDiagnostic"], !diagnostic.isEmpty {
                                     Text("First error available").foregroundStyle(.secondary)

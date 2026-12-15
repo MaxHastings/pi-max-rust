@@ -118,7 +118,7 @@ struct FileBrowser: View {
                     Button("Next lines") { show(page["next"] ?? "") }.disabled(page["next"] == nil)
                 }
                 HStack {
-                    if let excerpt = page["excerpt"] {
+                    if modelConfigured, let excerpt = page["excerpt"] {
                         Button("Add nearby lines to draft") { add(excerpt, [file]); dismiss() }
                             .disabled(excerpt.utf16.count > 16_000)
                             .help("Add the marked line and up to four lines on each side. Nothing is sent.")
@@ -129,8 +129,10 @@ struct FileBrowser: View {
                         error = result["error"] ?? ""
                         original = result["original"]
                     }
-                    Button("Ask to edit line " + focus) { edit(file, focus); dismiss() }
-                        .help("Prepare an edit request. Review reads the file again.")
+                    if modelConfigured {
+                        Button("Ask to edit line " + focus) { edit(file, focus); dismiss() }
+                            .help("Prepare an edit request. Review reads the file again.")
+                    }
                 }
             }
         } else {

@@ -12,6 +12,8 @@ func call(_ input: Fields) -> Fields {
     }
 }
 
+let modelConfigured = call(["op":"configuration"])["modelConfigured"] == "yes"
+
 @main struct PiMax: App {
     @NSApplicationDelegateAdaptor(ReviewQuit.self) private var quit
     private let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Pi-Max Rust Alpha"
@@ -294,7 +296,7 @@ private struct ReviewEditor: View {
                 Text(verbatim: shown["lines"] ?? "").foregroundStyle(.secondary)
             }
             if local {
-                Text("Local revision · Review and check again. Use Reconsider task for further model changes.")
+                Text(modelConfigured ? "Local revision · Review and check again. Use Reconsider task for further model changes." : "Local revision · Review and check again.")
                     .font(.callout.bold())
             }
             if let interruption = fields["interruption"] {
@@ -344,7 +346,7 @@ private struct ReviewEditor: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 62)
             }
-            Group {
+            if modelConfigured || !note.isEmpty || !checkExcerpt.isEmpty {
                 if !local && paired && (!note.isEmpty || !checkExcerpt.isEmpty) {
                     Text("A correction edits File \(second ? 2 : 1) only. Reconsidering replaces both drafts. Review and check any new proposal again.")
                         .font(.callout.bold())
@@ -353,7 +355,7 @@ private struct ReviewEditor: View {
                     TextField("What should change in this proposal?", text: $note, axis: .vertical)
                         .lineLimit(1...3).accessibilityLabel("Correction")
                         .onChange(of: note) { problem = "" }
-                    if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if modelConfigured && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button("Reconsider task…") { replacing = true }
                             .help("Investigate the task again with this feedback. Qwen can propose changes in a different file.")
                     }
@@ -435,7 +437,7 @@ private struct ReviewEditor: View {
                     if paired && !reviewedBoth { Text(second ? "Review File 1 to continue" : "Review File 2 to continue").foregroundStyle(.secondary) }
                     Button(applyTitle) { decide(true, checkWarning, keepRemaining) }
                         .disabled(paired && !reviewedBoth).buttonStyle(.borderedProminent)
-                } else if !local {
+                } else if modelConfigured && !local {
                     Group {
                         if shown["taskFiles"] != nil {
                             Button("Inspect task files…") { reviewingTaskFiles = true }
@@ -500,6 +502,7 @@ private struct ThreadViewState {
 
 private struct Workspace: View {
     @EnvironmentObject private var quit: ReviewQuit
+    @State private var latestSnapshot: (title: String, revision: String, index: Int)?
     @AppStorage("lastProject") private var lastProject = ""
     @State private var root = ""
     @State private var text = ""
@@ -612,6 +615,7 @@ private struct Workspace: View {
         hasPaused = paused["occupied"] == "yes"
         plan = call(["op": "read_plan", "root": path])
         root = path
+        refreshSavedThread()
         threadID = result["thread"] ?? ""
         threadNumber = 1
         otherThreads = [:]
@@ -628,6 +632,15 @@ private struct Workspace: View {
         canReply = false
         following = true
         error = recovery["error"] ?? paused["error"] ?? ""
+    }
+
+    private func refreshSavedThread() {
+        latestSnapshot = nil
+        let history = call(["op":"conversations", "root":root])
+        if let raw = history["titles"], let revision = history["historyRevision"],
+           let titles = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)), let title = titles.last {
+            latestSnapshot = (title, revision, titles.count - 1)
+        }
     }
 
     private func switchThread(_ target: String, snapshot: Fields = [:]) {
@@ -742,7 +755,7 @@ private struct Workspace: View {
         VStack(alignment: .leading) {
             HStack {
                 Button("View plan…") { editingPlan = PlanDraft(text: planText) }
-                Button("Build from plan") { prepare("Resume") }.disabled(dirty || directionContext.isEmpty)
+                if modelConfigured { Button("Build from plan") { prepare("Resume") }.disabled(dirty || directionContext.isEmpty) }
             }
             if plan["comparison"] != nil {
                 Button(plan["comparison"]?.contains("\n") == true ? "Compare saved files…" : "Compare saved file…") { comparingFile = true }
@@ -1303,6 +1316,58 @@ private struct Workspace: View {
         }.padding(12).background(.bar, in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Label("Pi-Max", systemImage: "square.stack.3d.up.fill").font(.title3.bold()).foregroundStyle(.tint)
+            Text("Open a project").font(.largeTitle.bold())
+            Text("Choose a folder to explore its files, set a direction or pick up saved work.").font(.title3)
+            Button("Open project…", action: choose).buttonStyle(.borderedProminent)
+                .controlSize(.large).keyboardShortcut("o")
+            Text(modelConfigured
+                 ? "Opening a folder stays local. Review each request before sharing anything with Qwen."
+                 : "Local tools only. No model is configured in this build. You can browse and edit files, save plans and run checks.")
+                .foregroundStyle(.secondary)
+            if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+        }.frame(maxWidth: 418, alignment: .leading).padding(36)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var emptyThread: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let latestSnapshot, answer.isEmpty {
+                Label("Last saved thread", systemImage: "clock").foregroundStyle(.secondary)
+                Text(verbatim: latestSnapshot.title).font(.title2.bold()).lineLimit(3)
+                Text("Reopen the saved turns and draft. Earlier checks may be stale.").foregroundStyle(.secondary)
+                Button("Open saved thread") {
+                    switchThread("new", snapshot: ["historyRevision":latestSnapshot.revision, "entry":String(latestSnapshot.index)])
+                }
+            } else if !modelConfigured {
+                Label("Local workspace", systemImage: "folder").font(.title2.bold())
+                Text("Use Find files to browse and edit, or save a direction and plan for later.")
+                Text("This build has no model configured.").foregroundStyle(.secondary)
+            } else if !answer.isEmpty {
+                Text("Review your request").font(.title2.bold())
+                Text(noObjective ? "Ask a question or choose Maintain to investigate this issue." : "Ask a question, or use Build or Maintain to turn your message into an editable task.").foregroundStyle(.secondary)
+            } else if noObjective {
+                Text("Start with Maintain").font(.title2.bold())
+                Text("Choose files for a read-only review. Qwen can suggest a repair or explain what it couldn’t confirm.")
+                Text("For a new feature, add a direction and choose Build.").foregroundStyle(.secondary)
+            } else {
+                Text("What’s next?").font(.title2.bold())
+                Text("Build suggests a next step toward your direction. Maintain looks for a problem in files you choose.")
+                Text("Type a specific goal below to start from your own words.").foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: 390, alignment: .leading).padding(.horizontal, 16)
+    }
+
+    @ViewBuilder private var composerTools: some View {
+        Button("Project files…") { evidence = EvidenceSelection() }
+        if asking && !includePlan && !answer.isEmpty {
+            Button("Investigate…") { investigation = InvestigationDraft(text: answer, task: false) }
+        }
+        Button("Edit file…") { includePlan = false; target = ""; focus = ""; editingFile = true }
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
             if editingFile && !busy {
@@ -1368,7 +1433,7 @@ private struct Workspace: View {
             TextField(busy ? "Draft a follow-up while Qwen writes…" :
                         editingFile ? "Describe the change…" : asking ? "Ask about this project…" : "Answer Qwen or correct the proposal…",
                       text: $answer, axis: .vertical)
-                .lineLimit(2...6).textFieldStyle(.plain)
+                .lineLimit(3...7).textFieldStyle(.plain).font(.body)
                 .accessibilityLabel(editingFile && !busy ? "Edit request" : asking && !busy ? "Your question" : "Your reply")
             HStack {
                 if busy {
@@ -1387,11 +1452,7 @@ private struct Workspace: View {
                         Button("Remove check output") { checkOutput = "" }
                     }
                 } else {
-                    Button("Project files…") { evidence = EvidenceSelection() }
-                    if asking && !includePlan && !answer.isEmpty {
-                        Button("Investigate…") { investigation = InvestigationDraft(text: answer, task: false) }
-                    }
-                    Button("Edit file…") { includePlan = false; target = ""; focus = ""; editingFile = true }
+                    Menu("Tools") { composerTools }.fixedSize()
                 }
                 Spacer()
                 if !answer.isEmpty { Button("Clear") { answer = "" } }
@@ -1401,37 +1462,43 @@ private struct Workspace: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || (editingFile && target.isEmpty) || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12))
+        }.padding(14).background(.background, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.separator))
     }
 
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 15) {
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
                 Label("Pi-Max", systemImage: "square.stack.3d.up.fill").font(.title.bold())
                 Button("Open project…", action: choose).keyboardShortcut("o").disabled(dirty)
-                if !root.isEmpty {
-                    Text(URL(fileURLWithPath: root).lastPathComponent).font(.headline)
-                    Text(root).foregroundStyle(.secondary).font(.caption).textSelection(.enabled)
+                Group {
+                    Text(URL(fileURLWithPath: root).lastPathComponent).font(.headline).lineLimit(2)
+                    Text(root).foregroundStyle(.secondary).font(.caption).lineLimit(2).truncationMode(.middle).help(root).textSelection(.enabled)
                     Divider()
                     HStack {
                         Text("Direction").font(.headline)
                         Spacer()
-                        Button("Refine direction…", action: refine).disabled(blankDirection)
+                        if modelConfigured && !blankDirection { Button("Refine direction…", action: refine) }
                     }
                     TextEditor(text: Binding(get: { text }, set: { value in
                         if value != text { previousDirection = nil }
                         text = value
-                    })).font(.body).padding(7)
+                    })).font(.body).frame(minHeight: 92, idealHeight: 118).scrollContentBackground(.hidden).padding(8)
                         .background(.background, in: RoundedRectangle(cornerRadius: 8))
-                        .accessibilityLabel("Project direction")
+                        .overlay(alignment: .topLeading) {
+                            if text.isEmpty {
+                                Text("What are you building?").foregroundStyle(.secondary).padding(12).allowsHitTesting(false)
+                            }
+                        }.accessibilityLabel("Project direction")
                     if let goals {
                         Button { editingObjectives = true } label: {
                             Label(goals.summary, systemImage: "scope").lineLimit(2)
                         }.accessibilityLabel("Project objectives").help("Choose a focus, manage objectives or import a direction.").disabled(dirty)
                     }
                     HStack {
-                        Button("Save direction", action: save).keyboardShortcut("s")
-                            .disabled(!dirty || noObjective)
+                        if dirty {
+                            Button("Save direction", action: save).keyboardShortcut("s").disabled(noObjective)
+                        }
                         if let previousDirection {
                             Button("Undo refinement") {
                                 text = previousDirection
@@ -1441,7 +1508,9 @@ private struct Workspace: View {
                         else if !saved.isEmpty { Text("Saved").foregroundStyle(.secondary) }
                     }
                     HStack {
-                        Button("Create task…") { investigation = InvestigationDraft(text: "", task: true, iterative: true) }
+                        if modelConfigured {
+                            Button("Create task…") { investigation = InvestigationDraft(text: "", task: true, iterative: true) }
+                        }
                         Button("Cargo tests…") { reviewTests() }
                     }
                     if unfinishedSave {
@@ -1454,15 +1523,25 @@ private struct Workspace: View {
                     }
                     planSection
                 }
-                Spacer(minLength: 0)
-                Text("Open threads and drafts last until you leave this project or quit. Save selected turns in Project conversations or pause a review.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.disabled(busy || editingFile || !answer.isEmpty).padding(22).frame(width: 310).background(.bar)
+                if plan["path"] != nil && turns.contains(where: \.sessionEntry) {
+                    Button("Review session…", action: reviewSession)
+                }
+                if !turns.isEmpty || !answer.isEmpty {
+                    Text("Save turns and drafts in Project conversations before leaving.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.disabled(busy || editingFile || !answer.isEmpty).padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(width: 278).background(.bar)
+    }
+
+    private var workspace: some View {
+        HStack(spacing: 0) {
+            sidebar
             Divider()
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text(root.isEmpty ? "Conversation" : "Thread \(threadNumber)").font(.title2.bold())
-                    if !root.isEmpty {
+                    Text("Thread \(threadNumber)").font(.title2.bold())
+                    Group {
                         Button { browsing = true } label: {
                             Image(systemName: "doc.text.magnifyingglass")
                         }.accessibilityLabel("Find files").help("Find project files (⌘P)")
@@ -1477,42 +1556,47 @@ private struct Workspace: View {
                         .keyboardShortcut("n").disabled(busy || editingFile)
                     }
                     Spacer()
-                    if plan["path"] != nil && turns.contains(where: \.sessionEntry) {
-                        Button("Review session…", action: reviewSession)
-                            .help("Review decisions and checks before leaving. Choose what to save locally.")
-                            .disabled(busy)
+                    if modelConfigured {
+                        Group {
+                            Button(dirty ? "Save & Maintain" : "Maintain") { suggest("Maintain") }
+                                .buttonStyle(.borderedProminent).tint(noObjective ? .accentColor : .secondary)
+                                .disabled(dirty && noObjective)
+                                .help(answer.isEmpty ? "Review files for a read-only maintenance suggestion." : "Use your message as the issue to investigate.")
+                            if !noObjective {
+                                Button(dirty ? "Save & Build" : "Build") { suggest("Build") }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }.disabled(busy || editingFile || (!answer.isEmpty && (!asking || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
                     }
-                    Group {
-                        Button(dirty ? "Save & Maintain" : "Maintain") { suggest("Maintain") }
-                            .disabled(dirty && noObjective)
-                            .help(answer.isEmpty ? "Review files for a read-only maintenance suggestion." : "Use your message as the issue to investigate.")
-                        Button(dirty ? "Save & Build" : "Build") { suggest("Build") }
-                            .buttonStyle(.borderedProminent).disabled(noObjective)
-                    }.disabled(root.isEmpty || busy || editingFile || (!answer.isEmpty && (!asking || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if turns.isEmpty && !planText.isEmpty {
                     PlanOverview(planText: planText) { planActions }.id(root)
                 } else if turns.isEmpty {
                     Spacer()
-                    VStack(alignment: .leading, spacing: 12) {
-                        Image(systemName: "folder.badge.gearshape").font(.largeTitle).foregroundStyle(.tint)
-                        Text(root.isEmpty ? "Choose a project" : "What do you want to improve?").font(.title2.bold())
-                        Text("Ask a question with any evidence you choose. Save a direction for Build, or use Maintain with or without one.")
-                        Text("Build suggests a next step. Maintain looks for an obstacle. Review each request before sending.")
-                            .foregroundStyle(.secondary)
-                    }.frame(maxWidth: 405).padding(20)
+                    emptyThread
                     Spacer()
                 } else {
                     conversation
                 }
                 if busy && taskProgress["checkpoint"] != nil {
                     checkpoint
-                } else if !root.isEmpty {
+                } else if modelConfigured {
                     composer
+                } else if !answer.isEmpty {
+                    Text(verbatim: answer).lineLimit(3).textSelection(.enabled)
+                    Button("Clear draft") { answer = "" }
                 }
-                Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" : asking ? (includePlan ? "New question  ·  Draft and saved plan" : "New question  ·  Draft only") : "Reply includes the current conversation").foregroundStyle(.secondary).font(.caption)
-            }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if modelConfigured {
+                    Text(busy ? "Your draft stays here." : editingFile ? "Separate approval required to write" : asking ? (includePlan ? "New question  ·  Draft and saved plan" : "New question  ·  Draft only") : "Reply includes the current conversation").foregroundStyle(.secondary).font(.caption)
+                }
+            }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if root.isEmpty { welcome } else { workspace }
         }
         .onAppear {
             quit.pending = { [change = $change, restored = $restored, local = $localFile] in
@@ -1535,7 +1619,7 @@ private struct Workspace: View {
                 ObjectivesEditor(root: root, record: directionRecord, draft: goals, saved: acceptDirection)
             }
         }
-        .sheet(isPresented: $conversations) {
+        .sheet(isPresented: $conversations, onDismiss: refreshSavedThread) {
             ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map(\.retryTask), draft: answer,
                                 active: threadNumber,
                                 threads: otherThreads.sorted { $0.value.number > $1.value.number }.map { ($0.key, $0.value.number, $0.value.title) },

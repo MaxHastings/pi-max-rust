@@ -201,6 +201,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         .join("Library/Application Support")
         .join(option_env!("PI_MAX_PROFILE_NAME").unwrap_or("Pi-Max Rust Alpha"));
     let op = field("op")?;
+    let configured = !URL.trim().is_empty() && !MODEL.trim().is_empty();
+    if op == "configuration" {
+        return Ok(json!({"modelConfigured": if configured { "yes" } else { "no" }}));
+    }
     let session = || SESSION.lock().map_err(|_| "Reopen Pi-Max");
     let mut state = session()?;
     if op == "restore_thread" {
@@ -827,6 +831,12 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else if let Some(target) = &edit {
             target.check()?;
         }
+        // Validate the exact preview before consulting any credentials.
+        if !configured {
+            return Err(
+                "This build has no model configured. Local project tools remain available.".into(),
+            );
+        }
         let config = fs::read_to_string(home.join(".config/opencode/strata-remote/serve-web.sh"))
             .map_err(|_| "Cannot open local Strata configuration.")?;
         let token = key(&config).ok_or("No unique Strata key found.")?;
@@ -1149,10 +1159,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         return Ok(fields);
     }
-    let goal = board.context();
-    if URL.is_empty() || MODEL.is_empty() {
+    if !configured {
         return Err("This build has no model configured.".into());
     }
+    let goal = board.context();
     if goal.text.is_empty() || goal.revision != field("revision")? {
         return Err("Reopen the project and save your direction first.".into());
     }

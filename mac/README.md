@@ -1,7 +1,12 @@
 # Pi-Max Rust Alpha
 
-Personal macOS 26 preview. Open a folder to ask a question. Project files
-works before the first question. Review question shows the exact prompt
+On first launch, choose **Open project**. Opening the folder stays local.
+Use **Find files** (⌘P) to browse or edit. The local-only build also supports
+Direction, objectives, plans, saved conversations and Cargo checks.
+
+With a model configured, start with **Maintain** for a read-only review
+or type a question. Use **Tools** below the message to add project files,
+investigate a question or request a single edit. **Review question** shows the exact prompt
 including your draft and any saved plan you explicitly select. It does not
 include Direction, the plan, a folder listing or earlier turns automatically.
 Use Reply to continue a conversation and New question to start separately.
@@ -72,7 +77,8 @@ up to 256 turns and 2 MiB of plain text. The project archive holds up to
 256 snapshots and 16 MiB including encoding. An unreadable archive, a
 replaced folder or a concurrent update can prevent saving.
 
-Use **Open as new thread** on a saved conversation to restore its visible
+The empty workspace offers **Open saved thread** for the latest snapshot
+when there is no plan. Use **Open as new thread** on a saved conversation to restore its visible
 turns and original draft alongside your current work. The old thread keeps
 its own draft. Earlier failures and writes are historical text. They confer
 no permission, current check result or model context. Review a fresh
@@ -964,12 +970,13 @@ pending preview and must match it exactly.
 
 ## Local packaging
 
-Use a trusted PI_MAX_CHAT_URL ending in /chat/completions and PI_MAX_CHAT_MODEL
-in the build environment. PI_MAX_PROFILE_NAME optionally separates the local
+Leave PI_MAX_CHAT_URL and PI_MAX_CHAT_MODEL unset to build without a model.
+For Qwen, set both in the build environment. Use a trusted PI_MAX_CHAT_URL
+ending in /chat/completions. PI_MAX_PROFILE_NAME optionally separates the local
 directions folder for a test build. They are compiled into the app. Run
 `mac/build.sh "/absolute/new/Pi-Max Rust Alpha.app"` with Xcode command line
 tools, Rust and the locked dependencies cached. The script signs locally and
-refuses existing destinations. This personal build reads STRATA_API_KEY from
+refuses existing destinations. The model build reads STRATA_API_KEY from
 the existing ~/.config/opencode/strata-remote/serve-web.sh as plain data at
 send time. It never runs the script. The current personal endpoint uses HTTP,
 so only use it on a trusted connection with non-sensitive project information.

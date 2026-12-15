@@ -1,8 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${PI_MAX_CHAT_URL:?Set the trusted chat completions endpoint}"
-: "${PI_MAX_CHAT_MODEL:?Set the Qwen model}"
+if [[ -z "${PI_MAX_CHAT_URL:-}" && -z "${PI_MAX_CHAT_MODEL:-}" ]]; then
+    echo "Building for local use without a model." >&2
+else
+    : "${PI_MAX_CHAT_URL:?Set the trusted chat completions endpoint}"
+    : "${PI_MAX_CHAT_MODEL:?Set the Qwen model}"
+fi
 app="${1:?Specify a new absolute path ending in .app}"
 [[ "$app" = /*.app && ! -e "$app" && ! -L "$app" ]] || exit 1
 export MACOSX_DEPLOYMENT_TARGET=26.0

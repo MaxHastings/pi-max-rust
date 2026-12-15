@@ -223,7 +223,7 @@ struct ConversationLibrary: View {
 
     private var continueControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if savedTask != nil {
+            if modelConfigured && savedTask != nil {
                 Button("Retry saved task…") { retrying = true }.disabled(!draft.isEmpty)
                 Text("Review the original goal and file list. Saved turns and attachments are omitted.").font(.caption)
             }
@@ -236,7 +236,7 @@ struct ConversationLibrary: View {
                 Group {
                     Button("Create task…") { task = true }
                     Button("Review question", action: prepare).buttonStyle(.borderedProminent)
-                }.disabled(!draft.isEmpty || selected.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.disabled(!modelConfigured || !draft.isEmpty || selected.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if !draft.isEmpty { Text("Open as new thread to keep the current draft in its own thread.").foregroundStyle(.secondary) }
         }

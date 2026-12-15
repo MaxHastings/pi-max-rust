@@ -552,8 +552,8 @@ struct InvestigationSheet: View {
                 }
             } else {
                 if discovery && !adding {
-                    Text("Choose sources to look for a concrete problem. Qwen can recommend a task or report no finding. No edits, commands or saved direction required.")
-                    TextEditor(text: $question).font(.body).frame(height: 96).accessibilityLabel("Maintenance focus")
+                    Text("Choose files for a read-only review. Qwen can suggest a task or report no finding. No edits or commands.")
+                    TextEditor(text: $question).font(.body).frame(height: 142).accessibilityLabel("Maintenance focus")
                 } else if task && !adding {
                     Text("Describe the outcome. After reviewing the source scope, choose a suggestion or a draft you can check before applying.")
                     taskFields
@@ -567,11 +567,13 @@ struct InvestigationSheet: View {
                     Text("Keeping \(files.count) files as previously read. Review the combined scope before sharing.").bold()
                 }
                 if !adding {
-                    Text("Review source files locally or list names for Qwen to suggest a smaller set. Both start at the project root or your chosen folder and include three levels of subfolders. Leave the extension blank for common source types.")
+                    Text("Review source files locally or ask Qwen to suggest files from names and sizes. Leave both filters blank to start at the project root and include three levels of subfolders.")
                 }
-                Text("For a direct read, enter a folder and extension. Read locally skips subfolders. Use . for the project root.")
-                Text("Direct reads and suggestions allow 12 files and 512 KiB total. All options skip hidden files and links.").foregroundStyle(.secondary)
                 folderFields
+                if adding || !folder.isEmpty || !suffix.isEmpty {
+                    Text("For a direct read, enter a folder and extension. Use . for the project root. Read locally skips subfolders.")
+                }
+                Text("Hidden files and links are skipped. Direct reads and suggestions allow 12 files and 512 KiB total.").foregroundStyle(.secondary)
                 if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
                 Spacer()
                 HStack {
@@ -585,8 +587,10 @@ struct InvestigationSheet: View {
                     Spacer()
                     Button("Cancel") { forget(); dismiss() }
                     if adding { Button("Back to review") { adding = false; error = "" } }
-                    Button("Read locally", action: read)
-                        .disabled(folder.isEmpty || suffix.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if adding || !folder.isEmpty || !suffix.isEmpty {
+                        Button("Read locally", action: read)
+                            .disabled(folder.isEmpty || suffix.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
             }
         }.padding(22).frame(width: 735, height: review["iterative"] == "yes" ? 655 : output.isEmpty && review["draftScope"] == nil ? 510 : 590).disabled(reading).interactiveDismissDisabled()
