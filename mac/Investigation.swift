@@ -16,6 +16,8 @@ struct InvestigationDraft: Identifiable {
     var discovery: Discovery?
     var priorObjective: String?
     var fromSuggestion = false
+    var previewSameFiles = false
+    var previewProject = false
     var saved: InvestigationSheet.Saved?
     var fixingTask = false
 }
@@ -23,9 +25,31 @@ struct InvestigationDraft: Identifiable {
 struct SnapshotPreview: View {
     let files: [[String]]
     let prompt: String
+    var goal: String?
     @State private var selection = -1
+    @State private var inspecting = false
 
     var body: some View {
+        if let goal {
+            HStack {
+                Text(inspecting ? "Request and source files" : "Your request").font(.headline)
+                Spacer()
+                Button(inspecting ? "Show goal" : "Inspect request and files") { inspecting.toggle() }
+            }
+            if inspecting {
+                inputs
+            } else {
+                ScrollView {
+                    Text(verbatim: goal).font(.body).lineSpacing(3).padding(12).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.background(.background, in: RoundedRectangle(cornerRadius: 8))
+            }
+        } else {
+            inputs
+        }
+    }
+
+    private var inputs: some View {
         HStack(alignment: .top, spacing: 12) {
             List(selection: $selection) {
                 Text("First request").tag(-1)
@@ -140,6 +164,8 @@ struct InvestigationSheet: View {
     var discovery: Discovery?
     var fromSuggestion = false
     var namesOnly: (focus: String, open: () -> Void)?
+    var previewSameFiles = false
+    var previewProject = false
     struct Request {
         let prompt: String
         let scope: String
@@ -179,6 +205,10 @@ struct InvestigationSheet: View {
     @State private var pathFilter = ""
     @State private var selected = Set<String>()
     @State private var suggesting = false
+    @State private var opened = false
+    @State private var projectSources = false
+    @State private var chosenPaths: Set<String>?
+    @State private var askForPaths = false
 
     private func listNames(local: Bool, expanding id: String? = nil) {
         let input = ["op":id == nil ? "list_sources" : "expand_sources", "catalog":id ?? "", "replaceReview":replacement?.review ?? "", "local":local ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
@@ -189,6 +219,7 @@ struct InvestigationSheet: View {
             reading = false
             if let problem = result["error"] {
                 if id != nil { forget() }
+                projectSources = false
                 error = problem
             } else {
                 if local {
@@ -200,6 +231,25 @@ struct InvestigationSheet: View {
                         return
                     }
                     choices = rows
+                    if projectSources {
+                        let fits = rows.count <= (Int(result["maxFiles"] ?? "") ?? 0) &&
+                            rows.reduce(0, { $0 + (Int($1[2]) ?? 0) }) <= (Int(result["maxBytes"] ?? "") ?? 0)
+                        if let chosenPaths {
+                            selected = Set(rows.filter { chosenPaths.contains($0[1]) }.map { $0[0] })
+                        } else if previewProject && fits {
+                            selected = Set(rows.map { $0[0] })
+                            catalog = result
+                            read()
+                            return
+                        } else if previewProject {
+                            // A larger project needs separate approval to share
+                            // names and sizes. No source content goes with it.
+                            forget()
+                            askForPaths = true
+                            listNames(local: false)
+                            return
+                        }
+                    }
                     if continuing, let replacement, previousScope == nil {
                         selected = Set(rows.filter { replacement.originals.contains($0[1]) }.map { $0[0] })
                     }
@@ -226,6 +276,7 @@ struct InvestigationSheet: View {
             choices = rows
             selected = Set(rows.map { $0[0] })
             catalog["reason"] = reply["reason"]
+            if askForPaths { read() }
         }
     }
 
@@ -254,18 +305,39 @@ struct InvestigationSheet: View {
                 Text(planRevision == nil
                     ? "One request with the goal, relative names and sizes. No attached files, check output or plan."
                     : "One request with the goal, relative names, sizes and saved plan. Check for private information. No attached files or check output.").bold()
+                if askForPaths {
+                    Text("This project exceeds the local preview limit. Let Qwen choose up to 12 of these files from their names. Native will preview its selection locally before you decide whether to share contents.")
+                }
                 ScrollView {
                     Text(verbatim: prompt).font(.callout.monospaced()).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
                 if local {
-                    Text("Choose a source scope").font(.title2.bold())
+                    if projectSources {
+                        Text(title).font(.title2.bold())
+                        TextEditor(text: $question).font(.body).frame(height: 100)
+                            .accessibilityLabel(discovery.map { $0 == .build ? "Build focus" : "Maintenance focus" } ?? "Task description")
+                            .padding(6).background(.background, in: RoundedRectangle(cornerRadius: 8))
+                        if discovery != nil {
+                            Text("Qwen can recommend a task or report no finding. No edits or commands.")
+                        } else {
+                            Toggle("Allow a second file in the draft", isOn: $related)
+                        }
+                        if priorPlan != nil {
+                            Toggle("Include the saved plan", isOn: $includePlan)
+                        }
+                        Divider()
+                        Text(verbatim: root).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        Text("Preview selected files locally. Nothing is shared until you approve the next screen.")
+                    } else {
+                        Text("Choose a source scope").font(.title2.bold())
+                    }
                     if continuing, let replacement, previousScope == nil {
                         Text(verbatim: "Include existing draft files. Other inputs are read-only.\n" + replacement.originals.filter { $0 != replacement.newSource }.joined(separator: "\n"))
                     } else if catalog["reason"] != nil {
                         Text("Your selections are still checked. Add or remove files before reading locally. Only names, sizes and the reviewed request have been sent.")
-                    } else {
+                    } else if !projectSources {
                         Text("Nothing sent. Select only files Qwen may search. Review their contents locally before deciding what to share.")
                     }
                     HStack {
@@ -273,9 +345,11 @@ struct InvestigationSheet: View {
                         if !pathFilter.isEmpty {
                             Button("Show all") { pathFilter = "" }
                         }
-                        Button(pathFilter.isEmpty ? "Select all" : "Select matches") {
-                            selected.formUnion(matches)
-                        }.disabled(matches.isEmpty)
+                        Button(pathFilter.isEmpty ? "Select all" : "Only matches") { selected = matches }
+                            .disabled(matches.isEmpty)
+                        if !pathFilter.isEmpty {
+                            Button("Add matches") { selected.formUnion(matches) }.disabled(matches.isEmpty || matches.isSubset(of: selected))
+                        }
                         Button("Clear selection") { selected.removeAll() }.disabled(selected.isEmpty)
                     }
                     HStack {
@@ -310,23 +384,31 @@ struct InvestigationSheet: View {
             }
             if !suggesting {
                 HStack {
-                    Button("Back", action: forget)
+                    Button(projectSources ? "More options…" : "Back") {
+                        projectSources = false
+                        forget()
+                    }
                     if !local && !choices.isEmpty {
                         Button("Choose from full list…") { listNames(local: true, expanding: id) }
                     }
                     Spacer()
                     leaveReview
                     if choices.isEmpty, let prompt = catalog["prompt"] {
-                        Button(planRevision == nil ? "Send names and goal" : "Send names, goal and plan") { suggest(prompt, id) }.buttonStyle(.borderedProminent)
+                        Button(askForPaths ? "Send names and preview selection" : planRevision == nil ? "Send names and goal" : "Send names, goal and plan") { suggest(prompt, id) }.buttonStyle(.borderedProminent)
                     } else {
-                        Button("Read selected locally") { read() }.disabled(selected.isEmpty || overLimit).buttonStyle(.borderedProminent)
+                        Button(projectSources ? (selected.count == 1 ? "Preview 1 file locally" : "Preview \(selected.count) files locally") : "Read selected locally") { read() }
+                            .disabled(selected.isEmpty || overLimit || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .buttonStyle(.borderedProminent)
                     }
                 }
             }
-        }.padding(22).frame(width: 735, height: 510).disabled(reading).interactiveDismissDisabled()
+        }.padding(22).frame(width: 735, height: projectSources ? 595 : 510).disabled(reading).interactiveDismissDisabled()
     }
 
     private func read() {
+        if projectSources || askForPaths {
+            chosenPaths = Set(choices.filter { selected.contains($0[0]) }.map { $0[1] })
+        }
         let fresh = catalog["scope"] == nil ? "originals" : "selected"
         let resume = continuing ? (previousScope == nil ? fresh : "yes") : "no"
         var input = ["op":"snapshot", "continueDraft":resume, "iterative":iterative ? "yes" : "no", "replaceReview":replacement?.review ?? "", "related":related ? "yes" : "no", "carry":carry ? (previousScope ?? "") : "", "refresh": files.isEmpty ? (previousScope ?? "") : "", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question, "output":output,
@@ -364,6 +446,8 @@ struct InvestigationSheet: View {
     }
 
     private func clearCatalog() {
+        projectSources = false
+        askForPaths = false
         catalog = [:]
         choices = []
         pathFilter = ""
@@ -435,7 +519,28 @@ struct InvestigationSheet: View {
     }
 
     var body: some View {
-        if let id = catalog["scope"] {
+        content.onAppear {
+            guard !opened else { return }
+            opened = true
+            if previewSameFiles && previousScope != nil {
+                related = true
+                read()
+            } else if task && (discovery != nil || iterative) && saved == nil && replacement == nil &&
+                        history == nil && reuse == nil && output.isEmpty && !fixingTask {
+                // The composer describes the local preview. Manual selection
+                // always lists names only until the engineer chooses files.
+                related = discovery == nil
+                projectSources = true
+                listNames(local: true)
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if reading && files.isEmpty {
+            ProgressView("Preparing local preview…")
+                .padding(40).frame(width: 480).interactiveDismissDisabled()
+        } else if let id = catalog["scope"] {
             sourceNames(id)
         } else if let reuse = previousScope, files.isEmpty {
             if let prompt = review["prompt"] {
@@ -494,7 +599,7 @@ struct InvestigationSheet: View {
                         restricted = result["restricted"] == "yes"
                         if restricted { iterative = true }
                         priorNames = result["names"] ?? ""
-                        error = result["error"] ?? ""
+                        if let problem = result["error"] { error = problem }
                     }
             }
         } else {
@@ -518,7 +623,9 @@ struct InvestigationSheet: View {
         if fixingTask { return "Request a fix" }
         if let discovery { return "\(discovery.rawValue) · Read-only investigation" }
         if let saved { return saved.task.isSuggestion ? "Review suggested task" : "Retry task" }
+        if continuing { return "Continue from drafts" }
         if replacement != nil { return "Reconsider task" }
+        if task && review["iterative"] == "yes" { return "Review task" }
         return task ? "Create task" : "Investigate"
     }
 
@@ -543,7 +650,8 @@ struct InvestigationSheet: View {
             if !adding, let prompt = review["prompt"], let scope = review["scope"] {
                 Text(verbatim: (review["model"] ?? "") + " · " + (review["url"] ?? "")).textSelection(.enabled)
                 if history != nil { Text("Selected historical turns are included in each request.").bold() }
-                Text("Allow Qwen to search and read all listed files in this snapshot. File names, matching declarations, question, attached check output and requested lines can be sent automatically, including private data. Inspect the files first.").bold()
+                let count = Int(review["sourceCount"] ?? "") ?? files.count
+                Text("Qwen can read \(count == 1 ? "1 file" : "\(count) files"). Your request, attachments, names, matching declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
                 let requests = review["requests"] ?? "0"
                 let budget = (Int(review["investigationBytes"] ?? "") ?? 0).formatted()
                 let working = review["iterative"] == "yes"
@@ -551,7 +659,8 @@ struct InvestigationSheet: View {
                     let seconds = review["seconds"] ?? "0"
                     let repairs = review["actionRepairs"] ?? "0"
                     let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
-                    Text("Qwen can search, read and revise \(targets) in memory. Qwen can group four lookups per step. Each request can include earlier results, drafts, diffs and local parser feedback. Native can retry isolated invalid actions up to \(repairs) times total. Two invalid actions in a row stop work. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. Pause to redirect or review early. Guidance is shared in subsequent requests. No commands or writes. Interrupted drafts can reach review.")
+                    Text("Draft \(targets) in memory. No commands or writes.").bold()
+                    Text("Up to \(requests) requests of \(budget) bytes in \(seconds) seconds, including up to \(repairs) retries for invalid actions. Requests may repeat results, your guidance, drafts, diffs and parser feedback.").font(.callout)
                     if let names = review["targetNames"] {
                         HStack {
                             Text("Only these files may change in the draft").bold()
@@ -591,17 +700,25 @@ struct InvestigationSheet: View {
                 }
                 Toggle("Retry one interrupted request within these limits", isOn: $retryInterrupted)
                     .help("If the stream breaks or the server reports an internal error, Qwen may receive that same request twice. One retry total across investigation and drafts.")
-                SnapshotPreview(files: files, prompt: prompt).id(review["draftScope"])
+                SnapshotPreview(files: files, prompt: prompt,
+                                goal: history == nil && !carry && planRevision == nil && output.isEmpty && replacement == nil ? question : nil)
+                    .id(review["draftScope"])
                 HStack {
-                    if replacement == nil && saved == nil && review["resuming"] == nil {
+                    if replacement == nil && saved == nil && review["resuming"] == nil && review["canAdd"] == "yes" {
                         Button("Add folder…") {
                             folder = ""
                             suffix = ""
                             error = ""
                             adding = true
-                        }.disabled(review["canAdd"] != "yes")
+                        }
                     }
-                    Button(reuse == nil ? "Start over" : "Back to task", action: forget)
+                    Button(reuse == nil ? "Change request…" : "Back to task") {
+                        forget()
+                        if chosenPaths != nil && replacement == nil && saved == nil && reuse == nil {
+                            projectSources = true
+                            listNames(local: true)
+                        }
+                    }
                     Spacer()
                     leaveReview
                     if working, let draft = review["draftScope"] {

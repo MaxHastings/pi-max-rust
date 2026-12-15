@@ -1,6 +1,7 @@
 import SwiftUI
 
-struct CheckRequest {
+struct CheckRequest: Identifiable {
+    let id = UUID()
     let details: Fields
     let file: String?
     let originalRequest: String?
@@ -15,38 +16,6 @@ struct CheckOutcome {
     // No completion leaves prior warnings in place. A completed check
     // returns the full set of remaining failures, possibly empty.
     let warning: String?
-}
-
-struct ProposalCheck: View {
-    let review: String
-    let swiftFile: Bool
-    let canContinueTask: Bool
-    let finish: (CheckOutcome) -> Void
-    @State private var details: Fields?
-    @State private var error = ""
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        if let details {
-            CheckSheet(request: CheckRequest(details: details, file: nil, originalRequest: nil),
-                       canContinueTask: canContinueTask, finish: finish)
-        } else {
-            VStack(alignment: .leading, spacing: 15) {
-                Text(swiftFile ? "Type-check the Swift proposal" : "Test this proposal before applying").font(.title2.bold())
-                Text(swiftFile ? "Read visible .swift files in the proposed file’s folder and up to one .h file as a bridging header. One flat module, up to 512 entries and 8 MiB. No subfolders, hidden files or links. This does not build or run the app." : "For a trusted Cargo package, read Cargo.toml, Cargo.lock, optional build.rs and visible .rs and .sb files under src, tests, examples and benches into memory. Up to 512 entries and 8 MiB. Hidden files and target are skipped. Links are unsupported.")
-                Text("Review the list before creating a copy or running tests. No files are changed or sent to Qwen.")
-                if !error.isEmpty { Text(verbatim: error).foregroundStyle(.red) }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { dismiss() }
-                    Button(swiftFile ? "Read Swift inputs" : "Read Cargo inputs") {
-                        let result = call(["op":"check_preview", "proposalId":review, "suite":swiftFile ? "swift" : "recommended"])
-                        if let problem = result["error"] { error = problem } else { details = result }
-                    }.buttonStyle(.borderedProminent)
-                }
-            }.padding(24).frame(width: 520)
-        }
-    }
 }
 
 struct CheckSheet: View {

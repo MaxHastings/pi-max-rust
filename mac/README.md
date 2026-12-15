@@ -35,18 +35,31 @@ project files are outside this import.
 **Save & Build** and **Save & Maintain** save first and then show the request
 for review. Canceling the request leaves your direction saved.
 
+Build and Maintain prepare a local preview of project sources, up to 96
+files and 2 MiB, from the project root through three subfolder levels.
+To limit which files Native reads first, turn on **Choose files before
+Build or Maintain** in **Tools**. It resets when you leave the project.
+No model request runs on opening the preview. Use **Inspect request and
+files** to see the first request and snapshots. Use **Change request**
+to exclude private files, edit the focus or choose **More options**.
+
+When the source list is too large to read together, you can authorize
+Qwen to choose from names and sizes. Review that request first. Native
+previews the chosen files locally, then asks before sharing their contents.
+If the name list itself exceeds the limits, narrow the folder or extension.
+
 To work toward a specific objective, type it as a **New question** and
 choose **Build** with a direction or **Maintain** with or without one. Review
-the editable task, including your objective and Direction. This goes
-straight to source selection with **Work iteratively** selected. It skips
+the task, including your objective and Direction. **Start task** lets
+Qwen prepare an iterative draft of up to two files. You can limit editable
+files or turn off the second file under **Change request**. It skips
 the suggestion request. **Include saved plan** carries the plan selection
 into the task. Cancel leaves the original message in the composer.
 **Review question** still prepares an ordinary question without Direction.
 
 With an empty composer, **Build** looks for a next step toward Direction.
 **Maintain** looks for a concrete problem even with no saved direction.
-Both start with a read-only source investigation. Edit the focus, choose
-files and review the exact prompt and destination. **Allow and propose**
+Both start with a read-only source investigation. **Allow and propose**
 lets Qwen read and search those snapshots. It can suggest a change
 at a source line it inspected or explain why the evidence is insufficient.
 A name list or an empty search alone cannot support a conclusion. If Qwen
@@ -62,8 +75,9 @@ and request before sharing. This is another read-only investigation. Both
 suggestions remain in the thread. You can return to the first even if you
 change Direction or switch threads.
 
-Choose **Review task** on a suggestion to edit the proposed work and
-read the same files again. Reusing prior excerpts is optional and requires
+Edit a fresh suggestion directly in the thread. **Try this** reads the
+same files again locally and opens the current request for approval.
+**Back to task** opens more options. Reusing prior excerpts is optional and requires
 unchanged files. Review permissions before **Start task**. This can produce
 an in-memory draft. Approval to run checks or apply changes is separate.
 
@@ -243,7 +257,8 @@ or filter by extension if the request exceeds 16,000 bytes.
 
 Use **Review source files** to search across folders without a preliminary
 model request. Nothing is selected by default. **Filter paths** narrows
-the list locally. **Select matches** adds the visible files to your
+the list locally. **Only matches** selects just the visible files.
+**Add matches** adds the visible files to your
 selection. The total includes selected files outside the filter. Choose
 **Show all** to review them or **Clear selection** to deselect all files.
 Review the list, exclude
@@ -398,8 +413,10 @@ Only original source excerpts
 sent in completed requests can be reused for a later task.
 
 Qwen can submit a final edit with its explanation in the same response.
-This skips a separate round trip when staging succeeds and neither draft
-has a parser diagnostic. You can still pause after that edit. A rejected
+When a task permits two draft targets and only one file has changed,
+Native can use one remaining step to ask Qwen to check the full outcome,
+including callers and tests. Qwen may finish with a single change.
+You can still pause after that edit. A rejected
 edit cannot submit an older proposal. A separate finish remains available
 even when a draft has a parser warning. Review the actual diff and choose
 which checks to run.
@@ -442,7 +459,7 @@ with the unapproved drafts, including both files in a pair. The 2,400-byte
 limit includes the command and status. Review or change the objective and output.
 **Back to change** returns to the proposal without sending anything.
 Edits to the attached output, including clearing it, carry back with you.
-Choose **Read same files locally** and inspect the originals, drafts and
+Native previews the same files locally. Inspect the originals, drafts and
 first request. If you include check output, the preview also identifies
 checks that failed or were interrupted on these starting drafts. This
 record comes from Native. The excerpt is editable and other inputs
@@ -454,8 +471,10 @@ blocker within the remaining request budget. Check the result independently.
 **Restart from disk** leaves the proposed edits out. A single-file
 correction is also available through **Review correction**.
 
-For other feedback, **Reconsider task** starts from disk by default.
-Select **Use unapproved drafts** to keep the current work. Original bytes of each target must still match.
+For other feedback on a live task, **Review task fix** also starts with
+the unapproved drafts. Use **Back to task** to change that choice.
+**Reconsider task** starts from disk for other proposals. Select **Use
+unapproved drafts** to keep the current work. Original bytes of each target must still match.
 Other files may have changed. No editable ranges, check logs or prior
 approvals carry over. Sending retires the old review. A replacement needs
 its own checks and approval.
@@ -491,12 +510,14 @@ Each draft has up to five requests within the same 180 seconds from
 task start. The second can include the first diff. If either draft fails,
 neither is offered. A single-file result uses the ordinary review.
 Switch between **File 1** and **File 2** to inspect both diffs and
-the proposed files. **Check both files** prepares one input set for a
+the proposed files. The check prepares one input set for a
 separately approved check for two supported Cargo inputs or two Swift
 files in one folder.
 
-For a Rust and Swift pair, select each file to review and approve its
-own check. Each preview rechecks both originals. Cargo includes the Rust
+Qwen can suggest a first check when submitting an iterative draft.
+That suggestion cannot read check inputs, run a command or share its output.
+For a Rust and Swift pair, both check controls appear together. Each
+preview rechecks both originals. Cargo includes the Rust
 proposal only. The Swift type check includes the Swift proposal only.
 Neither verifies linking or behavior across the bridge. The plan can
 remember only the most recent input fingerprint even if both checks ran.
@@ -637,7 +658,7 @@ or a syntax error take priority on the button.
 
 ### Swift proposals
 
-Choose **Check Swift proposal** and **Read Swift inputs** to inspect
+Choose **Read Swift inputs** to inspect
 the proposed file’s folder. This supports a single flat module of visible
 .swift files with at most one visible .h file as the bridging header.
 Native reads up to 512 entries and 8 MiB of inputs. It skips hidden
@@ -661,8 +682,8 @@ runtime behavior. After applying, verify the built app independently.
 
 ### Cargo proposals
 
-For a trusted, single-package Cargo project, choose **Test proposal**
-in the change review. **Read Cargo inputs** collects Cargo.toml, Cargo.lock,
+For a trusted, single-package Cargo project, choose **Read Cargo inputs**
+in the change review. Native collects Cargo.toml, Cargo.lock,
 optional build.rs and visible .rs and .sb files under src, tests, examples
 and benches into memory. The working file stays untouched. Hidden entries
 and target are skipped. Links, deep trees, more than 512 entries or more
@@ -695,7 +716,7 @@ secrets can still appear. Review and remove private details.
 **Attach only** (or **Use excerpt** outside a live task) returns to the
 proposal and attaches the command, exit status and edited excerpt
 to the correction as untrusted evidence, separate from your instruction.
-For a live task you can still choose **Fix failed check** from there.
+For a live task you can still choose **Review task fix** from there.
 Choosing a new excerpt replaces that attachment. Expand it to inspect it
 or choose **Remove output**. Review the full request before sending.
 On a revised proposal, **Reuse last correction** restores the previous
@@ -928,7 +949,8 @@ paused review and in the transcript. Review the result before applying.
 Previous checks and approvals do not carry over.
 
 When a proposal focused on the wrong place, enter feedback in
-the review and choose **Reconsider task…**. The draft combines the
+the review and choose **Reconsider task…** or, for a live task,
+**Review task fix…** and then **Back to task**. The draft combines the
 request, the previous proposal label and your new feedback. Edit it
 before sharing. The request may already include previous feedback.
 Only the current check excerpt is attached. The prior diff, separate

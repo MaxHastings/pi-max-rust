@@ -55,6 +55,7 @@ private struct Turn: Identifiable {
     var focus = ""
     var suggestedFile: String?
     var instruction: String?
+    var editedGoal: String?
     var activity = ""
     var unsentGuidance = ""
     var shared = ""
@@ -77,19 +78,24 @@ private struct Turn: Identifiable {
         if label == "Saved turn" { return message }
         let heading = label == "Resumed review" ? "" : label + " · " + message
         let note = unsentGuidance.isEmpty ? "" : "Unsent guidance\n" + unsentGuidance
-        return [heading, activity, response, failure, note].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let task = editedGoal.map { "Edited task\n" + $0 } ?? ""
+        return [heading, activity, response, failure, note, task].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     var suggestedGoal: String? {
         guard let file = suggestedFile, let instruction else { return nil }
         let objective = reviewObjective ?? message
-        return instruction + "\n\nSuggested starting point · " + file + " line " + focus
-            + (objective.isEmpty ? "" : "\n\nOriginal objective\n" + objective)
+        let idea = instruction + "\n\nSuggested starting point · " + file + " line " + focus
+        guard !objective.isEmpty else { return idea }
+        return objective + "\n\nProposed approach\n" + idea
     }
 
     var taskToRemember: SavedTask? {
         guard var task = savedRetry?.task else { return nil }
-        if task.isSuggestion, let goal = suggestedGoal, goal.utf8.count <= 1600 { task.goal = goal }
+        if task.isSuggestion, let goal = editedGoal ?? suggestedGoal {
+            guard !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, goal.utf8.count <= 1600 else { return nil }
+            task.goal = goal
+        }
         return task
     }
 
@@ -135,11 +141,36 @@ private struct ReviewEditor: View {
     @State private var leaving = false
     private var separateChecks: Bool { fields["separateChecks"] == "yes" }
     private var swiftFile: Bool { shown["path"]?.hasSuffix(".swift") == true }
-    private var checkTitle: String {
-        if paired && !separateChecks { return "Check both files…" }
-        return swiftFile ? "Check Swift proposal…" : "Test proposal…"
+    private var requestedCheck: String? {
+        guard let suite = fields["requestedCheck"],
+              (suite == "swift" ? swiftResult : cargoResult).isEmpty else { return nil }
+        return suite
     }
-    @State private var testing = false
+
+    private func checkButton(swift: Bool) -> some View {
+        let requested = requestedCheck.flatMap { ($0 == "swift") == swift ? $0 : nil }
+        let suite = requested ?? (swift ? "swift" : "recommended")
+        return Button(swift ? "Read Swift inputs…" : "Read Cargo inputs…") {
+            let result = call(["op":"check_preview", "proposalId":fields["review"] ?? "", "suite":suite])
+            if let error = result["error"] { checkProblem = error }
+            else { testing = CheckRequest(details: result, file: nil, originalRequest: nil) }
+        }.tint(requested == nil ? nil : .accentColor)
+    }
+    @State private var testing: CheckRequest?
+
+    private var checkInputs: String {
+        var parts = [String]()
+        if let requestedCheck {
+            let name = requestedCheck == "swift" ? "Swift type-check" : requestedCheck == "project" ? "Cargo project tests" : "Cargo library tests"
+            parts.append("Qwen suggests \(name).")
+        }
+        if separateChecks || !swiftFile {
+            parts.append("Cargo reads package files, build.rs, Rust and .sb sources under src, tests, examples and benches.")
+        }
+        if separateChecks || swiftFile { parts.append("Swift reads this folder’s Swift files and bridging header.") }
+        parts.append("Local preview only, up to 8 MiB per check.")
+        return parts.joined(separator: " ")
+    }
     @State private var reviewFixAfterCheck = false
     @State private var cargoResult = ""
     @State private var swiftResult = ""
@@ -154,6 +185,7 @@ private struct ReviewEditor: View {
     @State private var reviewedBoth = false
     private var paired: Bool { fields["companion"] != nil }
     private var fixingCheck: Bool { !checkExcerpt.isEmpty && !local }
+    private var continuingTask: Bool { fields["taskFiles"] != nil && !local }
     private var shown: Fields { second ? (companion(fields) ?? [:]) : fields }
     @State private var includeFeedback = false
     @State private var includeRemoved = false
@@ -198,7 +230,7 @@ private struct ReviewEditor: View {
     var body: some View {
         content.onChange(of: quit.request) {
             if pausing != nil { return }
-            if testing || replacing || editingLocally || reviewingTaskFiles || outbound != nil {
+            if testing != nil || replacing || editingLocally || reviewingTaskFiles || outbound != nil {
                 quit.requireReview()
             } else {
                 pausing = .quit
@@ -224,9 +256,10 @@ private struct ReviewEditor: View {
                                    replacing = false
                                }),
                                root: root, task: true, reuse: fields["taskFiles"], priorPlan: priorPlan,
-                               question: request, output: checkExcerpt, iterative: fixingCheck,
+                               question: request, output: checkExcerpt, iterative: fixingCheck || continuingTask,
+                               previewSameFiles: continuingTask,
                                begin: { reconsider($0, note) }, related: fixingCheck && paired,
-                               newSource: fields["newSource"] ?? "", continuing: fixingCheck)
+                               newSource: fields["newSource"] ?? "", continuing: fixingCheck || continuingTask)
         } else if reviewingTaskFiles {
             TaskFileCorrection(input: correctionInput("task"), back: { reviewingTaskFiles = false }) {
                 revise($0, note, checkExcerpt, diffOnly, second)
@@ -357,8 +390,13 @@ private struct ReviewEditor: View {
                 }
             }.id(second).frame(maxWidth: .infinity, maxHeight: .infinity).background(.background)
             syntaxCheck
-            if separateChecks {
-                Text("Check each file separately. Cargo tests the Rust copy. The Swift check covers the Swift module. Neither links the app.").font(.caption)
+            if failure == nil { Text(checkInputs).font(.caption).foregroundStyle(.secondary) }
+            if separateChecks && failure == nil {
+                HStack {
+                    checkButton(swift: false)
+                    checkButton(swift: true)
+                    Text("Separate copies. Neither links the app.").font(.caption)
+                }
             }
             if let history = fields["history"], !history.isEmpty && completedCheck.isEmpty {
                 ScrollView {
@@ -375,7 +413,7 @@ private struct ReviewEditor: View {
             }
             if modelConfigured || !note.isEmpty || !checkExcerpt.isEmpty {
                 if !local && paired && (!note.isEmpty || !checkExcerpt.isEmpty) {
-                    Text(fixingCheck ? "Fix failed check continues both drafts. Review correction edits only the selected file." :
+                    Text(continuingTask || fixingCheck ? "Review task fix continues both drafts. Review correction edits only the selected file." :
                          "A correction edits File \(second ? 2 : 1) only. Reconsidering replaces both drafts. Review and check any new proposal again.")
                         .font(.callout.bold())
                 }
@@ -384,8 +422,8 @@ private struct ReviewEditor: View {
                         .lineLimit(1...3).accessibilityLabel("Correction")
                         .onChange(of: note) { problem = "" }
                     if modelConfigured && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button(fixingCheck ? "Fix failed check…" : "Reconsider task…") { replacing = true }
-                            .help(fixingCheck ? "Review the task, current drafts and selected diagnostic before sharing." :
+                        Button(continuingTask || fixingCheck ? "Review task fix…" : "Reconsider task…") { replacing = true }
+                            .help(continuingTask || fixingCheck ? "Preview the same files locally with your feedback. Choose whether to share the drafts." :
                                 "Investigate the task again with this feedback. Qwen can propose changes in a different file.")
                     }
                 }
@@ -458,8 +496,8 @@ private struct ReviewEditor: View {
                     }
                         .help("Restore the previous correction, including any earlier check output, to this draft. Review it for stale details before sending.")
                 }
-                if failure == nil {
-                    Button(checkTitle) { testing = true }
+                if failure == nil && !separateChecks {
+                    checkButton(swift: swiftFile)
                 }
                 Spacer()
                 if note.isEmpty && checkExcerpt.isEmpty && failure == nil {
@@ -490,19 +528,18 @@ private struct ReviewEditor: View {
                     pausing = nil
                 }
             }
-            .sheet(isPresented: $testing, onDismiss: {
+            .sheet(item: $testing, onDismiss: {
                 if reviewFixAfterCheck {
                     reviewFixAfterCheck = false
                     replacing = true
                 }
-            }) {
-                ProposalCheck(review: fields["review"] ?? "", swiftFile: swiftFile,
-                              canContinueTask: !local) { outcome in
+            }) { request in
+                CheckSheet(request: request, canContinueTask: !local) { outcome in
                     if let warning = outcome.warning { checkWarning = warning.isEmpty ? nil : warning }
                     // A launch or polling problem cannot stand in for a completed
                     // check or erase an earlier result on the same proposal.
                     if outcome.progress != nil {
-                        if swiftFile { swiftResult = outcome.record }
+                        if request.details["suite"] == "swift" { swiftResult = outcome.record }
                         else { cargoResult = outcome.record }
                         checkProblem = ""
                     } else {
@@ -515,7 +552,7 @@ private struct ReviewEditor: View {
                         problem = ""
                         reviewFixAfterCheck = outcome.reviewTaskFix
                     }
-                    testing = false
+                    testing = nil
                 }
             }
     }
@@ -619,6 +656,7 @@ private struct Workspace: View {
     @State private var conversations = false
     @State private var threadID = ""
     @State private var threadNumber = 1
+    @State private var chooseSources = false
     @State private var otherThreads: [String: ThreadViewState] = [:]
     // Match the text the engineer saved or explicitly discarded. A later
     // check or revision can change a turn without changing its ID.
@@ -665,6 +703,7 @@ private struct Workspace: View {
         refreshSavedThread()
         threadID = result["thread"] ?? ""
         threadNumber = 1
+        chooseSources = false
         otherThreads = [:]
         reviewedTurns = [:]
         keptDrafts = [:]
@@ -800,7 +839,8 @@ private struct Workspace: View {
             return
         }
         error = ""
-        investigation = InvestigationDraft(text: goal, task: true, planRevision: !answer.isEmpty && includePlan ? plan["revision"] : nil, iterative: !answer.isEmpty, discovery: answer.isEmpty ? kind : nil)
+        investigation = InvestigationDraft(text: goal, task: true, planRevision: !answer.isEmpty && includePlan ? plan["revision"] : nil,
+                                          iterative: !answer.isEmpty, discovery: answer.isEmpty ? kind : nil, previewProject: !chooseSources)
     }
 
     private func save() {
@@ -1191,6 +1231,33 @@ private struct Workspace: View {
         activeTurn = nil
     }
 
+    private func suggestedTask(_ turn: Turn, original: String) -> some View {
+        let text = Binding(get: { turns.first(where: { $0.id == turn.id })?.editedGoal ?? original }, set: { value in
+            if let i = turns.firstIndex(where: { $0.id == turn.id }) {
+                turns[i].editedGoal = value.utf8.elementsEqual(original.utf8) ? nil : value
+            }
+        })
+        let reason = (turn.instruction ?? "") + "\n\n"
+        return VStack(alignment: .leading, spacing: 9) {
+            if turn.response.hasPrefix(reason) {
+                Text(verbatim: String(turn.response.dropFirst(reason.count))).textSelection(.enabled)
+            }
+            HStack {
+                Text("Suggested task").fontWeight(.semibold)
+                if turn.editedGoal != nil {
+                    Button("Restore suggestion") { text.wrappedValue = original }.buttonStyle(.link)
+                }
+            }
+            TextField("Edit the task", text: text, axis: .vertical)
+                .lineLimit(3...8).accessibilityLabel("Suggested task").textFieldStyle(.roundedBorder)
+            if text.wrappedValue.utf8.count > 1600 {
+                Text("Shorten this task to 1,600 bytes. Currently \(text.wrappedValue.utf8.count).").foregroundStyle(.orange)
+            } else {
+                Text("Try this previews the same files locally. Review before starting.").font(.callout).foregroundStyle(.secondary)
+            }
+        }.disabled(busy || editingFile || !answer.isEmpty)
+    }
+
     private var conversation: some View {
         VStack(spacing: 10) {
             ScrollView {
@@ -1309,16 +1376,23 @@ private struct Workspace: View {
                                         Text(verbatim: turn.shared).font(.callout.monospaced()).textSelection(.enabled)
                                     }
                                 }
+                                let liveSuggestion = turn.reviewObjective != nil && turn.id == latestTask && turn.suggestedGoal != nil
                                 if let file = turn.suggestedFile, let instruction = turn.instruction {
-                                    Text(verbatim: "Suggested file · " + file + " · line " + turn.focus).textSelection(.enabled)
+                                    if liveSuggestion, let original = turn.suggestedGoal {
+                                        suggestedTask(turn, original: original)
+                                    } else {
+                                        Text(verbatim: "Suggested file · " + file + " · line " + turn.focus).textSelection(.enabled)
+                                    }
                                     let support = turn.excerpts.filter { $0.result.recommended }
                                     HStack {
-                                        if let goal = turn.suggestedGoal, turn.id == latestTask || turn.savedRetry?.task.isSuggestion == true {
-                                            Button("Review task…") {
+                                        if let goal = turn.editedGoal ?? turn.suggestedGoal, turn.id == latestTask || turn.savedRetry?.task.isSuggestion == true {
+                                            Button(liveSuggestion ? "Try this" : "Review task…") {
                                                 let current = turn.id == latestTask
                                                 investigation = InvestigationDraft(text: goal, task: true, reuse: current ? turn.taskEvidence : nil,
-                                                    planRevision: turn.taskPlan, iterative: true, fromSuggestion: true, saved: current ? nil : turn.savedRetry)
+                                                    planRevision: turn.taskPlan, iterative: true, fromSuggestion: true,
+                                                    previewSameFiles: liveSuggestion, saved: current ? nil : turn.savedRetry)
                                             }.buttonStyle(.borderedProminent)
+                                                .disabled(goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (liveSuggestion && goal.utf8.count > 1600))
                                         }
                                         if let objective = turn.reviewObjective, let saved = turn.savedRetry,
                                            let kind = Discovery(rawValue: turn.label) {
@@ -1358,9 +1432,12 @@ private struct Workspace: View {
                                 }
                                 if turn.proposalLabel != nil {
                                     ChangeTranscript(text: turn.response)
-                                } else if turn.failure.isEmpty && !turn.response.isEmpty {
+                                } else if turn.failure.isEmpty && !turn.response.isEmpty && !liveSuggestion {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
+                                    if let edited = turn.editedGoal {
+                                        DisclosureGroup("Edited task") { Text(verbatim: edited).textSelection(.enabled) }
+                                    }
                                 }
                                 if !active && turn.appliedFile == nil && turn.reviewObjective == nil {
                                     if let retry = turn.savedRetry {
@@ -1515,17 +1592,19 @@ private struct Workspace: View {
                 Text(noObjective ? "Ask a question or choose Maintain to investigate this issue." : "Ask a question, or use Build or Maintain to turn your message into an editable task.").foregroundStyle(.secondary)
             } else if noObjective {
                 Text("Start with Maintain").font(.title2.bold())
-                Text("Choose files for a read-only review. Qwen can suggest a repair or explain what it couldn’t confirm.")
+                Text("Maintain can investigate this issue and prepare a repair for review.")
                 Text("For a new feature, add a direction and choose Build.").foregroundStyle(.secondary)
             } else {
                 Text("What’s next?").font(.title2.bold())
-                Text("Build suggests a next step toward your direction. Maintain looks for a problem in files you choose.")
+                Text("Build suggests a next step toward your direction. Maintain looks for a concrete problem.")
                 Text("Type a specific goal below to start from your own words.").foregroundStyle(.secondary)
             }
         }.frame(maxWidth: 390, alignment: .leading).padding(.horizontal, 16)
     }
 
     @ViewBuilder private var composerTools: some View {
+        Toggle("Choose files before Build or Maintain", isOn: $chooseSources)
+        Divider()
         Button("Project files…") { evidence = EvidenceSelection() }
         if asking && !includePlan && !answer.isEmpty {
             Button("Investigate…") { investigation = InvestigationDraft(text: answer, task: false) }
@@ -1599,9 +1678,6 @@ private struct Workspace: View {
             if asking && !busy && !editingFile && !planText.isEmpty {
                 Toggle("Include saved plan", isOn: $includePlan)
             }
-            if asking && !busy && !editingFile && !blankDirection && !answer.isEmpty {
-                Text("Build or Maintain uses this message as the objective with Direction. Review sources before sending.").font(.caption).foregroundStyle(.secondary)
-            }
             TextField(busy ? "Draft a follow-up while Qwen writes…" :
                         editingFile ? "Describe the change…" : asking ? "Ask about this project…" : "Answer Qwen or correct the proposal…",
                       text: $answer, axis: .vertical)
@@ -1625,14 +1701,31 @@ private struct Workspace: View {
                     }
                 } else {
                     Menu("Tools") { composerTools }.fixedSize()
+                    if asking || answer.isEmpty {
+                        if !noObjective {
+                            Button(dirty ? "Save & Build" : "Build") { suggest(.build) }
+                                .disabled(!answer.isEmpty && answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .help(answer.isEmpty ? "Find a next step toward Direction." : "Build toward this message and Direction.")
+                        }
+                        Button(dirty ? "Save & Maintain" : "Maintain") { suggest(.maintain) }
+                            .disabled((dirty && noObjective) || (!answer.isEmpty && answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                            .help(answer.isEmpty ? "Look for a concrete issue." : "Use your message as the issue to investigate.")
+                    }
                 }
                 Spacer()
                 if !answer.isEmpty { Button("Clear") { answer = "" } }
-                Button(editingFile && !busy ? "Review edit request" : asking ? "Review question" : "Review reply") {
-                    prepare(editingFile ? "Edit" : asking ? "Ask" : "Reply")
+                if !busy && (editingFile || !answer.isEmpty) {
+                    Button(editingFile ? "Review edit request" : asking ? "Review question" : "Review reply") {
+                        prepare(editingFile ? "Edit" : asking ? "Ask" : "Reply")
+                    }
+                        .buttonStyle(.borderedProminent)
+                        .disabled((editingFile && target.isEmpty) || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy || (editingFile && target.isEmpty) || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if !busy && !editingFile && (asking || answer.isEmpty) {
+                Text(chooseSources ? "Build and Maintain use files you choose." :
+                    "Build and Maintain preview project sources locally · up to 96 files, 2 MiB. Change in Tools.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }.padding(14).background(.background, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.separator))
@@ -1726,18 +1819,6 @@ private struct Workspace: View {
                         .keyboardShortcut("n").disabled(busy || editingFile)
                     }
                     Spacer()
-                    if modelConfigured {
-                        Group {
-                            Button(dirty ? "Save & Maintain" : "Maintain") { suggest(.maintain) }
-                                .buttonStyle(.borderedProminent).tint(noObjective ? .accentColor : .secondary)
-                                .disabled(dirty && noObjective)
-                                .help(answer.isEmpty ? "Review files for a read-only maintenance suggestion." : "Use your message as the issue to investigate.")
-                            if !noObjective {
-                                Button(dirty ? "Save & Build" : "Build") { suggest(.build) }
-                                    .buttonStyle(.borderedProminent)
-                            }
-                        }.disabled(busy || editingFile || (!answer.isEmpty && (!asking || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
-                    }
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if turns.isEmpty && !planText.isEmpty {
@@ -1951,7 +2032,7 @@ private struct Workspace: View {
         .sheet(item: $investigation) { draft in
             let namesOnly: (String, () -> Void)? = draft.discovery == .build && draft.planRevision == nil && draft.saved == nil
                 ? (draft.text, { investigation = nil; prepare("Build") }) : nil
-            InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly) { request in
+            InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly, previewSameFiles: draft.previewSameFiles, previewProject: draft.previewProject) { request in
                 investigation = nil
                 action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
                 answer = request.question
