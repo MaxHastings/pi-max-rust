@@ -309,7 +309,14 @@ others available for reading. **Review limited request** replaces the broader
 request. The new preview lists eligible files and adds a restriction to the
 prompt. Rust enforces it on every edit, including after guidance. A reserved
 new file remains eligible. Include every staged file when continuing a draft.
-Start over to expand the list. Fresh tasks need a new review.
+Before **Start task** on a fresh request, **Change editable files**
+reopens the current selection. Filter by path to find another file.
+Selections outside the filter stay checked and count toward the total.
+Review the updated list before starting. Each revision invalidates the
+old request, even if you later select the same files. Only the existing
+snapshot is available. Start over to include other sources. Limits
+inherited from a previous task stay locked, and continuing a draft
+does not allow changing a confirmed selection.
 
 **Start task** lets Qwen alternate searches, numbered reads
 and edits to an in-memory copy. The model can revisit either draft after

@@ -46,12 +46,14 @@ private struct DraftTargets: View {
     let files: [[String]]
     @Binding var review: Fields
     @Environment(\.dismiss) private var dismiss
-    @State private var chosen: Set<Int> = []
+    @State var chosen: Set<Int>
     @State private var problem = ""
+    @State private var filter = ""
 
     private func restrict() {
         let targets = chosen.sorted().map(String.init).joined(separator: ",")
-        let result = call(["op":"restrict_draft", "scope":review["draftScope"] ?? "",
+        let operation = review["targetNumbers"] == nil ? "restrict_draft" : "replace_targets"
+        let result = call(["op":operation, "scope":review["draftScope"] ?? "",
                            "prompt":review["prompt"] ?? "", "targets":"[" + targets + "]"])
         guard result["targetNames"] != nil, result["draftScope"] != nil, result["prompt"] != nil else {
             problem = result["error"] ?? "Could not narrow this request."
@@ -69,9 +71,19 @@ private struct DraftTargets: View {
                 Text(verbatim: "Reserved new file included · " + file).bold()
             }
             if review["resuming"] == "yes" { Text("Include every file with a draft you are continuing.") }
+            let indices = 0..<min(files.count, Int(review["sourceCount"] ?? "") ?? 0)
+            let visible = indices.filter { filter.isEmpty || files[$0][0].localizedCaseInsensitiveContains(filter) }
+            HStack {
+                TextField("Filter paths", text: $filter).accessibilityLabel("Filter editable paths")
+                if !filter.isEmpty { Button("Show all") { filter = "" } }
+                Text("\(chosen.count) selected")
+                let hidden = chosen.subtracting(visible.map { $0 + 1 }).count
+                if hidden > 0 { Text("\(hidden) outside filter").bold() }
+            }
             ScrollView {
                 VStack(alignment: .leading) {
-                    ForEach(0..<min(files.count, Int(review["sourceCount"] ?? "") ?? 0), id: \.self) { i in
+                    if visible.isEmpty { Text("No matching paths.") }
+                    ForEach(visible, id: \.self) { i in
                         Toggle(isOn: Binding(get: { chosen.contains(i + 1) }, set: { on in
                             if on { chosen.insert(i + 1) } else { chosen.remove(i + 1) }
                         })) { Text(verbatim: files[i][0]) }
@@ -484,6 +496,15 @@ struct InvestigationSheet: View {
     private var investigation: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title2.bold())
+                .sheet(isPresented: $choosingTargets) {
+                    let raw = review["targetNumbers"] ?? "[]"
+                    if let numbers = try? JSONDecoder().decode([Int].self, from: Data(raw.utf8)) {
+                        DraftTargets(files: files, review: $review, chosen: Set(numbers))
+                    } else {
+                        Text("Unable to restore the selection. Start over to review the files again.").padding()
+                        Button("Back") { choosingTargets = false }.padding()
+                    }
+                }
             Text(verbatim: root).foregroundStyle(.secondary).textSelection(.enabled)
             if priorPlan != nil && review["prompt"] == nil {
                 Toggle("Include this saved plan in file suggestions and lookups", isOn: $includePlan)
@@ -503,7 +524,12 @@ struct InvestigationSheet: View {
                     let targets = review["allowRelated"] == "yes" ? "up to two files" : "one file"
                     Text("Qwen can search, read and revise \(targets) in memory. Qwen can group four lookups per step. Each request can include earlier results, drafts, diffs and local parser feedback. Native can retry isolated invalid actions up to \(repairs) times total. Two invalid actions in a row stop work. Up to \(requests) requests of \(budget) bytes each can start within \(seconds) seconds. Pause to redirect or review early. Guidance is shared in subsequent requests. No commands or writes. Interrupted drafts can reach review.")
                     if let names = review["targetNames"] {
-                        Text("Only these files may change in the draft").bold()
+                        HStack {
+                            Text("Only these files may change in the draft").bold()
+                            if review["targetNumbers"] != nil {
+                                Button("Change editable files…") { choosingTargets = true }
+                            }
+                        }
                         ScrollView {
                             Text(verbatim: names).font(.callout.monospaced()).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -512,8 +538,6 @@ struct InvestigationSheet: View {
                         HStack {
                             Text("Any listed file can be a draft target.").bold()
                             Button("Choose editable files…") { choosingTargets = true }
-                        }.sheet(isPresented: $choosingTargets) {
-                            DraftTargets(files: files, review: $review)
                         }
                     }
                     if let path = review["newSource"] {

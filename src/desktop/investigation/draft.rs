@@ -33,12 +33,22 @@ pub(in crate::desktop) struct Pending {
 
 pub(super) struct Draft {
     scope: String,
+    // Only a fresh, unsent selection can be reopened. Its prefix ends
+    // before the generated permission rule, independent of user text.
+    selection_start: Option<usize>,
     pub(super) root: PathBuf,
     pub(super) goal: String,
     pub(super) new_source: Option<(String, Edit)>,
     pub(super) targets: Option<Vec<usize>>,
     pub(super) output: String,
     pub(super) plan: String,
+}
+
+#[derive(PartialEq)]
+enum Selection {
+    Inherited,
+    Initial,
+    Replace,
 }
 
 impl Pending {
@@ -59,6 +69,7 @@ impl Pending {
             }
             Draft {
                 scope,
+                selection_start: None,
                 root,
                 goal: goal.into(),
                 new_source: None,
@@ -150,7 +161,7 @@ impl Pending {
                     .into(),
             );
         }
-        let updated = self.limit_targets(&mut prompt, scope, targets)?;
+        let updated = self.limit_targets(&mut prompt, scope, targets, Selection::Inherited)?;
         for key in ["draftScope", "prompt", "targetNames", "canAdd"] {
             details[key] = updated[key].clone();
         }
@@ -164,10 +175,16 @@ impl Pending {
         prompt: &mut String,
         scope: &str,
         selection: &str,
+        replace: bool,
     ) -> Result<Value, String> {
         let targets = serde_json::from_str(selection)
             .map_err(|_| "Choose draft targets from the current task.")?;
-        self.limit_targets(prompt, scope, targets)
+        let mode = if replace {
+            Selection::Replace
+        } else {
+            Selection::Initial
+        };
+        self.limit_targets(prompt, scope, targets, mode)
     }
 
     fn limit_targets(
@@ -175,13 +192,14 @@ impl Pending {
         prompt: &mut String,
         scope: &str,
         mut targets: Vec<usize>,
+        mode: Selection,
     ) -> Result<Value, String> {
         let invalid = "Choose draft targets from the current task.";
         if !self.iterative || !self.accepts_draft(scope) {
             return Err(invalid.into());
         }
         let draft = self.draft.as_mut().ok_or(invalid)?;
-        if draft.targets.is_some()
+        if draft.targets.is_some() != (mode == Selection::Replace)
             || targets.windows(2).any(|w| w[0] >= w[1])
             || targets
                 .iter()
@@ -189,6 +207,14 @@ impl Pending {
         {
             return Err(invalid.into());
         }
+        let start = match mode {
+            Selection::Replace => draft
+                .selection_start
+                .filter(|&n| prompt.is_char_boundary(n))
+                .ok_or(invalid)?,
+            _ => prompt.len(),
+        };
+        let chosen = json!(targets).to_string();
         let mut names: Vec<&str> = targets
             .iter()
             .map(|i| self.snapshot.files[*i - 1].0.as_str())
@@ -203,18 +229,22 @@ impl Pending {
             );
         }
         let rule = format!("\nEdit permission: ONLY file numbers {} may change. Other files are read-only context. If the task needs another file, report a blocker.", json!(targets));
-        if prompt.len() + rule.len() + LOOKUP_RESERVE > super::INVESTIGATION_BYTES {
+        if start + rule.len() + LOOKUP_RESERVE > super::INVESTIGATION_BYTES {
             return Err("Shorten the request or choose fewer files.".into());
         }
+        prompt.truncate(start);
         prompt.push_str(&rule);
         if let Some(initial) = &mut self.initial {
             initial.push_str(&rule);
         }
         draft.targets = Some(targets);
         draft.scope = format!("draft-{}", ID.fetch_add(1, Ordering::Relaxed));
-        Ok(
-            json!({"draftScope":draft.scope,"prompt":prompt,"targetNames":names.join("\n"),"canAdd":"no"}),
-        )
+        let mut result = json!({"draftScope":draft.scope,"prompt":prompt,"targetNames":names.join("\n"),"canAdd":"no"});
+        if mode != Selection::Inherited && self.staged.is_empty() && self.initial.is_none() {
+            draft.selection_start = Some(start);
+            result["targetNumbers"] = json!(chosen);
+        }
+        Ok(result)
     }
 
     pub fn accepts(&self, scope: &str) -> bool {

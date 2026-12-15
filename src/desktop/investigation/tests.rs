@@ -3419,15 +3419,44 @@ fn narrowed_task_can_read_both_files_but_only_draft_in_the_grant() {
     let (mut task, mut prompt, scope) = iterative_task(&root, true);
     let before = prompt.clone();
     for invalid in ["[0]", "[1,1]", "[3]", "[]", "[2,1]", "[\"a.rs\"]"] {
-        assert!(task.restrict_draft(&mut prompt, &scope, invalid).is_err());
+        assert!(task
+            .restrict_draft(&mut prompt, &scope, invalid, false)
+            .is_err());
         assert_eq!(prompt, before);
         assert!(task.accepts(&scope));
     }
-    let details = task.restrict_draft(&mut prompt, &scope, "[2]").unwrap();
+    let first = task
+        .restrict_draft(&mut prompt, &scope, "[1]", false)
+        .unwrap();
+    let old = first["draftScope"].as_str().unwrap();
+    let both = task
+        .restrict_draft(&mut prompt, old, "[1,2]", true)
+        .unwrap();
+    assert_eq!(both["targetNumbers"], "[1,2]");
+    assert_eq!(both["targetNames"], "a.rs\nb.rs");
+    assert!(!task.accepts(old));
+    let second = both["draftScope"].as_str().unwrap();
+    for (stale, targets) in [(old, "[1]"), (second, "[3]"), (second, "[]")] {
+        assert!(task
+            .restrict_draft(&mut prompt, stale, targets, true)
+            .is_err());
+        assert_eq!(prompt, both["prompt"]);
+        assert!(task.accepts(second));
+    }
+    let details = task
+        .restrict_draft(&mut prompt, second, "[2]", true)
+        .unwrap();
+    assert!(!task.accepts(second));
     assert_eq!(details["targetNames"], "b.rs");
+    assert_eq!(details["targetNumbers"], "[2]");
+    assert_eq!(task.retry_task().unwrap().1.targets, Some(vec![2]));
+    assert!(prompt.starts_with(&before));
+    assert_eq!(prompt.matches("Edit permission:").count(), 1);
     assert!(!task.accepts(&scope));
     let narrowed = details["draftScope"].as_str().unwrap();
-    assert!(task.restrict_draft(&mut prompt, narrowed, "[1,2]").is_err());
+    assert!(task
+        .restrict_draft(&mut prompt, narrowed, "[1,2]", false)
+        .is_err());
     let mut replies = [
         r#"{"lookups":[["read",1,1],["read",2,1]]}"#,
         r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn forbidden() {}"]}],"summary":"no"}"#,
@@ -3452,11 +3481,20 @@ fn narrowed_task_can_read_both_files_but_only_draft_in_the_grant() {
         .unwrap();
     let mut resumed = details["prompt"].as_str().unwrap().to_owned();
     assert!(fresh
-        .restrict_draft(&mut resumed, &fresh_scope, "[1]")
+        .restrict_draft(&mut resumed, &fresh_scope, "[1]", false)
         .is_err());
-    fresh
-        .restrict_draft(&mut resumed, &fresh_scope, "[2]")
+    let limited = fresh
+        .restrict_draft(&mut resumed, &fresh_scope, "[2]", false)
         .unwrap();
+    assert!(limited["targetNumbers"].is_null());
+    assert!(fresh
+        .restrict_draft(
+            &mut resumed,
+            limited["draftScope"].as_str().unwrap(),
+            "[1,2]",
+            true
+        )
+        .is_err());
     assert!(fresh.initial.unwrap().contains("ONLY file numbers [2]"));
     assert_eq!(
         fs::read_to_string(root.join("a.rs")).unwrap(),
@@ -3558,7 +3596,7 @@ fn retry_keeps_read_only_context_but_requires_a_new_grant() {
     fs::write(root.join("b.rs"), "fn target() {}\n").unwrap();
     let (mut pending, mut prompt, original) = iterative_task(&root, true);
     let grant = pending
-        .restrict_draft(&mut prompt, &original, "[2]")
+        .restrict_draft(&mut prompt, &original, "[2]", false)
         .unwrap();
     let retry = json!(pending.retry_task().unwrap().1);
     assert_eq!(retry["targets"], json!([2]));
@@ -3583,7 +3621,10 @@ fn retry_keeps_read_only_context_but_requires_a_new_grant() {
         .as_str()
         .unwrap()
         .contains("ONLY file numbers [2]"));
-    assert!(dispatch(&json!({"op":"restrict_draft","scope":result["draftScope"],"prompt":result["prompt"],"targets":"[1,2]"})).is_err());
+    assert!(result["targetNumbers"].is_null());
+    for op in ["restrict_draft", "replace_targets"] {
+        assert!(dispatch(&json!({"op":op,"scope":result["draftScope"],"prompt":result["prompt"],"targets":"[1,2]"})).is_err());
+    }
     dispatch(&json!({"op":"cancel"})).unwrap();
     *SESSION.lock().unwrap() = Session::default();
 }
@@ -3646,7 +3687,9 @@ fn prior_turn_retry_is_thread_bound_and_reopens_only_the_displayed_inputs() {
     fs::write(root.join("a.rs"), "fn context() {}").unwrap();
     fs::write(root.join("b.rs"), "fn target() {}").unwrap();
     let (mut pending, mut prompt, scope) = iterative_task(&root, true);
-    let grant = pending.restrict_draft(&mut prompt, &scope, "[2]").unwrap();
+    let grant = pending
+        .restrict_draft(&mut prompt, &scope, "[2]", false)
+        .unwrap();
     let (id, retry) = pending.retry_task().unwrap();
     let paths = json!(retry.paths).to_string();
     let (a, b) = {

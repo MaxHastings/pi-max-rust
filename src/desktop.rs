@@ -276,7 +276,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.refining = true;
         return Ok(details);
     }
-    if op == "restrict_draft" {
+    if matches!(op, "restrict_draft" | "replace_targets") {
         let Session {
             preview,
             investigation,
@@ -291,6 +291,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             prompt,
             field("scope")?,
             field("targets")?,
+            op == "replace_targets",
         );
     }
     // A replacement preview keeps the original review alive until Send.
