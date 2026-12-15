@@ -202,7 +202,7 @@ struct InvestigationSheet: View {
     private var hasSwift: Bool { files.contains { $0.first?.hasSuffix(".swift") == true } }
     private var defaultChecks: String { hasRust ? (hasSwift ? "both" : "cargo") : "swift" }
 
-    private func previewTests(_ enabled: Bool, checks: String? = nil) {
+    private func previewTests(_ enabled: Bool, checks: String? = nil, run: Bool = false) {
         testPreview = [:]
         error = ""
         showingTestInputs = false
@@ -210,7 +210,7 @@ struct InvestigationSheet: View {
         let selected = checks ?? defaultChecks
         reading = true
         Task {
-            let result = await Task.detached { call(["op":"task_test_preview", "scope":scope, "checks":selected]) }.value
+            let result = await Task.detached { call(["op":"task_test_preview", "scope":scope, "checks":selected + (run ? "+run" : "")]) }.value
             reading = false
             if let problem = result["error"] { error = problem }
             else { testPreview = result; testPreview["selected"] = selected }
@@ -239,6 +239,14 @@ struct InvestigationSheet: View {
                     Spacer()
                     Button(showingTestInputs ? "Back to request" : "Inspect inputs") {
                         showingTestInputs.toggle()
+                    }
+                }
+                if let file = tests["testProgram"] {
+                    Toggle(isOn: Binding(get: { tests["runProgram"] == "yes" }, set: {
+                        previewTests(true, checks: tests["selected"], run: $0)
+                    })) {
+                        Text(verbatim: "Run \(file) with other Swift drafts if this test changes")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Text("Two rounds on changed drafts · up to \(tests["runs"] ?? "2") sandboxed copies kept locally. Trust the project first. Qwen can receive 2,160 bytes per failed command in round one, including data outside the read list. Only Apply changes your project.")
@@ -736,7 +744,10 @@ struct InvestigationSheet: View {
     }
 
     private var reviewHeight: CGFloat {
-        if simplePreview { return (tests.isEmpty ? 425 : 510) + (continuing ? 55 : 0) + (namingSource ? 46 : 0) }
+        if simplePreview {
+            let base: CGFloat = tests.isEmpty ? 425 : 510
+            return base + (continuing ? 55 : 0) + (namingSource ? 46 : 0) + (tests["testProgram"] == nil ? 0 : 35)
+        }
         if review["iterative"] == "yes" { return 655 }
         return output.isEmpty && !fixingTask && review["draftScope"] == nil ? 510 : 590
     }
@@ -867,7 +878,12 @@ struct InvestigationSheet: View {
                             Text("Cargo can execute build scripts, dependencies and tests offline with Xcode, stable Rust and cached packages.")
                         }
                         if tests["selected"] != "cargo" {
-                            Text("Swift compiles the module and proposed test sources only. Xcode and macro helpers share the outer sandbox. No linking or running tests.")
+                            Text("Swift compiles the module and proposed tests. Xcode and macro helpers share the outer sandbox.")
+                            if tests["runProgram"] == "yes" {
+                                Text("When the named test changes, Native links only the proposed Swift objects and runs the result in a separate sandbox. This executes project and draft code.")
+                            } else {
+                                Text("No Swift linking or test execution.")
+                            }
                         }
                         Text("The listed tools run only on matching drafts. Copies can take substantial space. Stopping may leave helpers running.")
                         Text(verbatim: inputs).font(.callout.monospaced())

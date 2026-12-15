@@ -206,13 +206,20 @@ fn project(root: &Path) -> Result<(u64, u64), String> {
     Ok((meta.dev(), meta.ino()))
 }
 
-fn label(value: &str) -> Result<&'static str, String> {
+fn label(value: &str) -> Result<String, String> {
+    if let Some(file) = value.strip_prefix(CheckedInputs::TEST) {
+        if file.ends_with(".swift") && displayable(file) && evidence::check_path(file).is_ok() {
+            return Ok(value.to_owned());
+        }
+        return Err(INVALID.into());
+    }
     if value == "Swift type check" {
-        return Ok(CheckedInputs::SWIFT);
+        return Ok(CheckedInputs::SWIFT.into());
     }
     [CheckedInputs::PROJECT, "Library only", CheckedInputs::SWIFT]
         .into_iter()
         .find(|s| *s == value)
+        .map(str::to_owned)
         .ok_or_else(|| INVALID.into())
 }
 
@@ -281,11 +288,7 @@ pub(in crate::desktop) fn handle(
             interrupted: review.interrupted,
             unchanged: review.unchanged,
             local: review.local,
-            unresolved: review
-                .unresolved_checks()
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            unresolved: review.unresolved_checks().into_iter().collect(),
         };
         let encoded = serde_json::to_string(&paused).map_err(|_| INVALID)?;
         if json!({"text":encoded}).to_string().len() > LIMIT {
@@ -556,7 +559,7 @@ mod tests {
             let profile = root.join("private");
             let mut pair = draft(&root, "a").with_related(draft(&root, "b")).unwrap();
             pair.target.task_files = Some("expired grant".into());
-            pair.failed_checks.insert(CheckedInputs::PROJECT);
+            pair.failed_checks.insert(CheckedInputs::PROJECT.into());
             let second = pair.related[0].id.to_string();
             pair.select_correction(Some(&second)).unwrap();
             let _ = pair.retire("earlier attempt".into());
@@ -743,6 +746,7 @@ mod tests {
                 digest: "e".repeat(64),
                 success: false,
                 swift: false,
+                standalone: None,
                 parent_module: false,
                 library_only: false,
             },
@@ -904,6 +908,32 @@ mod tests {
     }
 
     #[test]
+    fn compilation_or_another_program_cannot_clear_a_test_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut review = draft(&root, "A.swift");
+        let check = |program: Option<&str>, success| CheckedInputs {
+            digest: "d".repeat(64),
+            swift: true,
+            library_only: false,
+            parent_module: false,
+            standalone: program.map(str::to_owned),
+            success,
+        };
+        let file = "ui/tests/First.swift";
+        review.record_task_check(check(Some(file), false));
+        let saved = review.unresolved_checks();
+        review = draft(&root, "B.swift");
+        review.prior_failures = saved.iter().map(|value| label(value).unwrap()).collect();
+        review.record_task_check(check(None, true));
+        review.record_task_check(check(Some("ui/tests/Other.swift"), true));
+        assert!(review.check_warning().unwrap().contains(file));
+        review.record_task_check(check(Some(file), true));
+        assert!(review.check_warning().is_none());
+        assert!(label("Swift test · ../Escape.swift").is_err());
+    }
+
+    #[test]
     fn local_revision_replaces_joint_approval_and_keeps_failure_reminders_across_pause() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -918,6 +948,7 @@ mod tests {
                 digest: "c".repeat(64),
                 success: false,
                 swift: false,
+                standalone: None,
                 parent_module: false,
                 library_only: true,
             },

@@ -25,7 +25,7 @@ pub(in crate::desktop) struct Pending {
     pub rows: Evidence,
     pub retry_interrupted: bool,
     pub previous: Option<std::collections::BTreeMap<String, String>>,
-    pub rechecks: std::collections::BTreeSet<&'static str>,
+    pub rechecks: std::collections::BTreeSet<String>,
     pub(super) draft: Option<Draft>,
     pub(super) iterative: bool,
     pub(super) retrying_failure: bool,
@@ -319,6 +319,8 @@ impl Pending {
             .filter(|d| self.iterative && d.scope == scope)
             .ok_or("Review an iterative task first.")?;
         let id = format!("tests-{}", ID.fetch_add(1, Ordering::Relaxed));
+        let execute = checks.ends_with("+run");
+        let checks = checks.strip_suffix("+run").unwrap_or(checks);
         let cargo = matches!(checks, "cargo" | "both");
         let swift = matches!(checks, "swift" | "both");
         let files = &self.snapshot.files;
@@ -339,6 +341,7 @@ impl Pending {
             &id,
             cargo,
             sources,
+            execute,
         )?;
         self.tests = Some(tests);
         Ok(details)

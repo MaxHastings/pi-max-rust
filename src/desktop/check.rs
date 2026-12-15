@@ -2,6 +2,7 @@
 //! arguments, inherited environment, shared target directory or fallback.
 mod proposal;
 mod reports;
+mod standalone;
 mod task;
 use super::{
     edit::{Applied, Review},
@@ -265,29 +266,8 @@ impl Check {
         } else {
             (self.root.clone(), folder.clone())
         };
-        let mut cmd = Command::new("/usr/bin/sandbox-exec");
-        let mut policy = include_str!("check.sb").to_string();
-        // Canonicalizing Cargo's unpack directory requires ancestor metadata.
-        // Paths are always parameters, never interpolated into the policy.
-        for (i, parent) in scratch
-            .ancestors()
-            .skip(1)
-            .chain(project.ancestors().skip(1))
-            .enumerate()
-        {
-            policy.push_str(&format!(
-                "(allow file-read-metadata (literal (param \"P{i}\")))\n"
-            ));
-            cmd.arg("-D").arg(format!("P{i}={}", parent.display()));
-        }
-        cmd.arg("-D")
-            .arg(format!("PROJECT={}", project.display()))
-            .arg("-D")
-            .arg(format!("SCRATCH={}", scratch.display()));
-        let tools = format!("{DEVELOPER}/Toolchains/XcodeDefault.xctoolchain/usr/bin");
-        cmd.env_clear()
-            .env("HOME", &scratch)
-            .env("TMPDIR", &scratch);
+        let (mut cmd, mut policy) = sandbox(&project, &scratch);
+        let tools = swift_tools();
         let swift = matches!(self.runner, Runner::Swift);
         match &self.runner {
             Runner::Cargo {
@@ -363,39 +343,7 @@ impl Check {
                 }
             }
         }
-        let (mut reader, writer) = io::pipe()?;
-        // The Swift driver writes one object per primary file in its
-        // working directory. Keep all outputs away from the proposal.
-        let child = cmd
-            .current_dir(if swift { &scratch } else { &project })
-            .env("MACOSX_DEPLOYMENT_TARGET", "26.0")
-            .env(
-                "SDKROOT",
-                format!("{DEVELOPER}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"),
-            )
-            .stdin(Stdio::null())
-            .stdout(writer.try_clone()?)
-            .stderr(writer)
-            .spawn()?;
-        let output = Arc::new(Mutex::new(Output {
-            keep_first: swift,
-            ..Output::default()
-        }));
-        let copy = output.clone();
-        std::thread::spawn(move || {
-            let mut bytes = [0; 4096];
-            loop {
-                match reader.read(&mut bytes) {
-                    Ok(0) => {
-                        copy.lock().unwrap().closed = true;
-                        break;
-                    }
-                    Ok(n) => copy.lock().unwrap().append(&bytes[..n]),
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-        });
+        let (child, output) = spawn_check(cmd, if swift { &scratch } else { &project }, swift)?;
         Ok(Run {
             child,
             queued: None,
@@ -418,6 +366,75 @@ impl Check {
             reference: self.reference,
         })
     }
+}
+
+fn swift_tools() -> String {
+    format!("{DEVELOPER}/Toolchains/XcodeDefault.xctoolchain/usr/bin")
+}
+
+fn sandbox(project: &Path, scratch: &Path) -> (Command, String) {
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    let mut policy = include_str!("check.sb").to_string();
+    // Canonicalizing Cargo's unpack directory requires ancestor metadata.
+    // Paths are always parameters, never interpolated into the policy.
+    for (i, parent) in scratch
+        .ancestors()
+        .skip(1)
+        .chain(project.ancestors().skip(1))
+        .enumerate()
+    {
+        policy.push_str(&format!(
+            "(allow file-read-metadata (literal (param \"P{i}\")))\n"
+        ));
+        cmd.arg("-D").arg(format!("P{i}={}", parent.display()));
+    }
+    cmd.arg("-D")
+        .arg(format!("PROJECT={}", project.display()))
+        .arg("-D")
+        .arg(format!("SCRATCH={}", scratch.display()));
+    cmd.env_clear().env("HOME", scratch).env("TMPDIR", scratch);
+    (cmd, policy)
+}
+
+fn spawn_check(
+    mut cmd: Command,
+    directory: &Path,
+    swift: bool,
+) -> io::Result<(Child, Arc<Mutex<Output>>)> {
+    let (mut reader, writer) = io::pipe()?;
+    // The Swift driver writes one object per primary file in its
+    // working directory. Keep all outputs away from the proposal.
+    let child = cmd
+        .current_dir(directory)
+        .env("MACOSX_DEPLOYMENT_TARGET", "26.0")
+        .env(
+            "SDKROOT",
+            format!("{DEVELOPER}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"),
+        )
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .spawn()?;
+    let output = Arc::new(Mutex::new(Output {
+        keep_first: swift,
+        ..Output::default()
+    }));
+    let copy = output.clone();
+    std::thread::spawn(move || {
+        let mut bytes = [0; 4096];
+        loop {
+            match reader.read(&mut bytes) {
+                Ok(0) => {
+                    copy.lock().unwrap().closed = true;
+                    break;
+                }
+                Ok(n) => copy.lock().unwrap().append(&bytes[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+    Ok((child, output))
 }
 
 #[derive(Default)]
@@ -516,6 +533,8 @@ pub(super) struct CheckedInputs {
     pub swift: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parent_module: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone: Option<String>,
 }
 
 impl CheckedInputs {
@@ -524,13 +543,17 @@ impl CheckedInputs {
     pub(super) const SWIFT: &'static str = "Swift check";
     pub(super) const PROJECT: &'static str = "Project tests";
 
-    pub fn label(&self) -> &'static str {
-        if self.swift {
-            Self::SWIFT
+    pub const TEST: &'static str = "Swift test · ";
+
+    pub fn label(&self) -> String {
+        if let Some(file) = &self.standalone {
+            format!("{}{file}", Self::TEST)
+        } else if self.swift {
+            Self::SWIFT.into()
         } else if self.library_only {
-            "Library only"
+            "Library only".into()
         } else {
-            Self::PROJECT
+            Self::PROJECT.into()
         }
     }
 
@@ -652,6 +675,7 @@ impl Run {
                             library_only: copy.library_only,
                             success: code.success(),
                             swift: self.swift,
+                            standalone: None,
                             parent_module: false,
                         },
                     );
@@ -814,6 +838,7 @@ mod tests {
             library_only: true,
             success: false,
             swift: false,
+            standalone: None,
             parent_module: false,
         };
         review.record_check(approval["review"].as_str().unwrap(), record);
@@ -824,6 +849,7 @@ mod tests {
                 library_only: false,
                 success: true,
                 swift: false,
+                standalone: None,
                 parent_module: false,
             },
         );
@@ -956,6 +982,7 @@ mod tests {
                 library_only,
                 success,
                 swift: false,
+                standalone: None,
                 parent_module: false,
             };
             pair.record_check(&id, proposal(true, true));
@@ -975,6 +1002,7 @@ mod tests {
                     library_only: false,
                     success: true,
                     swift: true,
+                    standalone: None,
                     parent_module: false,
                 },
             );
@@ -1179,6 +1207,7 @@ mod tests {
             proposal::Proposal::swift(&root, "1", &[replacement(name, "before", "after")]).unwrap();
         let checked = CheckedInputs {
             swift: true,
+            standalone: None,
             parent_module: false,
             library_only: false,
             success: true,

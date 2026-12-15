@@ -187,11 +187,11 @@ private struct ReviewEditor: View {
     @State private var swiftResult: CheckReceipt?
     private var receipts: [CheckReceipt] { [cargoResult, swiftResult].compactMap { $0 } }
     private var taskChecks: [TaskCheck] {
-        TaskCheck.decode(fields["taskChecks"]).filter { ($0.swift ? swiftResult : cargoResult) == nil }
+        TaskCheck.decode(fields["taskChecks"]).filter { $0.program != nil || ($0.swift ? swiftResult : cargoResult) == nil }
     }
     private var checkTitle: String {
         if section == "checks" { return "Back to diff" }
-        if !taskChecks.isEmpty { return "Check results" }
+        if checkWarning != nil || !taskChecks.isEmpty { return "Check results" }
         if receipts.isEmpty { return "Earlier checks" }
         if !checkProblem.isEmpty || !receipts.allSatisfy(\.succeeded) { return "Check results" }
         if receipts.count == 2 { return "Both exited 0" }

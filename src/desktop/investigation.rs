@@ -208,7 +208,7 @@ pub(super) struct TaskRecord {
     pub(super) allow_related: bool,
     // One-based indices in the exact ordered list, never a grant.
     pub(super) targets: Option<Vec<usize>>,
-    pub(super) rechecks: std::collections::BTreeSet<&'static str>,
+    pub(super) rechecks: std::collections::BTreeSet<String>,
     scope: Scope,
     pub(super) id: String,
     pub(super) evidence: Evidence,

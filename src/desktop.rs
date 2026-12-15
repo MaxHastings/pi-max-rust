@@ -1896,6 +1896,7 @@ mod tests {
                 library_only: false,
                 success: false,
                 swift: false,
+                standalone: None,
                 parent_module: false,
             },
         );

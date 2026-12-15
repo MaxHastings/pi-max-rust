@@ -174,8 +174,8 @@ pub(super) struct Review {
     pub(super) include_feedback: bool,
     pub(super) include_removed: bool,
     checked: Vec<super::check::CheckedInputs>,
-    failed_checks: std::collections::BTreeSet<&'static str>,
-    pub(super) prior_failures: std::collections::BTreeSet<&'static str>,
+    failed_checks: std::collections::BTreeSet<String>,
+    pub(super) prior_failures: std::collections::BTreeSet<String>,
     id: u64,
     target: Edit,
     proposed: Candidate,
@@ -954,26 +954,36 @@ impl Review {
     pub(super) fn record_task_check(&mut self, inputs: super::check::CheckedInputs) {
         // Only completion of the same check can supersede its failure.
         // Command output and failures to start carry no such authority.
-        self.prior_failures.remove(inputs.label());
-        if inputs.success {
-            self.failed_checks.remove(inputs.label());
-        } else {
-            self.failed_checks.insert(inputs.label());
+        let label = inputs.label();
+        self.prior_failures.remove(&label);
+        if inputs.standalone.is_some() {
+            // Linking and execution require a successful compilation.
+            self.prior_failures
+                .remove(super::check::CheckedInputs::SWIFT);
+            self.failed_checks
+                .remove(super::check::CheckedInputs::SWIFT);
+            self.checked
+                .retain(|prior| !prior.swift || prior.standalone.is_some());
         }
-        self.checked.retain(|prior| prior.label() != inputs.label());
+        if inputs.success {
+            self.failed_checks.remove(&label);
+        } else {
+            self.failed_checks.insert(label.clone());
+        }
+        self.checked.retain(|prior| prior.label() != label);
         self.checked.push(inputs);
     }
 
     // Never attribute inherited reminders to the current proposal.
-    pub(super) fn failed_runs(&self) -> Vec<&'static str> {
-        self.failed_checks.iter().copied().collect()
+    pub(super) fn failed_runs(&self) -> Vec<&str> {
+        self.failed_checks.iter().map(String::as_str).collect()
     }
 
     // A new candidate inherits outstanding questions, never an earlier result.
-    pub(super) fn unresolved_checks(&self) -> std::collections::BTreeSet<&'static str> {
+    pub(super) fn unresolved_checks(&self) -> std::collections::BTreeSet<String> {
         self.failed_checks
             .union(&self.prior_failures)
-            .copied()
+            .cloned()
             .collect()
     }
 
@@ -999,7 +1009,11 @@ impl Review {
             if !checks.is_empty() {
                 warnings.push(format!(
                     "{label} · {}",
-                    checks.iter().copied().collect::<Vec<_>>().join(", ")
+                    checks
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             }
         }
@@ -1676,6 +1690,7 @@ mod tests {
                 super::super::check::CheckedInputs {
                     digest: "a".repeat(64),
                     swift: false,
+                    standalone: None,
                     parent_module: false,
                     library_only: false,
                     success: false,
@@ -1753,6 +1768,7 @@ mod tests {
                 super::super::check::CheckedInputs {
                     digest: "a".repeat(64),
                     swift: false,
+                    standalone: None,
                     parent_module: false,
                     library_only,
                     success,
@@ -1810,6 +1826,7 @@ mod tests {
                     library_only,
                     success,
                     swift: false,
+                    standalone: None,
                     parent_module: false,
                 },
             );

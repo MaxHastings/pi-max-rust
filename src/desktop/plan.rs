@@ -86,9 +86,16 @@ impl Comparison {
                 .iter()
                 .any(|other| !seen.insert(&other.file) || !valid(&other.file, &other.digest))
             || (self.inputs.is_none() && !self.other_inputs.is_empty())
-            || self
-                .checks()
-                .any(|i| !valid_digest(&i.digest) || !suites.insert(i.label()))
+            || self.checks().any(|i| {
+                !valid_digest(&i.digest)
+                    || !suites.insert(i.label())
+                    || i.standalone.as_ref().is_some_and(|file| {
+                        !i.swift
+                            || i.library_only
+                            || !file.ends_with(".swift")
+                            || !seen.contains(file)
+                    })
+            })
         {
             return Err("Invalid local file comparison.".into());
         }
@@ -167,6 +174,9 @@ impl<'a> Plan<'a> {
                     .map(|check| {
                         let outcome = match (check.success, swift) {
                             (false, _) => "Failed or interrupted",
+                            (true, true) if check.standalone.is_some() => {
+                                "Program exited successfully"
+                            }
                             (true, true) => "Compiler exited successfully",
                             (true, false) => "Cargo exited successfully",
                         };
@@ -440,6 +450,7 @@ mod tests {
                 library_only: false,
                 success: true,
                 swift: false,
+                standalone: None,
                 parent_module: false,
             }),
         });

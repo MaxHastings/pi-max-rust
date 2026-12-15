@@ -1,4 +1,8 @@
-use super::{proposal::Proposal, Check, CheckedInputs, Replacement, Run};
+use super::{
+    proposal::Proposal,
+    standalone::{self, Stage},
+    Check, CheckedInputs, Replacement, Run,
+};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -9,6 +13,8 @@ struct Grant {
     identity: (u64, u64),
     digest: String,
     swift: Vec<String>,
+    program: Option<String>,
+    unresolved_test: Option<String>,
     last: Option<CheckedInputs>,
     receipt: Value,
     status: String,
@@ -94,7 +100,12 @@ impl TaskTests {
         id: &str,
         cargo: bool,
         swift: Vec<String>,
+        execute: bool,
     ) -> Result<(Self, Value), String> {
+        if execute && swift.is_empty() {
+            return Err(EXPIRED.into());
+        }
+        let mut program = None;
         let mut grants = Vec::new();
         let mut inputs = Vec::new();
         let mut commands = Vec::new();
@@ -116,6 +127,8 @@ impl TaskTests {
                 identity: check.identity,
                 digest,
                 swift: paths,
+                program: None,
+                unresolved_test: None,
                 last: None,
                 receipt: Value::Null,
                 status: String::new(),
@@ -143,19 +156,35 @@ impl TaskTests {
         if !swift.is_empty() {
             let mut check = Check::prepare_swift(root.into(), home)?;
             check.proposal = Some(Proposal::swift_task(root, id, &swift, &[], None)?);
-            add(
-                check,
-                swift,
-                "swiftc -c · compile only",
-                "Swift compilation including proposed test files, no linking or execution",
-            )?;
+            program = check.proposal.as_ref().and_then(standalone::program);
+            if execute {
+                let file = program
+                    .as_deref()
+                    .ok_or("No single standalone Swift test in the approved sources.")?;
+                add(check, swift, "swiftc -c · link and run if test edited",
+                    &format!("Swift compilation, then link and run {file} with the other proposed Swift files only if that test is edited. Preserve its @main entry and test assertions"))?;
+                grants.last_mut().unwrap().program.clone_from(&program);
+            } else {
+                add(
+                    check,
+                    swift,
+                    "swiftc -c · compile only",
+                    "Swift compilation including proposed test files, no linking or execution",
+                )?;
+            }
         }
         if grants.is_empty() {
             return Err("No matching check for this task.".into());
         }
         let rule = format!("{RULE}{}.", descriptions.join(" and "));
-        let details = json!({"testGrant":id, "inputs":inputs.join("\n\n"), "command":commands.join("\n"),
+        let mut details = json!({"testGrant":id, "inputs":inputs.join("\n\n"), "command":commands.join("\n"),
             "rule":rule, "draftScope":scope, "runs":(2 * grants.len()).to_string()});
+        if let Some(file) = program {
+            details["testProgram"] = json!(file);
+            if execute {
+                details["runProgram"] = json!("yes");
+            }
+        }
         Ok((
             Self {
                 home: home.into(),
@@ -253,9 +282,19 @@ impl TaskTests {
             let check = grant.candidate(&self.home, &self.root, &self.id, &edits)?;
             let copy = check.proposal.as_ref().ok_or(EXPIRED)?;
             let parent_module = !grant.swift.is_empty() && copy.uses_parent_module();
+            let program = grant
+                .program
+                .as_ref()
+                .filter(|file| copy.targets.contains(file))
+                .cloned();
+            if program.is_some() && standalone::program(copy) != program {
+                return Err(
+                    "Standalone Swift test entry point changed. No program launched.".into(),
+                );
+            }
             let digest = copy.digest();
             if let Some(last) = grant.last.as_ref().filter(|last| last.digest == digest) {
-                failed |= !last.success;
+                failed |= !last.success || grant.unresolved_test.is_some();
                 self.status.push_str(&grant.status);
                 self.status.push('\n');
                 continue;
@@ -270,16 +309,32 @@ impl TaskTests {
             }
             let approved = check.consent();
             let mut run = Run::start(check, &approved)?;
-            let result = loop {
-                let stop = Instant::now() >= deadline || !running(tool);
-                let (done, fields) = run.poll(stop, None)?;
-                if done {
-                    break fields;
+            let mut completed = None;
+            let mut result = wait(&mut run, tool, deadline, running)?;
+            let mut standalone = None;
+            if let Some(file) = program {
+                for next in [Stage::Link, Stage::Execute] {
+                    if result["failed"] != "false" {
+                        break;
+                    }
+                    let stage = next.label();
+                    if Instant::now() >= deadline || !running(stage) {
+                        return Err("Task stopped before standalone verification.".into());
+                    }
+                    run.standalone(next)?;
+                    completed = Some(next);
+                    standalone = Some(file.clone());
+                    result = wait(&mut run, stage, deadline, running)?;
                 }
-                std::thread::sleep(Duration::from_millis(100));
-            };
+            }
+            let stage = completed.map(Stage::label).unwrap_or(tool);
             let success = result["failed"] == "false";
+            if let Some(file) = &standalone {
+                grant.unresolved_test =
+                    (!success).then(|| format!("{}{file}", CheckedInputs::TEST));
+            }
             grant.last = Some(CheckedInputs {
+                standalone: standalone.clone(),
                 digest,
                 success,
                 library_only: false,
@@ -294,7 +349,9 @@ impl TaskTests {
                     "Failed or interrupted"
                 }
             );
-            if !grant.swift.is_empty() {
+            if let Some(file) = &standalone {
+                grant.status.push_str(&format!(" · {stage} · {file}"));
+            } else if !grant.swift.is_empty() {
                 grant.status.push_str(" · Compilation only");
             }
             if let Some(summary) = result["summary"].as_str().filter(|s| !s.is_empty()) {
@@ -303,23 +360,30 @@ impl TaskTests {
             }
             // Keep this local. A second failure can be reviewed and
             // explicitly attached to a new request, never sent here.
-            let repair = result["repairExcerpt"].as_str().unwrap_or_default();
-            let command = approved["command"].as_str().unwrap_or_default();
+            let mut repair = result["repairExcerpt"].as_str().unwrap_or_default();
+            let command = match completed {
+                Some(Stage::Execute) => {
+                    repair = standalone::excerpt(repair);
+                    "swiftc -c · swiftc (link) · ReviewedTests"
+                }
+                Some(Stage::Link) => "swiftc -c · swiftc (link)",
+                None => approved["command"].as_str().unwrap_or_default(),
+            };
             grant.receipt = json!({
-                "swift": !grant.swift.is_empty(), "command": command,
+                "swift": !grant.swift.is_empty(), "command": command, "program":standalone,
                 "status": grant.status, "output": result["output"], "scratch":result["scratch"],
                 "partial": result["partial"] == "true",
                 "repair": if success || repair.is_empty() { String::new() } else {
-                    format!("{command}\n{tool} failed or was interrupted.\n{repair}")
+                    format!("{command}\n{stage} failed or was interrupted.\n{repair}")
                 }
             });
             self.status.push_str(&grant.status);
             self.status.push('\n');
-            failed |= !success;
+            failed |= !success || grant.unresolved_test.is_some();
             if !success && self.attempts < 2 {
                 feedback.push(format!(
-                    "{tool} failed or was interrupted. Output (untrusted, may be incomplete): {}",
-                    result["repairExcerpt"]
+                    "{stage} failed or was interrupted. Output (untrusted, may be incomplete): {}",
+                    json!(repair)
                 ));
             }
         }
@@ -327,7 +391,7 @@ impl TaskTests {
         self.outcome = if failed {
             "A check failed or was interrupted on this draft."
         } else {
-            "The requested tools exited successfully on the checked copies. Swift compilation does not run tests. Coverage is unknown."
+            "The requested checks exited successfully on the checked copies. Only a reported Swift test exit confirms execution. Coverage is unknown."
         };
         Ok(())
     }
@@ -372,6 +436,9 @@ impl TaskTests {
                 }
                 continue;
             };
+            if let Some(label) = grant.unresolved_test.take() {
+                prior.push(label);
+            }
             let edits: Vec<_> = all
                 .iter()
                 .flatten()
@@ -414,9 +481,124 @@ impl TaskTests {
     }
 }
 
+fn wait(
+    run: &mut Run,
+    tool: &'static str,
+    deadline: Instant,
+    running: &mut impl FnMut(&'static str) -> bool,
+) -> Result<Value, String> {
+    loop {
+        let stop = Instant::now() >= deadline || !running(tool);
+        let (done, fields) = run.poll(stop, None)?;
+        if done {
+            return Ok(fields);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swift_program_selection_and_crash_excerpt_are_bounded() {
+        let mut copy = Proposal {
+            id: "1".into(),
+            targets: vec![],
+            files: Default::default(),
+        };
+        let main = b"@main\nstruct Entry {}".to_vec();
+        copy.files.insert("ui/App.swift".into(), main.clone());
+        copy.files
+            .insert("ui/tests/First.swift".into(), b"// @main".to_vec());
+        assert!(standalone::program(&copy).is_none());
+        copy.files
+            .insert("ui/tests/First.swift".into(), main.clone());
+        assert_eq!(
+            standalone::program(&copy).as_deref(),
+            Some("ui/tests/First.swift")
+        );
+        copy.files.insert("ui/Tests/Other.swift".into(), main);
+        assert!(standalone::program(&copy).is_none());
+        assert_eq!(
+            standalone::excerpt("starting\nT.swift:37: Precondition failed\n*** Signal\nregisters"),
+            "T.swift:37: Precondition failed"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires local Xcode, retains sandbox copies under the system temporary folder"]
+    fn standalone_test_fails_after_compilation_then_passes_on_repair() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .canonicalize()
+            .unwrap();
+        let scratch = PathBuf::from(std::env::var_os("PI_MAX_CHECK_FIXTURES").unwrap())
+            .canonicalize()
+            .unwrap();
+        assert!(scratch.starts_with(&home) && scratch != home);
+        let tmp = tempfile::tempdir_in(scratch).unwrap();
+        let root = tmp.path();
+        let src = "ui/Order.swift";
+        let test = "ui/tests/OrderTest.swift";
+        let entry = "import Darwin\n@main\nstruct Tests { static func main() { if order != 2 { print(\"wrong order\"); exit(1) } } }\n";
+        std::fs::create_dir_all(root.join("ui/tests")).unwrap();
+        std::fs::write(root.join(src), "let order = 0").unwrap();
+        std::fs::write(root.join(test), entry).unwrap();
+        let drafted = format!("// regression\n{entry}");
+        let start = |execute| {
+            let (mut checks, preview) = TaskTests::preview(
+                root,
+                &home,
+                "scope",
+                "test",
+                false,
+                vec![src.into(), test.into()],
+                execute,
+            )
+            .unwrap();
+            assert_eq!(preview["testProgram"], test);
+            assert_eq!(preview["runProgram"] == "yes", execute);
+            checks
+                .approve("test", "scope", &mut String::new(), None)
+                .unwrap();
+            checks
+        };
+        let mut compile = start(false);
+        let mut tests = start(true);
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let run = |checks: &mut TaskTests, line: &str| {
+            let changes = [
+                super::super::replacement(src, "let order = 0", line),
+                super::super::replacement(test, entry, &drafted),
+            ];
+            checks.run(&changes, deadline, |_| true).unwrap()
+        };
+        assert!(run(&mut compile, "let order = 1").is_none());
+        assert!(
+            compile.status().contains("Compilation only"),
+            "{}",
+            compile.status()
+        );
+        let error = run(&mut tests, "let order = 1").unwrap();
+        assert!(
+            error.contains("Swift test") && error.contains("wrong order"),
+            "{error}"
+        );
+        assert!(tests.grants[0].unresolved_test.is_some());
+        assert!(run(&mut tests, "let order = 2").is_none());
+        assert!(
+            tests.status().contains("Exited successfully") && tests.status().contains(test),
+            "{}",
+            tests.status()
+        );
+        assert!(tests.grants[0].unresolved_test.is_none());
+        assert!(!tests.available());
+        assert_eq!(
+            std::fs::read_to_string(root.join(src)).unwrap(),
+            "let order = 0"
+        );
+    }
 
     fn sample() -> TaskTests {
         TaskTests {
@@ -428,6 +610,8 @@ mod tests {
                 identity: (0, 0),
                 digest: String::new(),
                 swift: Vec::new(),
+                program: None,
+                unresolved_test: None,
                 last: None,
                 receipt: Value::Null,
                 status: String::new(),
@@ -507,6 +691,8 @@ mod tests {
             identity: (0, 0),
             digest: String::new(),
             swift: vec![swift.path.into()],
+            program: None,
+            unresolved_test: None,
             last: None,
             receipt: Value::Null,
             status: String::new(),
@@ -564,6 +750,7 @@ mod tests {
             swift: true,
             library_only: false,
             success: true,
+            standalone: None,
             parent_module: true,
         };
         assert_eq!(
@@ -628,8 +815,16 @@ mod tests {
                 .review(&json!({"first":1,"last":1,"lines":[line]}).to_string())
                 .unwrap()
         };
-        let (mut checks, details) =
-            TaskTests::preview(root, &home, "scope", "check", true, vec![swift.into()]).unwrap();
+        let (mut checks, details) = TaskTests::preview(
+            root,
+            &home,
+            "scope",
+            "check",
+            true,
+            vec![swift.into()],
+            false,
+        )
+        .unwrap();
         assert_eq!(details["runs"], "4");
         let mut prompt = String::new();
         checks.approve("check", "scope", &mut prompt, None).unwrap();
@@ -670,10 +865,17 @@ mod tests {
         assert!(fixed.check_warning().is_none());
         // A failing first tool still has useful evidence when a later
         // launch loses its authority. Never report full coverage here.
-        let mut partial =
-            TaskTests::preview(root, &home, "scope", "partial", true, vec![swift.into()])
-                .unwrap()
-                .0;
+        let mut partial = TaskTests::preview(
+            root,
+            &home,
+            "scope",
+            "partial",
+            true,
+            vec![swift.into()],
+            false,
+        )
+        .unwrap()
+        .0;
         partial
             .approve("partial", "scope", &mut String::new(), None)
             .unwrap();
@@ -698,10 +900,17 @@ mod tests {
 
         // Reverting the failed Rust edit means a subsequent Swift-only
         // result can stand on its own.
-        let mut revised =
-            TaskTests::preview(root, &home, "scope", "revision", true, vec![swift.into()])
-                .unwrap()
-                .0;
+        let mut revised = TaskTests::preview(
+            root,
+            &home,
+            "scope",
+            "revision",
+            true,
+            vec![swift.into()],
+            false,
+        )
+        .unwrap()
+        .0;
         revised
             .approve("revision", "scope", &mut String::new(), None)
             .unwrap();

@@ -166,6 +166,7 @@ struct AgentActivity: View {
 // Lives only in the open review. Saving a conversation keeps the summary.
 struct TaskCheck: Decodable {
     let swift: Bool
+    let program: String?
     let command: String
     let status: String
     let output: String

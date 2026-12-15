@@ -2171,6 +2171,7 @@ fn reconsidering_a_review_binds_its_task_and_can_replace_the_target() {
                 library_only: false,
                 success: false,
                 swift: false,
+                standalone: None,
                 parent_module: false,
             },
         );
@@ -2877,7 +2878,7 @@ fn only_a_submitted_change_can_request_a_supported_check_without_running_it() {
     let submit = |replies: &[&str], previous_failure: bool| {
         let (mut task, prompt, scope) = iterative_task(&root, false);
         if previous_failure {
-            task.rechecks.insert("Project tests");
+            task.rechecks.insert("Project tests".into());
         }
         let mut replies = replies.iter();
         let (fields, review) = task
@@ -2928,7 +2929,7 @@ fn iterative_task_revisits_a_draft_after_inspecting_a_second_file() {
     fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
     fs::write(root.join("b.rs"), "fn use_old() {}\n").unwrap();
     let (mut task, prompt, scope) = iterative_task(&root, true);
-    task.rechecks.insert("Project tests");
+    task.rechecks.insert("Project tests".into());
     let mut replies = [
         LOOK, STAGE,
         r#"{"lookup":["read",2,1]}"#,
@@ -5007,6 +5008,7 @@ fn identical_replacement_during_repair_keeps_the_version_and_rejects_its_summary
             library_only: true,
             success: false,
             swift: false,
+            standalone: None,
             parent_module: false,
         },
     );
@@ -5122,12 +5124,13 @@ fn a_failed_draft_retry_distinguishes_actual_checks_from_pasted_or_inherited_cla
         })
         .unwrap();
     let mut prior = review.unwrap();
-    prior.prior_failures.insert("Project tests");
+    prior.prior_failures.insert("Project tests".into());
     let record = |success| CheckedInputs {
         digest: "a".repeat(64),
         library_only: true,
         success,
         swift: false,
+        standalone: None,
         parent_module: false,
     };
     let fields = prior.fields();

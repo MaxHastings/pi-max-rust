@@ -148,10 +148,18 @@ draft, use the individual checks in review. Ordinary Start runs no commands.
 Qwen can request checks while working. Submission also checks unverified
 drafts. In each of two rounds each matching tool can run once on changed
 inputs. Cargo runs `cargo test --offline --locked --all-features` and Swift
-runs `swiftc -c` on separate sandboxed copies. Swift compiles the module
-and proposed tests, without linking or running them. Rust build scripts,
+runs `swiftc -c` on separate sandboxed copies. Rust build scripts,
 dependencies and tests can execute. Only use trusted projects. Copies and
 builds stay on this Mac. Stopping may leave helpers running.
+
+By default Swift compiles the module and proposed tests. If the module
+has one listed test under `tests` or `Tests` with `@main` on its own line,
+you can also approve running it. When that test is edited, Native links
+the proposed Swift objects and runs the resulting program in a separate
+sandbox. Unchanged module objects are excluded, so a test that needs them
+may fail to link. This runs project and draft code. Review distinguishes
+compilation, linking and program exit. A later successful compile leaves
+a failed program unresolved until that same test runs successfully.
 
 Review the commands, inputs and digests. The list can include files outside
 Qwen’s read list. Each failed command in the first round can send up to
