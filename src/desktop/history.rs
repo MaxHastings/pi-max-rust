@@ -20,6 +20,9 @@ struct Conversation {
     draft: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry: Option<SavedTask>,
+    // Offset in the saved subset, independent of the original thread.
+    #[serde(default, rename = "retryTurn", skip_serializing_if = "Option::is_none")]
+    retry_turn: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +70,11 @@ impl Conversation {
         result["turns"] = json!(json!(self.turns).to_string());
         if let Some(task) = &self.retry {
             result["retryTask"] = json!(json!(task).to_string());
+            if self.turns.len() == 1 {
+                result["retryTurn"] = json!("0");
+            } else if let Some(index) = self.retry_turn {
+                result["retryTurn"] = json!(index.to_string());
+            }
         }
     }
 
@@ -85,7 +93,10 @@ impl Conversation {
             && self
                 .retry
                 .as_ref()
-                .is_none_or(|task| self.turns.len() == 1 && task.valid())
+                .is_none_or(|task| !self.turns.is_empty() && task.valid())
+            && self
+                .retry_turn
+                .is_none_or(|index| self.retry.is_some() && index < self.turns.len())
             && self.turns.iter().map(String::len).sum::<usize>()
                 + self.draft.len()
                 + self.retry.as_ref().map_or(0, SavedTask::bytes)
@@ -548,6 +559,63 @@ mod tests {
     }
 
     #[test]
+    fn multi_turn_snapshot_keeps_retry_details_for_a_later_choice() {
+        // The saved turn number refers to the selected subset, not the whole thread.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("profile");
+        std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+        let list = handle(&profile, &root, &json!({"op":"conversations"})).unwrap();
+        let retry = json!({"goal":"finish later","paths":["a.rs"],"targets":[1]});
+        let selection = json!({
+            "title":"Resumed work",
+            "turns":["earlier failure","task","later check"],
+            "draft":"","retry":retry,"retryTurn":1
+        });
+        for (key, invalid) in [
+            ("retryTurn", json!(3)),
+            ("retry", Value::Null),
+            ("turns", json!([])),
+        ] {
+            let mut bad = selection.clone();
+            bad[key] = invalid;
+            assert!(handle(
+                &profile,
+                &root,
+                &json!({"op":"save_conversation",
+                "historyRevision":list["historyRevision"], "selection":bad.to_string()})
+            )
+            .is_err());
+        }
+        let saved = handle(
+            &profile,
+            &root,
+            &json!({"op":"save_conversation","historyRevision":list["historyRevision"],"selection":selection.to_string()}),
+        )
+        .unwrap();
+        let open = json!({"op":"open_conversation","historyRevision":saved["historyRevision"],"entry":"0"});
+        let restored = handle(&profile, &root, &open).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(restored["retryTask"].as_str().unwrap()).unwrap(),
+            retry
+        );
+        assert_eq!(
+            restored["turns"].as_str().unwrap(),
+            json!(["earlier failure", "task", "later check"]).to_string()
+        );
+        assert_eq!(restored["retryTurn"], "1");
+        let mut request = open.clone();
+        request["retryPaths"] = json!(json!(["a.rs"]).to_string());
+        let (snapshot, targets) = read_task(&profile, &root, &request).unwrap();
+        assert_eq!(targets, Some(vec![1]));
+        let fresh = snapshot
+            .preview_mode("fresh", "", true)
+            .unwrap()
+            .to_string();
+        assert!(!fresh.contains("earlier failure") && !fresh.contains("later check"));
+    }
+
+    #[test]
     fn saved_targets_come_from_the_selected_snapshot_and_keep_order() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -571,6 +639,7 @@ mod tests {
         .unwrap();
         let retry: Value = serde_json::from_str(live["retryTask"].as_str().unwrap()).unwrap();
         assert_eq!(retry["targets"], json!([2]));
+        assert_eq!(live["retryTurn"], "0");
         assert_eq!(live["canReply"], "no");
         assert!(session.preview.is_none() && session.investigation.is_none());
         let (_, targets) = read_task(&profile, &root, &input).unwrap();

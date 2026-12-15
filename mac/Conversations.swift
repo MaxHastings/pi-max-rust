@@ -34,6 +34,7 @@ private struct LocalConversation: Encodable {
     let turns: [String]
     let draft: String
     let retry: SavedTask?
+    let retryTurn: Int?
 }
 
 struct ConversationLibrary: View {
@@ -68,10 +69,13 @@ struct ConversationLibrary: View {
     @State private var rememberTask = false
     @State private var savedTask: SavedTask?
     @State private var retrying = false
-    private var selectedTask: SavedTask? {
-        guard entry == nil, selected.count == 1, let index = selected.first,
-              retryTasks.indices.contains(index) else { return nil }
-        return retryTasks[index]
+    private var retryCandidates: [Int] {
+        guard entry == nil else { return [] }
+        return selected.sorted().filter { retryTasks.indices.contains($0) && retryTasks[$0] != nil }
+    }
+    private var selectedRetry: Int? {
+        let candidates = retryCandidates
+        return candidates.count == 1 ? candidates.first : nil
     }
     @State private var error = ""
     @State private var saved = false
@@ -138,8 +142,11 @@ struct ConversationLibrary: View {
     }
 
     private func save() {
-        let snapshot = LocalConversation(title: title, turns: selected.sorted().map { turns[$0] },
-                                         draft: includeDraft ? draft : "", retry: rememberTask ? selectedTask : nil)
+        let indices = selected.sorted()
+        let retry = rememberTask ? selectedRetry : nil
+        let snapshot = LocalConversation(title: title, turns: indices.map { turns[$0] },
+                                         draft: includeDraft ? draft : "", retry: retry.flatMap { retryTasks[$0] },
+                                         retryTurn: indices.count > 1 ? retry.flatMap { indices.firstIndex(of: $0) } : nil)
         guard let bytes = try? JSONEncoder().encode(snapshot) else { return }
         let result = call(["op":"save_conversation", "root":root, "historyRevision":revision,
                            "selection":String(decoding: bytes, as: UTF8.self)])
@@ -246,7 +253,7 @@ struct ConversationLibrary: View {
     }
 
     @ViewBuilder private var saveControls: some View {
-        if let retry = selectedTask {
+        if let index = selectedRetry, let retry = retryTasks[index] {
             Toggle("Remember task wording and input paths for retry", isOn: $rememberTask)
             if rememberTask {
                 ScrollView {
@@ -254,6 +261,8 @@ struct ConversationLibrary: View {
                         .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 78)
             }
+        } else if retryCandidates.count > 1 {
+            Text("Saving these turns keeps the transcript only. Select a single retryable task to keep its goal and paths too.").font(.caption).foregroundStyle(.secondary)
         }
         if !draft.isEmpty {
             Toggle("Save this unsent draft too", isOn: $includeDraft)

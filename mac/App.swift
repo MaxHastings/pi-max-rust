@@ -667,9 +667,10 @@ private struct Workspace: View {
         threadNumber = restored?.number ?? otherThreads.count + 1
         if let raw = result["turns"], let rows = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
             turns = rows.map { Turn(label: "Saved turn", message: $0) }
-            if rows.count == 1, let task = SavedTask.decode(result["retryTask"]),
+            if let position = Int(result["retryTurn"] ?? ""), rows.indices.contains(position),
+               let task = SavedTask.decode(result["retryTask"]),
                let version = snapshot["historyRevision"], let index = Int(snapshot["entry"] ?? "") {
-                turns[0].savedRetry = .init(task: task, revision: version, entry: index)
+                turns[position].savedRetry = .init(task: task, revision: version, entry: index)
             }
         } else {
             turns = restored?.turns ?? []
@@ -1374,15 +1375,21 @@ private struct Workspace: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    @ViewBuilder private var openSavedThread: some View {
+        if let latestSnapshot {
+            Button("Open saved thread") {
+                switchThread("new", snapshot: ["historyRevision":latestSnapshot.revision, "entry":String(latestSnapshot.index)])
+            }
+        }
+    }
+
     @ViewBuilder private var emptyThread: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let latestSnapshot, answer.isEmpty {
                 Label("Last saved thread", systemImage: "clock").foregroundStyle(.secondary)
                 Text(verbatim: latestSnapshot.title).font(.title2.bold()).lineLimit(3)
                 Text("Reopen the saved turns and draft. Earlier checks may be stale.").foregroundStyle(.secondary)
-                Button("Open saved thread") {
-                    switchThread("new", snapshot: ["historyRevision":latestSnapshot.revision, "entry":String(latestSnapshot.index)])
-                }
+                openSavedThread
             } else if !modelConfigured {
                 Label("Local workspace", systemImage: "folder").font(.title2.bold())
                 Text("Use Find files to browse and edit, or save a direction and plan for later.")
@@ -1613,7 +1620,16 @@ private struct Workspace: View {
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if turns.isEmpty && !planText.isEmpty {
-                    PlanOverview(planText: planText) { planActions }.id(root)
+                    PlanOverview(planText: planText) {
+                        planActions
+                        if let latestSnapshot, answer.isEmpty {
+                            Divider()
+                            HStack {
+                                openSavedThread
+                                Text(verbatim: latestSnapshot.title).lineLimit(1).help(latestSnapshot.title)
+                            }
+                        }
+                    }.id(root)
                 } else if turns.isEmpty {
                     Spacer()
                     emptyThread

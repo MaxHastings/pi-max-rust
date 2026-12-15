@@ -82,14 +82,17 @@ up to 256 turns and 2 MiB of plain text. The project archive holds up to
 256 snapshots and 16 MiB including encoding. An unreadable archive, a
 replaced folder or a concurrent update can prevent saving.
 
-The empty workspace offers **Open saved thread** for the latest snapshot
-when there is no plan. Use **Open as new thread** on a saved conversation to restore its visible
+The empty workspace offers **Open saved thread** for the latest snapshot,
+including when you have a saved plan. Use **Open as new thread** on a saved conversation to restore its visible
 turns and original draft alongside your current work. The old thread keeps
 its own draft. Earlier failures and writes are historical text. They confer
 no permission, current check result or model context. Review a fresh
 question or select saved turns explicitly to share them.
 
-To return to a specific task, select just its turn. When available,
+To return to a specific task, select its turn. You can include other turns
+such as corrections, check results and follow-up questions. If several
+selected turns have retry details, saving keeps the transcript only.
+With exactly one retryable task,
 **Remember task wording and input paths for retry** adds the displayed
 goal, existing input paths and any limits on editable files to this
 snapshot. Review them before saving. It does not add file contents. The turn itself may still
@@ -1066,7 +1069,10 @@ For an edit with a completed proposal check, a second optional checkbox
 remembers the latest completed copy check for each suite on that proposal.
 Each record contains the suite, exit outcome and a combined SHA-256
 fingerprint. It saves no additional paths or contents. Earlier plans with
-one check still open. After a file match, **Compare Swift inputs** and
+one check still open. Older builds may reject plans with multiple input
+fingerprints. Before returning to an older build, remove the saved
+comparison in **View plan** if you need that build to read the note.
+After a file match, **Compare Swift inputs** and
 **Compare Cargo inputs** read the corresponding input set separately.
 Cargo compares one local read against each saved Cargo suite. Library and
 project tests may have run on different inputs. Each result describes
