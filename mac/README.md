@@ -523,8 +523,10 @@ five minutes. The larger limit keeps more previously read lines available
 for edits across files. **Explain evidence** can reuse the last task
 request under a separate preview. Ordinary investigations and file
 corrections retain their smaller limits. Qwen
-can group up to four searches or reads per request. A short result leaves
-room for a longer one in the same group, regardless of request order.
+can group up to four searches or reads per request. Each direct read
+adds room for up to 6,000 bytes of results. Searches in the same group
+add up to 6,000 bytes together. The group shares this space, with the
+same per-result limit as a single lookup.
 A read can request an inclusive range or continue from a starting line
 until the result limit. Each response is requested as JSON. The limit
 is 1,800 tokens, or 3,600 with a current read. If the provider cuts off

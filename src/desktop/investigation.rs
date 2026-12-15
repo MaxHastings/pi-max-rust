@@ -955,7 +955,7 @@ Start by reading or searching for the behavior the user describes. Follow it thr
         };
         let mut results = actions
             .iter()
-            .map(|a| lookup(a, limit))
+            .map(|a| lookup(a, limit.min(GROUP_BYTES)))
             .collect::<Result<Vec<_>, _>>()?;
         let mut order: Vec<_> = (0..actions.len()).collect();
         order.sort_by_key(|&i| results[i].text.len());

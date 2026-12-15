@@ -4775,6 +4775,39 @@ fn prior_turn_retry_is_thread_bound_and_reopens_only_the_displayed_inputs() {
 }
 
 #[test]
+fn reading_four_files_together_can_reach_the_same_lines_as_reading_each_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for file in 1..=4 {
+        let code = format!(
+            "{}fn target_{file}() {{}}\n",
+            "// Some context for the next function\n".repeat(79)
+        );
+        fs::write(root.join(format!("{file}.rs")), code).unwrap();
+    }
+    let (mut task, prompt, scope) = iterative_task(&root, false);
+    let mut calls = 0;
+    let (fields, _) = task.run(&prompt, &scope, |sent, _, _| {
+        calls += 1;
+        assert!(sent.len() <= TASK_BYTES);
+        Ok(match calls {
+            1 => r#"{"lookups":[["read",1,1,80],["read",2,1,80],["read",3,1,80],["read",4,1,80]]}"#,
+            2 => {
+                for file in 1..=4 {
+                    assert!(sent.contains(&format!("fn target_{file}()")));
+                }
+                r#"{"edit":4,"version":0,"spans":[{"first":80,"last":80,"lines":["fn changed() {}"]}],"summary":"Changed the last function."}"#
+            }
+            _ => panic!("unnecessary follow-up"),
+        }.into())
+    }).unwrap();
+    assert!(fields["proposed"]
+        .as_str()
+        .unwrap()
+        .ends_with("fn changed() {}\n"));
+}
+
+#[test]
 fn busy_searches_age_out_before_editable_reads_without_losing_the_latest_group() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
