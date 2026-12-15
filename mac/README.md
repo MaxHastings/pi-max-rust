@@ -105,6 +105,8 @@ lets Qwen group up to four reads or searches of those snapshots in each
 request. It can recommend a complete task that spans files, citing a line
 it inspected, or explain why the evidence is insufficient. Citations give
 you evidence for the suggestion. You decide the scope for the later task.
+If a suggestion fails a text or citation check, Native can use one remaining
+request to ask for a corrected conclusion using only the same evidence.
 A name list or an empty search alone cannot support a conclusion. If Qwen
 tries to finish without inspecting a nonblank source line, Native can ask
 once for a lookup within the original request limit. If the evidence stays

@@ -4073,6 +4073,54 @@ fn discovery_can_trace_a_complete_outcome_across_files_in_one_round() {
 }
 
 #[test]
+fn discovery_can_repair_a_bad_suggestion_without_searching_again_or_replaying_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.txt"), "observed\nnot inspected\n").unwrap();
+    let mut snapshot = Snapshot::read(&root, ".", "txt", None).unwrap();
+    snapshot.purpose = Purpose::Discovery;
+    let preview = snapshot.preview("Review", "").unwrap();
+    let prompt = preview["prompt"].as_str().unwrap();
+    for (second, last, succeeds) in [
+        (
+            json!({"file":1,"line":1,"change":"rejected content","reason":""}),
+            SUGGEST,
+            true,
+        ),
+        (
+            json!({"file":1,"line":2,"change":"rejected content","reason":"why"}),
+            SUGGEST,
+            true,
+        ),
+        (
+            json!({"file":1,"line":1,"change":"rejected content","reason":"x".repeat(1601)}),
+            LOOK,
+            false,
+        ),
+    ] {
+        let mut calls = 0;
+        let mut rows = Evidence::default();
+        let answer = snapshot.investigate(&mut false, prompt, &mut rows, |p, step, _| {
+            calls += 1;
+            Ok(match calls {
+                1 => r#"{"lookup":["read",1,1,1]}"#.into(),
+                2 => second.to_string(),
+                3 => {
+                    assert!(step.contains("Rechecking earlier evidence"));
+                    assert!(p.starts_with("No more lookups") && p.contains("observed"));
+                    assert!(!p.contains("rejected content") && !p.contains("not inspected"));
+                    last.into()
+                }
+                _ => panic!("extra request"),
+            })
+        });
+        assert_eq!(calls, 3);
+        assert_eq!(answer.is_ok(), succeeds);
+        assert_eq!(rows.excerpts.len(), 1);
+    }
+}
+
+#[test]
 fn a_discovery_group_needs_the_right_scope_and_every_lookup_must_be_valid() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
