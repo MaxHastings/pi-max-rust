@@ -214,6 +214,13 @@ struct TaskCheck: Decodable {
     let partial: Bool
     let repair: String
 
+    // Only offer a direct repair when the user doesn't have to choose
+    // which failure to attach. The request still needs a fresh preview.
+    static func singleRepair(_ checks: [TaskCheck]) -> TaskCheck? {
+        let failures = checks.filter { !$0.repair.isEmpty }
+        return failures.count == 1 ? failures.first : nil
+    }
+
     static func decode(_ raw: String?) -> [TaskCheck] {
         guard let raw else { return [] }
         return (try? JSONDecoder().decode([TaskCheck].self, from: Data(raw.utf8))) ?? []

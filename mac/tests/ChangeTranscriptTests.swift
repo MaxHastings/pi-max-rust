@@ -13,6 +13,11 @@ struct ChangeTranscriptTests {
         precondition(log.count == 1 && !log[0].swift && log[0].partial)
         precondition(log[0].output == "log\n\"quoted\"" && log[0].repair == "excerpt")
         precondition(TaskCheck.decode(nil).isEmpty && TaskCheck.decode("[{}]").isEmpty)
+        let compiled = TaskCheck(swift: true, program: nil, command: "swiftc", status: "Compiled",
+                                 output: "", scratch: "copy", partial: false, repair: "")
+        precondition(TaskCheck.singleRepair([compiled]) == nil)
+        precondition(TaskCheck.singleRepair([compiled] + log)?.repair == "excerpt")
+        precondition(TaskCheck.singleRepair(log + log) == nil)
         precondition(TaskClock.remaining([:]) == nil)
         var progress = ["turnsLeft":"1", "secondsLeft":"61"]
         precondition(TaskClock.remaining(progress) == "1 turn left · 1:01")

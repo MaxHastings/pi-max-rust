@@ -194,6 +194,21 @@ private struct ReviewEditor: View {
     private var taskChecks: [TaskCheck] {
         TaskCheck.decode(fields["taskChecks"]).filter { $0.program != nil || ($0.swift ? swiftResult : cargoResult) == nil }
     }
+    private var directRepair: TaskCheck? {
+        guard modelConfigured, !local, !unfinishedTask, !correcting, checkWarning != nil,
+              receipts.isEmpty, checkProblem.isEmpty else { return nil }
+        return TaskCheck.singleRepair(taskChecks)
+    }
+
+    private func repairButton(_ check: TaskCheck) -> some View {
+        Button(check.swift ? "Review Swift fix…" : "Review Cargo fix…") {
+            if note.isEmpty { note = "Please fix the failed proposal check." }
+            checkExcerpt = check.repair
+            problem = ""
+            replacing = true
+        }.help("Preview the task, current drafts and this failure excerpt. Nothing is sent yet.")
+    }
+
     private var checkTitle: String {
         if section == "checks" { return "Back to diff" }
         if checkWarning != nil || !taskChecks.isEmpty { return "Check results" }
@@ -439,7 +454,9 @@ private struct ReviewEditor: View {
                 Button("Pause review…") { pausing = .pause }.buttonStyle(.plain)
                 Menu {
                     if !correcting {
-                        if unfinishedTask { Button("Request fix") { requestingFix = true } }
+                        if unfinishedTask || directRepair != nil {
+                            Button("Request fix") { requestingFix = true }
+                        }
                         Button("Edit locally…") { editingLocally = true }
                         if !paired, let previousCorrection {
                             Button("Reuse last correction") {
@@ -487,13 +504,8 @@ private struct ReviewEditor: View {
                             detail(check.status, check.command)
                             if !check.repair.isEmpty && !local {
                                 detail("Failure excerpt · untrusted", check.repair)
-                                if modelConfigured && checkExcerpt.isEmpty {
-                                    Button(check.swift ? "Review Swift fix…" : "Review Cargo fix…") {
-                                        if note.isEmpty { note = "Please fix the failed proposal check." }
-                                        checkExcerpt = check.repair
-                                        problem = ""
-                                        replacing = true
-                                    }.help("Preview the task, current drafts and this excerpt. Nothing is sent yet.")
+                                if directRepair == nil && modelConfigured && checkExcerpt.isEmpty {
+                                    repairButton(check)
                                 }
                             }
                             DisclosureGroup(check.partial ? "Partial local output" : "Local output") {
@@ -640,7 +652,10 @@ private struct ReviewEditor: View {
                 }.buttonStyle(.link)
             }
             Spacer(minLength: 0)
-            if unfinishedTask {
+            if let check = directRepair {
+                applyButton
+                repairButton(check).buttonStyle(.borderedProminent)
+            } else if unfinishedTask {
                 applyButton
                 Button(fixActionTitle) { replacing = true }.buttonStyle(.borderedProminent)
                     .help("Review the current task and drafts for another attempt. No permission carries over.")
