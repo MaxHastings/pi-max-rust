@@ -313,9 +313,7 @@ impl Work<'_> {
     }
 
     fn lookups(&mut self, actions: &[Vec<Value>]) -> Result<String, String> {
-        if !(1..=4).contains(&actions.len()) {
-            return Err("Choose one to four lookups.".into());
-        }
+        debug_assert!((1..=4).contains(&actions.len()));
         // Give short results only the space they need, even when the
         // longest read is first. A probe is local and never grants edits.
         let lookup = |action: &[Value], limit| {
@@ -753,7 +751,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 self.initial.as_deref().unwrap_or(initial)
             };
             let feedback = if status == INVALID_ACTION {
-                r#"Invalid action discarded. Return one JSON object only. Lookup forms: {"lookup":["find","literal"]} or {"lookup":["read",1,1,20]}. Use positive integer file and line numbers, last line at least first. For an edit use edit (file number), version and spans (first, last, lines). Keep it small. Do not combine files, lookups or finish with an edit. Optional summary submits all staged work."#
+                r#"Invalid action discarded. Return one small JSON object only. No prose, Markdown or extra keys. Lookup forms: {"lookup":["find","literal"]} or {"lookup":["read",1,1,20]}. Group one to four with lookups. Use only listed files and positive integer file and line numbers, last line at least first. For an edit use edit (file number), version and spans (first, last, lines). Do not combine files, lookups or finish with an edit. Optional summary submits all staged work."#
             } else {
                 &status
             };
@@ -763,11 +761,14 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 feedback,
                 self.retrying_failure && work.matches(&self.previous),
             )?;
-            // Keep JSON validation local for larger replies containing source.
-            let kind = if work
-                .lookups
-                .iter()
-                .any(|lookup| lookup.rows.excerpts.iter().any(|row| row.direct_read))
+            // Recover malformed replies with the provider's short JSON
+            // mode. Regular source edits keep the large response budget.
+            // Both still have to pass the same local decoder.
+            let kind = if !repairing
+                && work
+                    .lookups
+                    .iter()
+                    .any(|lookup| lookup.rows.excerpts.iter().any(|row| row.direct_read))
             {
                 Reply::Draft
             } else {
@@ -808,16 +809,27 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             let valid = |s: &str| !s.trim().is_empty() && s.len() <= 1200 && displayable(s);
             // Strict decoding before any map conversion rejects duplicate keys.
             // Never salvage an action or echo any part of a rejected response.
+            // Check the entire group before running even the first lookup.
+            let in_scope = |lookup: &[Value]| match super::query(lookup) {
+                Some(super::Query::Read(i, ..) | super::Query::Find(_, Some(i))) => {
+                    i < work.files.len()
+                }
+                Some(super::Query::Find(_, None)) => true,
+                None => false,
+            };
             let action = reply
                 .trim_start()
                 .starts_with('{')
                 .then(|| serde_json::from_str::<Action>(&reply).ok())
                 .flatten()
                 .filter(|action| match action {
-                    Action::Lookup { lookup, .. } => super::query(lookup).is_some(),
-                    Action::Lookups { lookups, .. } if (1..=4).contains(&lookups.len()) => {
-                        lookups.iter().all(|item| super::query(item).is_some())
+                    Action::Lookup { lookup, .. } => in_scope(lookup),
+                    Action::Lookups { lookups, .. } => {
+                        (1..=4).contains(&lookups.len())
+                            && lookups.iter().all(|item| in_scope(item))
                     }
+                    Action::Edit { edit, .. } => (1..=work.files.len()).contains(edit),
+                    Action::Create { .. } => work.draft.new_source.is_some(),
                     _ => true,
                 });
             // One fresh response per isolated mistake. Transport retries and

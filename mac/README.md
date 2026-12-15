@@ -496,8 +496,10 @@ which checks to run.
 
 Native discards malformed actions in full, including a group with a
 zero, non-numeric or reversed lookup position. A file number outside
-the approved list stops work. Native can request one fresh
-action per isolated mistake, up to three times in a task. Two consecutive
+the approved list rejects the whole action before any lookup or edit.
+Native requests a fresh, compact JSON action without replaying the rejected
+response. This uses the 1,800-token format, up to three times per task.
+Two consecutive
 malformed actions stop work. A transport retry or a truncated response
 does not reset this limit. Native discards truncated replies and asks
 for a smaller action. It can do this a second time only after it accepts

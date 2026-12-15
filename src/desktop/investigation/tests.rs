@@ -2919,7 +2919,6 @@ fn iterative_authority_requires_current_reads_and_scope() {
         vec![r#"{"lookup":["find","old"]}"#, STAGE, FINISH],
         vec![LOOK, r#"{"finish":"ok","command":"run"}"#],
         vec![LOOK, r#"{"finish":"ok","finish":"duplicate"}"#],
-        vec![LOOK, STAGE, r#"{"lookup":["read",3,1]}"#],
     ] {
         let (mut task, prompt, scope) = iterative_task(&root, false);
         let mut actions = script.into_iter();
@@ -3678,8 +3677,52 @@ fn invalid_lookup_groups_yield_no_reusable_evidence_or_authority() {
                 Ok(bad.into())
             })
             .is_err());
-        assert_eq!(calls, 1);
+        assert_eq!(calls, 2);
         assert!(task.rows.excerpts.is_empty());
+    }
+}
+
+#[test]
+fn a_bad_file_number_or_malformed_reply_does_not_erase_valid_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // Keep the probe outside the normal context of the staged diff.
+    fs::write(root.join("a.rs"), "fn old() {}\n\n\n\n\n\n// unseen\n").unwrap();
+    for bad in [
+        "some prose",
+        r#"{"lookup":["read",3,1]}"#,
+        r#"{"lookups":[["read",1,7],["find","private",2]]}"#,
+        r#"{"edit":0,"version":0,"spans":[]}"#,
+        r#"{"create":"private"}"#,
+    ] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut script = [r#"{"lookup":["read",1,1,1]}"#, STAGE, bad, LOOK, FINISH]
+            .into_iter()
+            .enumerate();
+        let (fields, review) = task
+            .run(&prompt, &scope, |sent, _, kind| {
+                let (step, action) = script.next().unwrap();
+                if step == 3 {
+                    assert_eq!(kind, Reply::Json);
+                    assert!(sent.contains("Invalid action discarded"));
+                    assert!(
+                        !sent.contains("some prose")
+                            && !sent.contains("private")
+                            && !sent.contains("unseen")
+                    );
+                }
+                if step == 4 {
+                    assert_eq!(kind, Reply::Draft);
+                }
+                Ok(action.into())
+            })
+            .unwrap();
+        assert!(review.is_some() && fields["interrupted"].is_null());
+        assert!(fields["proposed"]
+            .as_str()
+            .unwrap()
+            .starts_with("fn added()"));
+        assert!(!root.join("private").exists());
     }
 }
 
