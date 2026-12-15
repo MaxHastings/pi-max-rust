@@ -75,8 +75,8 @@ project files are outside this import.
 **Save & Build** and **Save & Maintain** save first and then show the request
 for review. Canceling the request leaves your direction saved.
 
-Build and Maintain prepare a local preview of project sources, up to 96
-files and 2 MiB, from the project root through three subfolder levels.
+Build and Maintain prepare a local preview of project sources, up to 192
+files and 8 MiB, from the project root through three subfolder levels.
 To limit which files Native reads first, turn on **Choose files before
 Build or Maintain** in **Tools**. It resets when you leave the project.
 No model request runs on opening the preview. Use **Inspect request and
@@ -323,8 +323,8 @@ the list locally. **Only matches** selects just the visible files.
 selection. The total includes selected files outside the filter. Choose
 **Show all** to review them or **Clear selection** to deselect all files.
 Review the list, exclude
-sensitive files and choose **Read selected locally** for up to 96 files
-and 2 MiB in total. Files over 512 KiB and empty files are omitted from
+sensitive files and choose **Read selected locally** for up to 192 files
+and 8 MiB in total. Files over 512 KiB and empty files are omitted from
 both lists. Narrow the selection if its names leave too little room for
 lookups. Inspect the snapshot before allowing any disclosure. Qwen can
 then search across all selected files, including ones whose names give

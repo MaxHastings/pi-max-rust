@@ -415,7 +415,9 @@ mod tests {
     fn reviewed_catalog_keeps_explicit_files_across_lookups_and_refresh() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        for i in 1..=97 {
+        let limit = Scope::Selected.limits().0;
+        let last = limit + 1;
+        for i in 1..=last {
             fs::write(
                 root.join(format!("project_module_{i:03}.md")),
                 format!("needle {i}"),
@@ -426,48 +428,55 @@ mod tests {
         let choices = list.local_choices();
         assert!(!choices.to_string().contains("needle"));
         assert!(list.suggest(r#"{"files":[1],"reason":"other"}"#).is_err());
-        let range = |n| json!((2..=n).collect::<Vec<_>>()).to_string();
+        let range = |first| json!((first..=last).collect::<Vec<_>>()).to_string();
         for invalid in [
             "[0]",
             "[1,1]",
-            "[98]",
+            &json!([last + 1]).to_string(),
             "[]",
-            &json!((1..=97).collect::<Vec<_>>()).to_string(),
+            &range(1),
         ] {
             assert!(list.read(&root, list.id(), invalid).is_err());
         }
-        let snap = list.read(&root, list.id(), &range(97)).unwrap();
+        let mut snap = list.read(&root, list.id(), &range(2)).unwrap();
         let preview = snap.preview("Find a needle", "").unwrap();
         assert!(!preview["prompt"]
             .as_str()
             .unwrap()
             .contains("project_module_001"));
+        snap.purpose = super::super::Purpose::Task;
+        let preview = snap
+            .preview_mode("Find a needle and add a regression test", "", true)
+            .unwrap();
+        let request = preview["prompt"].as_str().unwrap();
+        assert!(request.len() <= MAX_PROMPT);
+        assert!(request.contains(&format!("project_module_{last:03}")));
+        assert!(!request.contains("project_module_001"));
         let mut evidence = super::super::Evidence::default();
         let (found, _) = Snapshot::lookup(
             &snap.files,
-            &[json!("find"), json!("needle 97")],
+            &[json!("find"), json!(format!("needle {last}"))],
             &mut evidence,
         )
         .unwrap();
-        assert!(found.contains("project_module_097"));
+        assert!(found.contains(&format!("project_module_{last:03}")));
         assert!(Snapshot::lookup(
             &snap.files,
-            &[json!("read"), json!(97), json!(1)],
+            &[json!("read"), json!(last), json!(1)],
             &mut evidence
         )
         .is_err());
         let record = snap.into_record(evidence);
         fs::write(root.join("new.md"), "new body").unwrap();
         let fresh = record.refresh(&root).unwrap();
-        assert_eq!(fresh.files.len(), 96);
+        assert_eq!(fresh.files.len(), limit);
         assert!(!fresh.files.iter().any(|(n, _)| n == "new.md"));
-        fs::write(root.join("project_module_097.md"), "changed").unwrap();
-        assert!(list.read(&root, list.id(), "[97]").is_err());
-        fs::write(
-            root.join("project_module_097.md"),
-            "x".repeat(MAX_BYTES + 1),
-        )
-        .unwrap();
+        let changed = root.join(format!("project_module_{last:03}.md"));
+        fs::write(&changed, "changed").unwrap();
+        assert!(list
+            .read(&root, list.id(), &json!([last]).to_string())
+            .is_err());
+        fs::write(&changed, "x".repeat(MAX_BYTES + 1)).unwrap();
         assert!(record.refresh(&root).is_err());
     }
 
@@ -475,20 +484,22 @@ mod tests {
     fn selection_size_is_enforced_before_reading_and_again_on_refresh() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        for i in 1..=5 {
-            fs::write(root.join(format!("{i}.md")), "a".repeat(MAX_BYTES)).unwrap();
+        let limit = Scope::Selected.limits().1 / MAX_BYTES;
+        for i in 1..=limit + 1 {
+            fs::write(root.join(format!("{i:02}.md")), "a".repeat(MAX_BYTES)).unwrap();
         }
+        let range = |n| json!((1..=n).collect::<Vec<_>>()).to_string();
         let mut list = Catalog::list(&root, ".", "").unwrap();
         list.local_choices();
-        assert!(list.read(&root, list.id(), "[1,2,3,4,5]").is_err());
-        let snap = list.read(&root, list.id(), "[1,2,3,4]").unwrap();
+        assert!(list.read(&root, list.id(), &range(limit + 1)).is_err());
+        let snap = list.read(&root, list.id(), &range(limit)).unwrap();
         assert!(Snapshot::read(&root, ".", "md", Some(&snap)).is_err());
-        fs::write(root.join("5.md"), "x").unwrap();
-        fs::write(root.join("1.md"), "x").unwrap();
+        fs::write(root.join(format!("{:02}.md", limit + 1)), "x").unwrap();
+        fs::write(root.join("01.md"), "x").unwrap();
         let mut list = Catalog::list(&root, ".", "").unwrap();
         list.local_choices();
-        let snap = list.read(&root, list.id(), "[1,2,3,4,5]").unwrap();
-        fs::write(root.join("1.md"), "z".repeat(MAX_BYTES)).unwrap();
+        let snap = list.read(&root, list.id(), &range(limit + 1)).unwrap();
+        fs::write(root.join("01.md"), "z".repeat(MAX_BYTES)).unwrap();
         assert!(snap.into_record(Default::default()).refresh(&root).is_err());
     }
 

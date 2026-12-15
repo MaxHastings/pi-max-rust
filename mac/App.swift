@@ -2076,7 +2076,7 @@ private struct Workspace: View {
                 Text(contextLabel).lineLimit(1).help([configuration["model"], configuration["url"]].compactMap { $0 }.joined(separator: " · "))
                 Spacer(minLength: 0)
                 if discussing == nil || composingTask {
-                    Text(chooseSources ? "Choose files first" : composingTask ? "Review reads locally · 96 files, 2 MiB max" : "Project actions read locally · 96 files, 2 MiB max")
+                    Text(chooseSources ? "Choose files first" : composingTask ? "Review reads locally · 192 files, 8 MiB max" : "Project actions read locally · 192 files, 8 MiB max")
                         .help("Use Tools to choose files first. Review before sharing sources with Qwen.")
                 }
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 7)

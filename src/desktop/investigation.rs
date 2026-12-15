@@ -34,7 +34,7 @@ impl Scope {
     fn limits(self) -> (usize, usize) {
         match self {
             Self::Narrow => (12, MAX_BYTES),
-            Self::Selected => (96, 2 * 1024 * 1024),
+            Self::Selected => (192, 8 * 1024 * 1024),
         }
     }
 }
@@ -751,7 +751,7 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
         iterative: bool,
     ) -> Result<Value, String> {
         let evidence = check_output(question, output, self.purpose != Purpose::Question)?;
-        let anchors =
+        let mut anchors =
             super::syntax::on_parser_stack(|| self.anchors(&format!("{question} {output}")))
                 .unwrap_or_default();
         let conclusion = if self.purpose != Purpose::Question {
@@ -780,11 +780,24 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
             json!(question),
             json!(self.catalog())
         );
-        if !anchors.is_empty() {
-            prompt.push_str(&format!("\nSelected Rust declaration names matching question or check output words [file number, line and name only]: {}",json!(anchors)));
-        }
-        if prompt.len() + 2 * LOOKUP_RESERVE > MAX_PROMPT {
+        // Iterative tasks age out old reads within INVESTIGATION_BYTES.
+        // Reserve space in the smaller initial request for attachments only
+        // when needed. Never reject an explicit scope for optional hints.
+        let limit = if iterative {
+            MAX_PROMPT
+        } else {
+            MAX_PROMPT - LOOKUP_RESERVE
+        };
+        if prompt.len() > limit {
             return Err("Shorten the question or choose a narrower scope.".into());
+        }
+        while !anchors.is_empty() {
+            let hints = format!("\nSelected Rust declaration names matching question or check output words [file number, line and name only]: {}",json!(anchors));
+            if prompt.len() + hints.len() <= limit {
+                prompt.push_str(&hints);
+                break;
+            }
+            anchors.pop();
         }
         let mut details = json!({"scope":self.id,"prompt":prompt,"url":super::URL,"model":super::MODEL,
                    "requests": REQUESTS.to_string(), "investigationBytes": INVESTIGATION_BYTES.to_string(), "files":json!(self.files).to_string(),
