@@ -537,12 +537,11 @@ same request cap. With **Start & check**, Native allows for a full request
 timeout when deciding whether to check a draft near the deadline. **Explain evidence** can reuse the last task
 request under a separate preview. Ordinary investigations and file
 corrections retain their smaller limits. Qwen
-can group up to four searches or reads per request. Each direct read
-adds room for up to 6,000 bytes of results. Searches in the same group
-add up to 6,000 bytes together. The group shares this space, with the
-same per-result limit as a single lookup.
-A read can request an inclusive range or continue from a starting line
-until the result limit. Each response is requested as JSON. The limit
+can group up to four searches or reads per request. A read with an
+explicit end line can use the group's full 24,000 bytes of results.
+Smaller lookups get their share first. Searches and reads without an
+end line use up to 6,000 bytes each. A search-only group shares 6,000
+bytes in total. Each response is requested as JSON. The limit
 is 1,800 tokens, or 3,600 with a current read. If the provider cuts off
 a reply at its output limit, the next draft requests with a current read
 allow up to 6,000 tokens until the next accepted edit. Native discards the

@@ -1000,7 +1000,16 @@ Start by reading or searching for the behavior the user describes. Follow it thr
         };
         let mut results = actions
             .iter()
-            .map(|a| lookup(a, limit.min(GROUP_BYTES)))
+            .map(|a| {
+                // A requested range can use the spare capacity of the group.
+                // Searches and open-ended reads still have short pages.
+                let cap = if a.len() == 4 && a[0] == "read" {
+                    limit
+                } else {
+                    limit.min(GROUP_BYTES)
+                };
+                lookup(a, cap)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut order: Vec<_> = (0..actions.len()).collect();
         order.sort_by_key(|&i| results[i].text.len());

@@ -3945,6 +3945,47 @@ fn an_iterative_task_can_only_create_at_the_reserved_path_and_revise_by_version(
 }
 
 #[test]
+fn an_explicit_read_can_use_the_group_budget_without_losing_its_tail_on_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let text = (1..=400)
+        .map(|n| format!("// line {n} {}\n", "x".repeat(78)))
+        .collect::<String>();
+    fs::write(root.join("a.rs"), &text).unwrap();
+    for group in [
+        r#"{"lookup":["read",1,20,400]}"#,
+        r#"{"lookups":[["read",1,20,400],["read",1,1,2]]}"#,
+        r#"{"lookups":[["find","absent"],["read",1,20,400]]}"#,
+    ] {
+        let (mut task, prompt, scope) = iterative_task(&root, false);
+        let mut script = [
+            group,
+            r#"{"lookup":["read",1,16,25]}"#,
+            r#"{"edit":1,"version":0,"spans":[{"first":350,"last":350,"lines":["// unseen"]}]}"#,
+            r#"{"edit":1,"version":0,"spans":[{"first":200,"last":200,"lines":["// accepted"]}],"finish":"Done"}"#,
+        ].into_iter().enumerate();
+        let (fields, _) = task
+            .run(&prompt, &scope, |sent, _, _| {
+                let (step, action) = script.next().unwrap();
+                assert!(sent.len() <= TASK_BYTES);
+                if step > 0 {
+                    assert!(sent.contains("// line 200 ") && !sent.contains("// line 350 "));
+                    assert_eq!(sent.matches("// line 20 ").count(), 1);
+                    assert!(!sent.contains("// unseen"));
+                }
+                if step == 3 {
+                    assert!(sent.contains("Edit rejected"));
+                }
+                Ok(action.into())
+            })
+            .unwrap();
+        let proposed = fields["proposed"].as_str().unwrap();
+        assert_eq!(proposed.lines().nth(199), Some("// accepted"));
+        assert_eq!(proposed.lines().nth(349), text.lines().nth(349));
+    }
+}
+
+#[test]
 fn grouped_reads_reuse_unused_space_without_authorizing_discarded_rows() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
