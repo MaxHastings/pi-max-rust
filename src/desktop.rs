@@ -475,6 +475,15 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("Finish reviewing the clarification first.".into());
     }
     let reconsider = state.reconsider.take();
+    if op == "expand_sources" {
+        let id = field("catalog")?;
+        let root = std::path::Path::new(field("root")?);
+        let names = state
+            .catalog
+            .as_mut()
+            .ok_or("Review suggested files first.")?;
+        return names.expand(root, id);
+    }
     if state.catalog.is_some() && !matches!(op, "back" | "cancel" | "load" | "send" | "snapshot") {
         return Err("Finish reviewing source names first.".into());
     }

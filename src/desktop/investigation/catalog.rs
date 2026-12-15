@@ -165,6 +165,19 @@ impl Catalog {
         &self.id
     }
 
+    // The user can widen a suggestion to the original list. Keep the same
+    // IDs and identities, even if names on disk have changed in between.
+    pub(in crate::desktop) fn expand(&mut self, root: &Path, id: &str) -> Result<Value, String> {
+        if root != self.root
+            || id != self.id
+            || self.offered.is_empty()
+            || !matches!(self.scope, Scope::Narrow)
+        {
+            return Err("Review suggested files first.".into());
+        }
+        Ok(self.local_choices())
+    }
+
     pub(in crate::desktop) fn local_choices(&mut self) -> Value {
         self.scope = Scope::Selected;
         self.offered = (1..=self.names.len()).collect();
@@ -177,7 +190,7 @@ impl Catalog {
             })
             .collect();
         let (files, bytes) = self.scope.limits();
-        json!({"choices":json!(rows).to_string(), "maxFiles":files.to_string(), "maxBytes":bytes.to_string()})
+        json!({"scope":self.id, "choices":json!(rows).to_string(), "maxFiles":files.to_string(), "maxBytes":bytes.to_string()})
     }
 
     pub(in crate::desktop) fn prompt(
@@ -358,6 +371,35 @@ mod tests {
         assert!(names.read(&root, names.id(), "[1]").is_err());
         assert!(Catalog::list(&root, "../", "").is_err());
         assert!(Catalog::list(&root, "alias", "").is_err());
+    }
+
+    #[test]
+    fn widening_a_suggestion_preserves_the_list_and_checks_every_selected_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("b.rs"), "suggested body").unwrap();
+        fs::write(root.join("c.rs"), "missed body").unwrap();
+        fs::write(root.join("d.rs"), "old body").unwrap();
+        let mut names = Catalog::list(&root, ".", "").unwrap();
+        let id = names.id().to_owned();
+        assert!(names.expand(&root, &id).is_err());
+        names
+            .suggest(r#"{"files":[1],"reason":"relevant"}"#)
+            .unwrap();
+        assert!(names.expand(&root, "stale").is_err());
+        assert!(names.expand(&root.join("other"), &id).is_err());
+        assert!(names.read(&root, &id, "[2]").is_err());
+        fs::write(root.join("a.rs"), "new body").unwrap();
+        fs::write(root.join("d.rs"), "changed body").unwrap();
+        let rows = names.expand(&root, &id).unwrap();
+        assert_eq!(rows["scope"], id);
+        let choices = rows["choices"].as_str().unwrap();
+        assert!(choices.contains("c.rs") && !choices.contains("body") && !choices.contains("a.rs"));
+        assert!(names.expand(&root, &id).is_err());
+        assert!(names.read(&root, &id, "[1,3]").is_err());
+        assert!(names.read(&root, &id, "[4]").is_err());
+        let selection = names.read(&root, &id, "[2]").unwrap();
+        assert_eq!(selection.files, vec![("c.rs".into(), "missed body".into())]);
     }
 
     #[test]

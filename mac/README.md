@@ -215,9 +215,12 @@ themselves be sensitive. From Build from plan, **List names with plan**
 also shows your saved plan. **Send names, goal and plan** includes it so
 the model can choose files relevant to the next step. Choose ordinary
 Build to omit the plan. Neither option attaches files or test logs. Qwen
-suggests file numbers from this list. Deselect unwanted suggestions before
-**Read selected locally**. Changed or unavailable selections can require a
-fresh list. Review the resulting snapshot separately before authorizing
+suggests file numbers from this list. Deselect unwanted suggestions. If
+Qwen missed a file, **Choose from full list** keeps your checked items
+and opens the original list with local filters and selection limits.
+It makes no additional model request and reads no file contents.
+**Read selected locally** checks the chosen files against that list.
+Changed or unavailable selections can require a fresh list. Review the resulting snapshot separately before authorizing
 any investigation. Back returns to manual selection with your draft intact.
 
 ## Investigating a question

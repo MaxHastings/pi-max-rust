@@ -164,15 +164,17 @@ struct InvestigationSheet: View {
     @State private var selected = Set<String>()
     @State private var suggesting = false
 
-    private func listNames(local: Bool) {
-        let input = ["op":"list_sources", "replaceReview":replacement?.review ?? "", "local":local ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
+    private func listNames(local: Bool, expanding id: String? = nil) {
+        let input = ["op":id == nil ? "list_sources" : "expand_sources", "catalog":id ?? "", "replaceReview":replacement?.review ?? "", "local":local ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
         error = ""
         reading = true
         Task {
             let result = await Task.detached { call(input) }.value
             reading = false
-            if let problem = result["error"] { error = problem }
-            else {
+            if let problem = result["error"] {
+                if id != nil { forget() }
+                error = problem
+            } else {
                 if local {
                     guard let raw = result["choices"],
                           let rows = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)),
@@ -183,7 +185,9 @@ struct InvestigationSheet: View {
                     }
                     choices = rows
                 }
+                let reason = catalog["reason"]
                 catalog = result
+                if id != nil { catalog["reason"] = reason }
             }
         }
     }
@@ -238,7 +242,11 @@ struct InvestigationSheet: View {
             } else {
                 if local {
                     Text("Choose a source scope").font(.title2.bold())
-                    Text("Nothing sent. Select only files Qwen may search. Review their contents locally before deciding what to share.")
+                    if catalog["reason"] != nil {
+                        Text("Your selections are still checked. Add or remove files before reading locally. Only names, sizes and the reviewed request have been sent.")
+                    } else {
+                        Text("Nothing sent. Select only files Qwen may search. Review their contents locally before deciding what to share.")
+                    }
                     HStack {
                         TextField("Filter paths", text: $pathFilter).accessibilityLabel("Filter paths")
                         if !pathFilter.isEmpty {
@@ -282,6 +290,9 @@ struct InvestigationSheet: View {
             if !suggesting {
                 HStack {
                     Button("Back", action: forget)
+                    if !local && !choices.isEmpty {
+                        Button("Choose from full list…") { listNames(local: true, expanding: id) }
+                    }
                     Spacer()
                     leaveReview
                     if choices.isEmpty, let prompt = catalog["prompt"] {
