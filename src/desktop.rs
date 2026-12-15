@@ -102,10 +102,21 @@ impl Session {
         if !self.owns(run) {
             return false;
         }
-        self.delta.push_str(activity);
+        if let Some(control) = &self.steering {
+            control.activity(activity);
+        } else {
+            self.delta.push_str(activity);
+        }
         self.investigation_request = prompt.to_owned();
         self.action = Some((std::time::Instant::now(), 0));
         true
+    }
+
+    fn take_delta(&mut self) -> String {
+        match &self.steering {
+            Some(control) => control.take_activity(),
+            None => std::mem::take(&mut self.delta),
+        }
     }
 
     fn action_progress(&mut self, run: &Arc<()>, received: usize) -> bool {
@@ -296,7 +307,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return state.switch_thread(input);
     }
     if op == "progress" {
-        let mut progress = json!({"delta":std::mem::take(&mut state.delta),
+        let mut progress = json!({"delta":state.take_delta(),
                   "evidence":std::mem::take(&mut state.investigation_request),
                   "phase":state.phase()});
         if let Some(control) = &state.steering {
@@ -1151,7 +1162,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             let evidence = std::mem::take(&mut state.investigation_request);
             // Scoped calls publish activity only. Preserve steps that failed
             // before the next UI poll without retaining partial model text.
-            let tail = std::mem::take(&mut state.delta);
+            let tail = state.take_delta();
             state.stop();
             let mut reply = match result {
                 Ok((mut trace, Some(revised))) if repairing => {
@@ -1554,6 +1565,27 @@ mod tests {
         assert!(!state.update(&old, "late"));
         assert!(state.update(&new, "new"));
         assert_eq!(state.delta, "new");
+    }
+
+    #[test]
+    fn task_events_before_a_local_check_are_immediate_ordered_and_delivered_once() {
+        let run = Arc::new(());
+        let control = investigation::Steering::new("scope");
+        let mut state = Session {
+            running: Some(run.clone()),
+            steering: Some(control.clone()),
+            ..Default::default()
+        };
+        assert!(state.begin_action(&run, "Read A\n", "private request"));
+        control.activity("Staged A\n");
+        assert_eq!(state.take_delta(), "Read A\nStaged A\n");
+        assert!(state.take_delta().is_empty());
+        control.activity("Staged B\n");
+        assert!(state.begin_action(&run, "Check failed\n", "private retry"));
+        assert_eq!(state.take_delta(), "Staged B\nCheck failed\n");
+        state.stop();
+        control.activity("late");
+        assert!(state.take_delta().is_empty());
     }
 
     #[test]

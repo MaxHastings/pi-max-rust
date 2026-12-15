@@ -1134,6 +1134,8 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     if test_now {
                         activity.push_str(&format!("{status}\n"));
                     }
+                    control.activity(&activity[delivered..]);
+                    delivered = activity.len();
                     let start = Instant::now();
                     let tested = (|| {
                         let mut replacements = Vec::new();

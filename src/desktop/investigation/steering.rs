@@ -22,6 +22,7 @@ struct Updates {
     testing: Option<(Instant, &'static str)>,
     drafts: Option<String>,
     searches: Vec<String>,
+    activity: String,
 }
 
 enum State {
@@ -64,6 +65,21 @@ impl Steering {
         if let Ok(mut state) = self.state.lock() {
             *state = State::Stopped; // Drop the sender to release a waiting worker.
         }
+    }
+
+    // Checks can block the next provider request for a long time.
+    // Keep validated events in order across both kinds of work.
+    pub(in crate::desktop) fn activity(&self, text: &str) {
+        if let Ok(mut updates) = self.updates.lock() {
+            updates.activity.push_str(text);
+        }
+    }
+
+    pub(in crate::desktop) fn take_activity(&self) -> String {
+        self.updates
+            .lock()
+            .map(|mut updates| std::mem::take(&mut updates.activity))
+            .unwrap_or_default()
     }
 
     pub(super) fn testing(&self, started: Option<(Instant, &'static str)>) -> bool {
