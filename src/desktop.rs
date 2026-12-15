@@ -604,8 +604,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 || catalog.is_some()
                 || state.review.is_some()
                 || state.preview.is_some()
-                || input["purpose"] != "task"
-                || input["iterative"] != "yes"
+                || !matches!(
+                    (input["purpose"].as_str(), input["iterative"].as_str()),
+                    (Some("task"), Some("yes")) | (Some("discovery"), Some("no"))
+                )
                 || input["refresh"] != ""
                 || input["carry"] != ""
                 || input["continueDraft"] == "yes"
@@ -959,7 +961,10 @@ fn dispatch(input: &Value) -> Result<Value, String> {
                 Err(error) => json!({"error":error, "evidence":evidence, "activityTail":tail}),
             };
             if let Some(mut pending) = pending {
-                if let Some((id, retry)) = pending.retry_task() {
+                if let Some((id, retry)) = pending
+                    .retry_task()
+                    .or_else(|| pending.recommendation(&reply))
+                {
                     reply["retryTask"] = json!(json!(retry).to_string());
                     reply["retryId"] = json!(id);
                     state.thread.retries.insert(id.to_owned(), retry);

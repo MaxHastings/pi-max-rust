@@ -1,7 +1,10 @@
 import SwiftUI
 
 struct SavedTask: Codable {
-    let goal: String
+    var goal: String
+    var suggested: Bool?
+    var isSuggestion: Bool { suggested == true }
+    var reviewLabel: String { isSuggestion ? "Review saved suggestion…" : "Retry saved task…" }
     let paths: [String]
     let targets: [Int]?
 
@@ -71,7 +74,9 @@ struct ConversationLibrary: View {
     @State private var retrying = false
     private var retryCandidates: [Int] {
         guard entry == nil else { return [] }
-        return selected.sorted().filter { retryTasks.indices.contains($0) && retryTasks[$0] != nil }
+        let candidates = selected.sorted().filter { retryTasks.indices.contains($0) && retryTasks[$0] != nil }
+        let started = candidates.filter { retryTasks[$0]?.isSuggestion == false }
+        return started.isEmpty ? candidates : started
     }
     private var selectedRetry: Int? {
         let candidates = retryCandidates
@@ -254,7 +259,7 @@ struct ConversationLibrary: View {
 
     @ViewBuilder private var saveControls: some View {
         if let index = selectedRetry, let retry = retryTasks[index] {
-            Toggle("Remember task wording and input paths for retry", isOn: $rememberTask)
+            Toggle(retry.isSuggestion ? "Remember suggestion and input paths for review" : "Remember task wording and input paths for retry", isOn: $rememberTask)
             if rememberTask {
                 ScrollView {
                     Text(verbatim: retry.goal + "\n\n" + retry.inputSummary)
@@ -262,7 +267,7 @@ struct ConversationLibrary: View {
                 }.frame(height: 78)
             }
         } else if retryCandidates.count > 1 {
-            Text("Saving these turns keeps the transcript only. Select a single retryable task to keep its goal and paths too.").font(.caption).foregroundStyle(.secondary)
+            Text("Saving these turns keeps the transcript only. Select one task or one suggestion to keep its goal and paths too.").font(.caption).foregroundStyle(.secondary)
         }
         if !draft.isEmpty {
             Toggle("Save this unsent draft too", isOn: $includeDraft)
@@ -278,8 +283,8 @@ struct ConversationLibrary: View {
 
     private var continueControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if modelConfigured && savedTask != nil {
-                Button("Retry saved task…") { retrying = true }.disabled(!draft.isEmpty)
+            if modelConfigured, let savedTask {
+                Button(savedTask.reviewLabel) { retrying = true }.disabled(!draft.isEmpty)
                 Text("Review the original goal and file list. Saved turns and attachments are omitted.").font(.caption)
             }
             Text("Next question or task · starts with the saved draft, if any")

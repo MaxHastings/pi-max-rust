@@ -55,6 +55,13 @@ once for a lookup within the original request limit. If the evidence stays
 empty, Native reports that the review was inconclusive. No edit grant exists
 during discovery.
 
+Choose **Give me another** on a source recommendation to look for an
+alternative. Review the editable focus, including the earlier suggestion
+to skip, before reading the same paths locally. Review the new snapshot
+and request before sharing. This is another read-only investigation. Both
+suggestions remain in the thread. You can return to the first even if you
+change Direction or switch threads.
+
 Choose **Review task** on a suggestion to edit the proposed work and
 read the same files again. Reusing prior excerpts is optional and requires
 unchanged files. Review permissions before **Start task**. This can produce
@@ -88,6 +95,14 @@ turns and original draft alongside your current work. The old thread keeps
 its own draft. Earlier failures and writes are historical text. They confer
 no permission, current check result or model context. Review a fresh
 question or select saved turns explicitly to share them.
+
+To revisit a recommendation after quitting, select its turn and choose
+**Remember suggestion and input paths for review**. Inspect the exact
+wording, which may be shorter for long suggestions. **Review saved
+suggestion** opens the task editor. Read the paths again before granting
+access. Previous excerpts and permissions stay out. Only one set of
+details can be saved at a time. A started task takes priority over its
+recommendation when both turns are selected.
 
 To return to a specific task, select its turn. You can include other turns
 such as corrections, check results and follow-up questions. If several
@@ -284,8 +299,9 @@ or lookups. A completed retry starts a chat with that evidence.
 
 ## Iterative tasks
 
-From **Inspect sources**, **Create task** or a fresh task review, select
-**Work iteratively** before reading files. Choose whether a second file
+From **Create task** or a fresh task review, select **Work iteratively**
+before reading files. After a read-only investigation, choose **Review
+task** on a suggestion to begin this step. Choose whether a second file
 may change. Review the first request and every file in the snapshot.
 By default the agent can draft in any file in the reviewed list. Choose
 **Choose editable files** to limit changes to specific files while keeping

@@ -85,10 +85,25 @@ impl Pending {
     // select the turn and opt in before anything is saved to the profile.
     pub fn retry_task(&self) -> Option<(&str, SavedTask)> {
         let draft = self.draft.as_ref()?;
-        Some((
+        Some(self.task_paths(draft.goal.clone(), false))
+    }
+
+    // Only a validated recommendation gets a path list. This never
+    // promotes discovery into a draft or carries the old excerpts.
+    pub fn recommendation(&self, reply: &Value) -> Option<(&str, SavedTask)> {
+        if self.snapshot.purpose != super::Purpose::Discovery {
+            return None;
+        }
+        let change = reply["change"].as_str()?;
+        Some(self.task_paths(change.to_owned(), true))
+    }
+
+    fn task_paths(&self, goal: String, suggested: bool) -> (&str, SavedTask) {
+        (
             &self.snapshot.id,
             SavedTask {
-                goal: draft.goal.clone(),
+                goal,
+                suggested,
                 paths: self
                     .snapshot
                     .files
@@ -97,7 +112,7 @@ impl Pending {
                     .collect(),
                 targets: self.existing_targets(),
             },
-        ))
+        )
     }
 
     // A reserved new path is a separate, explicit choice on every attempt.

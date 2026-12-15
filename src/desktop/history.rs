@@ -29,6 +29,8 @@ struct Conversation {
 #[serde(deny_unknown_fields)]
 pub(super) struct SavedTask {
     pub(super) goal: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) suggested: bool,
     pub(super) paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) targets: Option<Vec<usize>>,
@@ -43,7 +45,10 @@ impl SavedTask {
     ) -> Result<(super::investigation::Snapshot, Option<Vec<usize>>), String> {
         let names: Vec<String> =
             serde_json::from_str(input["retryPaths"].as_str().ok_or(STALE)?).map_err(|_| STALE)?;
-        if names != self.paths || !self.valid() {
+        if names != self.paths
+            || !self.valid()
+            || (input["purpose"] == "discovery" && !self.suggested)
+        {
             return Err(STALE.into());
         }
         let snapshot = super::investigation::Snapshot::reopen(root, project, &names)?;
@@ -55,6 +60,7 @@ impl SavedTask {
         !self.goal.trim().is_empty()
             && displayable(&self.goal)
             && self.goal.len() <= 1600
+            && (!self.suggested || self.targets.is_none())
             && !self.paths.is_empty()
             && self.paths.len() <= 96
             && self.targets.as_ref().is_none_or(|targets| {

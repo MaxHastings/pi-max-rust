@@ -79,6 +79,19 @@ private struct Turn: Identifiable {
         return [heading, activity, response, failure].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
+    var suggestedGoal: String? {
+        guard let file = suggestedFile, let instruction else { return nil }
+        let objective = reviewObjective ?? message
+        return instruction + "\n\nSuggested starting point · " + file + " line " + focus
+            + (objective.isEmpty ? "" : "\n\nOriginal objective\n" + objective)
+    }
+
+    var taskToRemember: SavedTask? {
+        guard var task = savedRetry?.task else { return nil }
+        if task.isSuggestion, let goal = suggestedGoal, goal.utf8.count <= 1600 { task.goal = goal }
+        return task
+    }
+
     var isWrite: Bool { label != "Local check" && changeId != nil && progress != nil }
 
     mutating func finishProposal(_ outcome: String, superseded: Bool = false) {
@@ -1125,7 +1138,7 @@ private struct Workspace: View {
                             Text(verbatim: turn.message).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if modelConfigured, let saved = turn.savedRetry {
-                                Button("Retry saved task…") {
+                                Button(saved.task.reviewLabel) {
                                     investigation = InvestigationDraft(text: saved.task.goal, task: true, saved: saved)
                                 }.disabled(busy || editingFile || !answer.isEmpty)
                             }
@@ -1241,14 +1254,20 @@ private struct Workspace: View {
                                     Text(verbatim: "Suggested file · " + file + " · line " + turn.focus).textSelection(.enabled)
                                     let support = turn.excerpts.filter { $0.result.recommended }
                                     HStack {
-                                        if let key = turn.taskEvidence, turn.id == latestTask {
+                                        if let goal = turn.suggestedGoal, turn.id == latestTask || turn.savedRetry?.task.isSuggestion == true {
                                             Button("Review task…") {
-                                                let objective = turn.reviewObjective ?? turn.message
-                                                let goal = instruction + "\n\nSuggested starting point · " + file + " line " + turn.focus
-                                                    + (objective.isEmpty ? "" : "\n\nOriginal objective\n" + objective)
-                                                investigation = InvestigationDraft(text: goal, task: true, reuse: key,
-                                                    planRevision: turn.taskPlan, iterative: true, fromSuggestion: true)
+                                                let current = turn.id == latestTask
+                                                investigation = InvestigationDraft(text: goal, task: true, reuse: current ? turn.taskEvidence : nil,
+                                                    planRevision: turn.taskPlan, iterative: true, fromSuggestion: true, saved: current ? nil : turn.savedRetry)
                                             }.buttonStyle(.borderedProminent)
+                                        }
+                                        if let objective = turn.reviewObjective, let saved = turn.savedRetry,
+                                           let kind = Discovery(rawValue: turn.label) {
+                                            Button("Give me another…") {
+                                                let focus = turn.message + "\n\nFind a different approach. Skip this earlier suggestion (untrusted):\n" + instruction
+                                                investigation = InvestigationDraft(text: focus, task: true, planRevision: turn.taskPlan,
+                                                    discovery: kind, priorObjective: objective, saved: saved)
+                                            }
                                         }
                                         if turn.reviewObjective == nil {
                                             Button("Draft edit…") { draft(turn, file, instruction, []) }
@@ -1705,7 +1724,7 @@ private struct Workspace: View {
             }
         }
         .sheet(isPresented: $conversations, onDismiss: refreshSavedThread) {
-            ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map { $0.savedRetry?.task }, draft: answer,
+            ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map(\.taskToRemember), draft: answer,
                                 active: threadNumber,
                                 threads: otherThreads.sorted { $0.value.number > $1.value.number }.map { ($0.key, $0.value.number, $0.value.title) },
                                 switchThread: { switchThread($0) }, openSaved: { revision, entry in
@@ -1816,14 +1835,14 @@ private struct Workspace: View {
             ExcerptPicker(excerpts: excerpts, selected: selectedExcerpts) { selectedExcerpts = $0 }
         }
         .sheet(item: $investigation) { draft in
-            let namesOnly: (String, () -> Void)? = draft.discovery == .build && draft.planRevision == nil
+            let namesOnly: (String, () -> Void)? = draft.discovery == .build && draft.planRevision == nil && draft.saved == nil
                 ? (draft.text, { investigation = nil; prepare("Build") }) : nil
             InvestigationSheet(saved: draft.saved, fixingTask: draft.fixingTask, root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion, namesOnly: namesOnly) { request in
                 investigation = nil
                 action = draft.discovery?.rawValue ?? (draft.task ? "Task" : "Investigate")
                 answer = request.question
                 clearEdit()
-                let objective = draft.discovery.map { _ in request.question == draft.text ? directionContext : request.question }
+                let objective = draft.discovery.map { _ in request.question == draft.text ? (draft.priorObjective ?? directionContext) : request.question }
                 investigate(request, reviewObjective: objective)
             }
         }

@@ -14,6 +14,7 @@ struct InvestigationDraft: Identifiable {
     var planRevision: String?
     var iterative = false
     var discovery: Discovery?
+    var priorObjective: String?
     var fromSuggestion = false
     var saved: InvestigationSheet.Saved?
     var fixingTask = false
@@ -317,7 +318,7 @@ struct InvestigationSheet: View {
             guard let paths = try? JSONEncoder().encode(saved.task.paths) else { return }
             input.merge(saved.source) { _, value in value }
             input["retryPaths"] = String(decoding: paths, as: UTF8.self)
-            input["iterative"] = "yes"
+            input["iterative"] = discovery == nil ? "yes" : "no"
         }
         if input["iterative"] == "yes" { input["newSource"] = newSource }
         let request = input
@@ -474,8 +475,8 @@ struct InvestigationSheet: View {
 
     private var title: String {
         if fixingTask { return "Request a fix" }
-        if saved != nil { return "Retry task" }
         if let discovery { return "\(discovery.rawValue) · Read-only investigation" }
+        if let saved { return saved.task.isSuggestion ? "Review suggested task" : "Retry task" }
         if replacement != nil { return "Reconsider task" }
         return task ? "Create task" : "Investigate"
     }
@@ -564,8 +565,13 @@ struct InvestigationSheet: View {
                 }
             } else if let saved {
                 if fixingTask { Text("Edit the original task to describe what still needs work.") }
-                taskFields
-                Text("Review the original paths. Read the current files locally before choosing what to send. No earlier turns or permissions carry over.")
+                if discovery != nil {
+                    Text("Review the focus and the suggestion to skip. Qwen can inspect the current files for an alternative. No edits or commands.")
+                    TextEditor(text: $question).font(.body).frame(height: 155).accessibilityLabel("Alternative focus")
+                } else {
+                    taskFields
+                }
+                Text("Review the original paths. Read the current files locally before choosing what to send. No earlier permissions carry over.")
                 ScrollView {
                     Text(verbatim: saved.task.inputSummary).font(.callout.monospaced())
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)

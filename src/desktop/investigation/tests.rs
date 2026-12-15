@@ -3507,6 +3507,14 @@ fn maintenance_discovery_can_cite_a_problem_but_has_no_edit_grant() {
         fs::read_to_string(root.join("a.rs")).unwrap(),
         "fn first() {}\n"
     );
+    assert!(pending
+        .recommendation(&json!({"reply":"blocked"}))
+        .is_none());
+    let (id, suggestion) = pending.recommendation(&reply).unwrap();
+    assert!(suggestion.suggested && suggestion.targets.is_none());
+    assert_eq!(suggestion.goal, "Handle empty input.");
+    assert_eq!(suggestion.paths, ["a.rs"]);
+    assert_eq!(id, scope);
 }
 
 #[test]
@@ -3576,6 +3584,55 @@ fn retry_keeps_read_only_context_but_requires_a_new_grant() {
         .unwrap()
         .contains("ONLY file numbers [2]"));
     assert!(dispatch(&json!({"op":"restrict_draft","scope":result["draftScope"],"prompt":result["prompt"],"targets":"[1,2]"})).is_err());
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    *SESSION.lock().unwrap() = Session::default();
+}
+
+#[test]
+fn alternatives_read_current_files_without_granting_draft_or_consuming_the_first_choice() {
+    use crate::desktop::{dispatch, tests::DISPATCH_TEST, Session, SESSION};
+    let _guard = DISPATCH_TEST.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn before() {}").unwrap();
+    let (mut pending, _, _) = iterative_task(&root, false);
+    pending.snapshot.purpose = Purpose::Discovery;
+    let (id, suggestion) = pending
+        .recommendation(&json!({"change":"Prior suggestion."}))
+        .unwrap();
+    let mut request = json!({"op":"snapshot","root":root,"scope":"","purpose":"discovery",
+        "answer":"Different approach","refresh":"","carry":"","iterative":"no",
+        "liveRetry":id,"retryPaths":json!(suggestion.paths).to_string()});
+    {
+        let mut state = SESSION.lock().unwrap();
+        *state = Session::default();
+        state.open_threads(&root).unwrap();
+        state.thread.retries.insert(id.to_owned(), suggestion);
+    }
+    fs::write(root.join("a.rs"), "fn after() {}").unwrap();
+    fs::write(root.join("b.rs"), "fn unrelated() {}").unwrap();
+    for (key, value) in [
+        ("iterative", "yes"),
+        ("related", "yes"),
+        ("carry", id),
+        ("retryPaths", "[]"),
+    ] {
+        let mut bad = request.clone();
+        bad[key] = json!(value);
+        assert!(dispatch(&bad).is_err());
+    }
+    let alternative = dispatch(&request).unwrap();
+    assert!(alternative["draftScope"].is_null());
+    assert!(alternative["files"].as_str().unwrap().contains("after"));
+    assert!(!alternative.to_string().contains("unrelated"));
+    assert!(!alternative.to_string().contains("Prior suggestion."));
+    dispatch(&json!({"op":"cancel"})).unwrap();
+    request["purpose"] = json!("task");
+    request["iterative"] = json!("yes");
+    let task = dispatch(&request).unwrap();
+    assert!(task["draftScope"].is_string());
+    assert_ne!(task["scope"], alternative["scope"]);
+    assert!(task["allowRelated"].is_null());
     dispatch(&json!({"op":"cancel"})).unwrap();
     *SESSION.lock().unwrap() = Session::default();
 }
