@@ -905,6 +905,10 @@ impl Review {
         &self.proposed.text
     }
 
+    pub(super) fn staged_diff(&self) -> &str {
+        &self.diff
+    }
+
     // The replacement already mapped the exact read mask through insertions
     // and deletions. Only these runs can be refreshed without a new lookup.
     pub(super) fn staged_ranges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {

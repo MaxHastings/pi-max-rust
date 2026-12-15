@@ -791,6 +791,7 @@ private struct Workspace: View {
     @State private var includePlan = false
     @State private var phase = ""
     @State private var taskProgress: Fields = [:]
+    @State private var liveDrafts: [LiveDraft] = []
     @State private var guidance = ""
     @State private var steeringError = ""
     @State private var canReply = false
@@ -1302,6 +1303,7 @@ private struct Workspace: View {
         if correction == nil && (question == nil || question == answer) { answer = "" }
         let id = turns[index].id
         taskProgress = [:]
+        liveDrafts = []
         steeringError = ""
         activeTurn = id
         phase = "Waiting for Qwen"
@@ -1313,7 +1315,8 @@ private struct Workspace: View {
                     let progress = call(["op": "progress"])
                     phase = progress["phase"] ?? phase
                     if progress["taskScope"] == scope {
-                        taskProgress = progress.filter { !["delta", "evidence", "phase"].contains($0.key) }
+                        if let changes = progress["liveDrafts"] { liveDrafts = LiveDraft.decode(changes) }
+                        taskProgress = progress.filter { !["delta", "evidence", "phase", "liveDrafts"].contains($0.key) }
                     }
                     if scope.isEmpty { turns[index].response += progress["delta"] ?? "" }
                     else {
@@ -1406,6 +1409,7 @@ private struct Workspace: View {
         turns[index].unsentGuidance = guidance
         guidance = ""
         taskProgress = [:]
+        liveDrafts = []
         activeTurn = nil
     }
 
@@ -1595,6 +1599,9 @@ private struct Workspace: View {
                                     }
                                     if !turn.activity.isEmpty {
                                         AgentActivity(text: turn.activity, running: active)
+                                    }
+                                    if active && !liveDrafts.isEmpty {
+                                        LiveChanges(drafts: liveDrafts)
                                     }
                                     if !turn.unsentGuidance.isEmpty {
                                         DisclosureGroup("Unsent guidance · local only") {

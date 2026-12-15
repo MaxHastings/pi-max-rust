@@ -58,7 +58,8 @@ struct AgentActivity: View {
                 status = String(line[prefix.range.upperBound...])
             } else { status = String(line) }
             draft = status.hasPrefix("Staged ")
-            warning = ["Edit rejected", "Invalid action", "Task interrupted", "Output limit", "Retrying interrupted"]
+            warning = ["Edit rejected", "Invalid action", "Task interrupted", "Output limit", "Retrying interrupted",
+                       "Cargo on draft copy · Failed", "Cargo check unavailable"]
                 .contains(where: status.hasPrefix) || (draft && status.hasSuffix(" · Syntax error"))
             if draft { detail = "Drafted " + status.dropFirst(7) }
             else if !running && status.hasPrefix("Drafting a change to ") {
@@ -71,6 +72,7 @@ struct AgentActivity: View {
             else if status.hasPrefix("Removed draft · ") { icon = "arrow.uturn.backward" }
             else if status.hasPrefix("Read ") { icon = "doc.text" }
             else if status.hasPrefix("Search") { icon = "magnifyingglass" }
+            else if status.hasPrefix("Cargo on draft copy") { icon = "testtube.2" }
             else if status.hasPrefix("Qwen · ") { icon = "text.bubble" }
             else { icon = running ? "circle.dotted" : "list.bullet" }
         }
@@ -114,7 +116,7 @@ struct AgentActivity: View {
     var body: some View {
         let steps = Self.steps(text, running: running)
         VStack(alignment: .leading, spacing: 9) {
-            if !running && steps.count > 4 {
+            if steps.count > 4 {
                 Button {
                     collapsed.toggle()
                 } label: {
@@ -126,9 +128,69 @@ struct AgentActivity: View {
             }
             ForEach(steps.indices, id: \.self) { index in
                 let step = steps[index]
-                if !collapsed || step.warning || step.draft { row(step) }
+                if !collapsed || step.warning || step.draft || step.icon == "testtube.2" { row(step) }
             }
         }.font(.system(size: 13)).padding(.vertical, 3)
+    }
+}
+
+// Local, transient progress. The first item is the latest edited file.
+// A final review has its own data and can only come from the task result.
+struct LiveDraft: Decodable {
+    let path: String
+    let version: Int
+    let added: Int
+    let removed: Int
+    let diff: String
+
+    static func decode(_ value: String) -> [LiveDraft] {
+        (try? JSONDecoder().decode([LiveDraft].self, from: Data(value.utf8))) ?? []
+    }
+}
+
+struct LiveChanges: View {
+    let drafts: [LiveDraft]
+    @State private var expanded = false
+    @State private var pinned: String?
+
+    var body: some View {
+        if let current = drafts.first(where: { $0.path == pinned }) ?? drafts.first {
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    expanded.toggle()
+                    if !expanded { pinned = nil }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 16)
+                        Text("Draft").foregroundStyle(.secondary)
+                        Text(verbatim: current.path).lineLimit(1).truncationMode(.middle).help(current.path)
+                        Text("v\(current.version)").monospacedDigit().foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        LineCounts(added: current.added, removed: current.removed)
+                    }.font(.callout.weight(.medium)).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "Hide draft diff" : "Show draft diff")
+                    .accessibilityValue("\(current.path), version \(current.version), \(current.added) added, \(current.removed) removed")
+                if expanded {
+                    HStack {
+                        Text("In memory · Not applied").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        if drafts.count > 1 {
+                            Menu(pinned == nil ? "Latest of \(drafts.count) files" : "Choose file") {
+                                Button("Follow latest edit") { pinned = nil }
+                                ForEach(drafts, id: \.path) { file in
+                                    Button(file.path) { pinned = file.path }
+                                }
+                            }.fixedSize()
+                        }
+                    }
+                    ChangeText(text: current.diff, diff: true)
+                        .frame(height: 192).background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }.onChange(of: drafts.map(\.path)) { _, paths in
+                if let pinned, !paths.contains(pinned) { self.pinned = nil }
+            }
+        }
     }
 }
 

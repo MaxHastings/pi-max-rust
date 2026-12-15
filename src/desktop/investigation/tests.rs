@@ -3194,6 +3194,73 @@ impl Controller {
 }
 
 #[test]
+fn live_diffs_only_follow_accepted_versions_and_disappear_on_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("a.rs"), "fn old() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn other() {}\n").unwrap();
+    let (mut task, prompt, scope) = iterative_task(&root, true);
+    let control = task.enable_steering(&scope).unwrap();
+    let poll = || {
+        let mut fields = json!({});
+        control.progress(&mut fields);
+        assert_eq!(fields["taskScope"], scope);
+        assert!(fields["checkpoint"].is_null());
+        fields["liveDrafts"]
+            .as_str()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+    };
+    let mut actions = [
+        r#"{"lookups":[["read",1,1],["read",2,1]]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn new() {}"]}]}"#,
+        r#"{"edit":1,"version":0,"spans":[{"first":1,"last":1,"lines":["fn refused() {}"]}]}"#,
+        r#"{"edit":2,"version":0,"spans":[{"first":1,"last":1,"lines":["fn updated() {}"]}]}"#,
+        r#"{"edit":1,"version":1,"spans":[{"first":1,"last":1,"lines":["fn latest() {}"]}]}"#,
+        r#"{"edit":1,"version":2,"spans":[{"first":1,"last":1,"lines":["fn old() {}"]}]}"#,
+        r#"{"edit":2,"version":1,"spans":[{"first":1,"last":1,"lines":["fn other() {}"]}]}"#,
+        r#"{"lookups":[["read",1,1]]}"#,
+    ]
+    .into_iter()
+    .enumerate();
+    let result = task.run(&prompt, &scope, |_, _, _| {
+        let (step, action) = actions.next().unwrap();
+        let rows = poll();
+        match step {
+            0 | 1 | 3 => assert!(rows.is_none()),
+            2 => {
+                let drafts = rows.unwrap();
+                assert_eq!(drafts[0]["version"], 1);
+                assert_eq!(drafts[0]["added"], 1);
+                assert_eq!(drafts[0]["removed"], 1);
+                assert!(drafts[0]["diff"].as_str().unwrap().contains("+fn new()"));
+                assert!(drafts[0]["review"].is_null() && drafts[0]["proposed"].is_null());
+            }
+            4 => assert_eq!(rows.unwrap()[0]["path"], "b.rs"),
+            5 => {
+                let drafts = rows.unwrap();
+                assert_eq!(drafts[0]["path"], "a.rs");
+                assert_eq!(drafts[0]["version"], 2);
+                assert!(!drafts.to_string().contains("refused"));
+            }
+            6 => assert_eq!(rows.unwrap().as_array().unwrap().len(), 1),
+            7 => {
+                assert_eq!(rows, Some(json!([])));
+                return Err("finished polling".into());
+            }
+            _ => unreachable!(),
+        }
+        assert!(poll().is_none());
+        Ok(action.into())
+    });
+    assert!(matches!(result, Err(message) if message == "finished polling"));
+    assert!(actions.next().is_none());
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn old() {}\n"
+    );
+}
+
+#[test]
 fn steering_survives_a_question_and_a_draft_without_changing_scope_or_refreshing_reads() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

@@ -4,6 +4,11 @@ import SwiftUI
 @main
 struct ChangeTranscriptTests {
     @MainActor static func main() {
+        let live = LiveDraft.decode(#"[{"path":"src/demo.rs","version":2,"added":1,"removed":1,"diff":"-old\n+new\n"}]"#)
+        precondition(live.first?.version == 2 && live.first?.diff == "-old\n+new\n")
+        precondition(LiveDraft.decode("[]").isEmpty && LiveDraft.decode("incomplete").isEmpty)
+        precondition(AgentActivity.Step("Cargo on draft copy · Failed or interrupted").warning)
+        precondition(AgentActivity.Step("Cargo on draft copy · Exited successfully").icon == "testtube.2")
         let fence = "```swift\nlet literal = \"**text**\"\n```"
         let rendered = AssistantText.formatted("**Answer** · `count`\n\n" + fence + "\n[go](file:///local)")
         precondition(String(rendered.characters) == "Answer · count\n\n" + fence + "\n[go](file:///local)")

@@ -39,7 +39,12 @@ room after current evidence. This helps it track unfinished work without
 losing source lines. These reminders expire with the task.
 Repeated lookups with identical summaries share a row and a count.
 Draft line counts compare the current version with the original file.
-A draft edit is in memory.
+When an edit arrives, expand **Draft** below the activity to inspect
+the current diff while work continues. It follows the most recent edit.
+Choose a file to stay on it, or collapse the diff to follow the latest
+edit again. Collapse Activity to hide routine searches. Draft versions,
+check results and warnings remain visible. The live view is in memory
+only and disappears when the task stops or enters review.
 Only Apply writes a proposal to the project.
 
 After Apply, the next typed Build or Maintain in that thread can point

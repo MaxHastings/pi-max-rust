@@ -167,6 +167,26 @@ impl Snapshot {
 }
 
 impl Work<'_> {
+    // Only accepted local changes reach the live view. No streamed JSON,
+    // absolute project paths, approval identifiers or proposed file bodies.
+    fn publish(&self, control: &Option<super::Steering>, latest: usize) {
+        let Some(control) = control else { return };
+        let mut rows = Vec::new();
+        for (&file, change) in &self.changes {
+            let (added, removed) = change.review.counts();
+            let row = json!({
+                "path":self.files[file - 1].0, "version":change.version,
+                "added":added, "removed":removed, "diff":change.review.staged_diff()
+            });
+            if file == latest {
+                rows.insert(0, row);
+            } else {
+                rows.push(row);
+            }
+        }
+        control.drafts(rows);
+    }
+
     fn version(&self, file: usize) -> usize {
         self.changes
             .get(&file)
@@ -693,6 +713,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         for (file, change) in &work.changes {
             work.files[*file - 1].1 = change.review.staged_text().to_owned();
         }
+        if !work.changes.is_empty() {
+            work.publish(&self.steering, 0);
+        }
         let mut activity = String::new();
         let mut delivered = 0;
         let mut status = String::from("Investigating the selected files");
@@ -815,6 +838,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     let stage = work.stage(edit, version, &spans)?;
                     if !matches!(stage, Stage::Rejected(_)) {
                         test_feedback.clear();
+                        work.publish(&self.steering, edit);
                     }
                     if matches!(stage, Stage::Accepted(_)) {
                         can_shorten = true;
@@ -831,6 +855,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                     let stage = work.create(create)?;
                     if matches!(stage, Stage::Accepted(_)) {
                         test_feedback.clear();
+                        work.publish(&self.steering, work.files.len());
                         can_shorten = true;
                         update = note;
                     }

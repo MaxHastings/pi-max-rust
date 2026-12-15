@@ -12,7 +12,13 @@ const NOTES: usize = 3000;
 pub(in crate::desktop) struct Steering {
     scope: String,
     state: Arc<Mutex<State>>,
-    testing: Arc<Mutex<Option<Instant>>>,
+    updates: Arc<Mutex<Updates>>,
+}
+
+#[derive(Default)]
+struct Updates {
+    testing: Option<Instant>,
+    drafts: Option<String>,
 }
 
 enum State {
@@ -41,7 +47,7 @@ impl Steering {
         Self {
             scope: scope.to_owned(),
             state: Arc::new(Mutex::new(State::Running)),
-            testing: Default::default(),
+            updates: Default::default(),
         }
     }
 
@@ -55,21 +61,38 @@ impl Steering {
         let Ok(state) = self.state.lock() else {
             return false;
         };
-        let Ok(mut testing) = self.testing.lock() else {
+        let Ok(mut updates) = self.updates.lock() else {
             return false;
         };
-        *testing = started;
+        updates.testing = started;
         !matches!(*state, State::Stopped)
+    }
+
+    // Replace the whole display snapshot so that an undo can remove
+    // a file even if several edits arrive between desktop polls.
+    pub(super) fn drafts(&self, rows: Vec<Value>) {
+        let encoded = Value::Array(rows).to_string();
+        if let Ok(mut updates) = self.updates.lock() {
+            updates.drafts = Some(encoded);
+        }
     }
 
     pub(in crate::desktop) fn progress(&self, output: &mut Value) {
         let Ok(state) = self.state.lock() else { return };
+        if matches!(*state, State::Stopped) {
+            return;
+        }
         output["taskScope"] = json!(self.scope);
-        if let Some(start) = self.testing.lock().ok().and_then(|t| *t) {
-            output["phase"] = json!(format!(
-                "Testing draft copy · Cargo · {}s",
-                start.elapsed().as_secs()
-            ));
+        if let Ok(mut updates) = self.updates.lock() {
+            if let Some(start) = updates.testing {
+                output["phase"] = json!(format!(
+                    "Testing draft copy · Cargo · {}s",
+                    start.elapsed().as_secs()
+                ));
+            }
+            if let Some(drafts) = updates.drafts.take() {
+                output["liveDrafts"] = Value::String(drafts);
+            }
         }
         match &*state {
             State::Requested => output["pausing"] = json!("yes"),
