@@ -203,6 +203,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
     let op = field("op")?;
     let session = || SESSION.lock().map_err(|_| "Reopen Pi-Max");
     let mut state = session()?;
+    if op == "restore_thread" {
+        return history::restore_thread(&mut state, &profile, input);
+    }
     if op == "switch_thread" {
         return state.switch_thread(input);
     }
@@ -320,7 +323,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         {
             return Err("Finish the current review first.".into());
         }
-        return history::handle(&profile, std::path::Path::new(field("root")?), input);
+        let root = std::path::Path::new(field("root")?);
+        state.verify_project(root)?;
+        return history::handle(&profile, root, input);
     }
     if matches!(
         op,

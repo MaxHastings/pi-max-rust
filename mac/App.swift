@@ -70,6 +70,7 @@ private struct Turn: Identifiable {
     var localTranscript: String {
         // The restored text already includes its task. Keep later checks
         // appended to it without wrapping the same task on every return.
+        if label == "Saved turn" { return message }
         let heading = label == "Resumed review" ? "" : label + " · " + message
         return [heading, activity, response, failure].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
@@ -629,9 +630,15 @@ private struct Workspace: View {
         error = recovery["error"] ?? paused["error"] ?? ""
     }
 
-    private func switchThread(_ target: String) {
+    private func switchThread(_ target: String, snapshot: Fields = [:]) {
         guard !busy, !editingFile, target == "new" || otherThreads[target] != nil else { return }
-        let result = call(["op":"switch_thread", "current":threadID, "target":target, "draft":answer, "root":root])
+        var input = snapshot
+        input["op"] = snapshot.isEmpty ? "switch_thread" : "restore_thread"
+        input["current"] = threadID
+        input["target"] = target
+        input["draft"] = answer
+        input["root"] = root
+        let result = call(input)
         conversations = false
         guard let next = result["thread"], let draft = result["draft"] else {
             error = result["error"] ?? "Could not open this thread."
@@ -642,7 +649,11 @@ private struct Workspace: View {
         let restored = otherThreads.removeValue(forKey: next)
         threadID = next
         threadNumber = restored?.number ?? otherThreads.count + 1
-        turns = restored?.turns ?? []
+        if let raw = result["turns"], let rows = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
+            turns = rows.map { Turn(label: "Saved turn", message: $0) }
+        } else {
+            turns = restored?.turns ?? []
+        }
         recentFiles = restored?.recentFiles ?? []
         answer = draft
         canReply = result["canReply"] == "yes"
@@ -962,7 +973,7 @@ private struct Workspace: View {
                       correction: String? = nil, retryInterrupted: Bool = false) {
         let question = request?["question"]
         request = nil
-        let typed = ["Ask", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
+        let typed = ["Ask", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Maintain", "Investigate"].contains(action)
         let message = correction ?? question ?? (typed ? answer : action == "Resume" ? directionContext + "\n\nSaved plan\n" + planText : directionContext)
         let revisiting = turns.last(where: { $0.taskEvidence != nil })?.taskEvidence == scope
         turns.append(Turn(label: action, message: message, taskOutput: taskOutput,
@@ -1012,7 +1023,7 @@ private struct Workspace: View {
             }
             turns[index].unusedReply = result["unusedReply"]
             if let failure = result["error"] {
-                if action != "Task" && (typed || question != nil) && answer.isEmpty { answer = message }
+                if !["Task", "Maintain"].contains(action) && (typed || question != nil) && answer.isEmpty { answer = message }
                 turns[index].response = ""
                 turns[index].failure = failure + " This turn was excluded from the conversation."
                 recoverCorrection(index)
@@ -1068,15 +1079,20 @@ private struct Workspace: View {
                 VStack(alignment: .leading, spacing: 20) {
                     let latestTask = turns.last(where: { $0.taskEvidence != nil })?.id
                     ForEach(turns) { turn in
-                        if turn.label == "Local check" {
+                        if turn.label == "Saved turn" {
+                            Label("Saved turn · historical only", systemImage: "clock").font(.callout.bold()).foregroundStyle(.secondary)
+                            Text(verbatim: turn.message).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else if turn.label == "Local check" || turn.label == "Save recovery" {
                             HStack {
-                                Label("Local check", systemImage: "testtube.2").font(.headline)
+                                Label(turn.label, systemImage: turn.label == "Local check" ? "testtube.2" : "externaldrive").font(.headline)
                                 if let progress = turn.progress, plan["path"] != nil {
                                     Spacer()
                                     addToPlan(progress, turn: turn)
                                 }
                             }
                             Text(verbatim: turn.message).textSelection(.enabled)
+                            if !turn.response.isEmpty { Text(verbatim: turn.response).textSelection(.enabled) }
                             if !turn.taskOutput.isEmpty {
                                 DisclosureGroup("Kept check excerpt · may be stale") {
                                     Text(verbatim: turn.taskOutput).font(.callout.monospaced()).textSelection(.enabled)
@@ -1121,7 +1137,7 @@ private struct Workspace: View {
                                     }
                                     if active {
                                         ProgressView().controlSize(.small)
-                                        Text(taskProgress["checkpoint"] != nil ? "Paused" : ["Investigate", "Task"].contains(turn.label) ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
+                                        Text(taskProgress["checkpoint"] != nil ? "Paused" : ["Investigate", "Task", "Maintain"].contains(turn.label) ? "Investigating…" : turn.response.isEmpty ? phase : "Writing…").foregroundStyle(.secondary)
                                     }
                                 }.font(.callout).padding(.top, 5)
                                 if let suggestion = turn.suggestion {
@@ -1141,7 +1157,7 @@ private struct Workspace: View {
                                 }
                                 if let task = turn.task {
                                     Button("Use as task…") {
-                                        investigation = InvestigationDraft(text: task, task: true)
+                                        investigation = InvestigationDraft(text: task, task: true, iterative: true)
                                     }.disabled(busy || editingFile || !answer.isEmpty)
                                 }
                                 if turn.label == "Revise" && !turn.taskOutput.isEmpty {
@@ -1202,7 +1218,7 @@ private struct Workspace: View {
                                     Text(verbatim: turn.response).lineSpacing(4).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                if let key = turn.taskEvidence, turn.id == latestTask, !active {
+                                if let key = turn.taskEvidence, turn.id == latestTask, !active, turn.label != "Maintain" {
                                     Button(turn.failure.isEmpty ? "Clarify task…" : "Retry proposal…") {
                                         investigation = InvestigationDraft(text: turn.message, task: true, output: turn.taskOutput, reuse: key, planRevision: turn.taskPlan)
                                     }.disabled(busy || editingFile || !answer.isEmpty)
@@ -1425,7 +1441,7 @@ private struct Workspace: View {
                         else if !saved.isEmpty { Text("Saved").foregroundStyle(.secondary) }
                     }
                     HStack {
-                        Button("Create task…") { investigation = InvestigationDraft(text: "", task: true) }
+                        Button("Create task…") { investigation = InvestigationDraft(text: "", task: true, iterative: true) }
                         Button("Cargo tests…") { reviewTests() }
                     }
                     if unfinishedSave {
@@ -1523,7 +1539,9 @@ private struct Workspace: View {
             ConversationLibrary(root: root, current: turns.map(\.localTranscript), retryTasks: turns.map(\.retryTask), draft: answer,
                                 active: threadNumber,
                                 threads: otherThreads.sorted { $0.value.number > $1.value.number }.map { ($0.key, $0.value.number, $0.value.title) },
-                                switchThread: switchThread, restore: { text in
+                                switchThread: { switchThread($0) }, openSaved: { revision, entry in
+                switchThread("new", snapshot: ["historyRevision":revision, "entry":String(entry)])
+            }, restore: { text in
                 conversations = false
                 includePlan = false
                 newQuestion = true
@@ -1631,7 +1649,7 @@ private struct Workspace: View {
         .sheet(item: $investigation) { draft in
             InvestigationSheet(root: root, task: draft.task, reuse: draft.reuse, priorPlan: draft.planRevision, question: draft.text, output: draft.output, iterative: draft.iterative, discovery: draft.discovery, fromSuggestion: draft.fromSuggestion) { request in
                 investigation = nil
-                action = draft.task ? "Task" : "Investigate"
+                action = draft.discovery ? "Maintain" : draft.task ? "Task" : "Investigate"
                 answer = request.question
                 clearEdit()
                 investigate(request)

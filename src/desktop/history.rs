@@ -151,6 +151,27 @@ impl History {
     }
 }
 
+// Restore visible history into a fresh thread. The active draft stays in its
+// old thread. Never turn saved text into provider context or a tool receipt.
+pub(super) fn restore_thread(
+    session: &mut super::Session,
+    profile: &Path,
+    input: &Value,
+) -> Result<Value, String> {
+    session.require_idle()?;
+    if input["target"] != "new" {
+        return Err(STALE.into());
+    }
+    let root = Path::new(input["root"].as_str().ok_or(STALE)?);
+    session.verify_project(root)?;
+    let history = History::open(profile, root)?;
+    let entry = history.entry(input)?;
+    let mut result = session.switch_thread(input)?;
+    result["draft"] = json!(entry.draft);
+    result["turns"] = json!(json!(entry.turns).to_string());
+    Ok(result)
+}
+
 pub(super) fn handle(profile: &Path, root: &Path, input: &Value) -> Result<Value, String> {
     let mut history = History::open(profile, root)?;
     match input["op"].as_str() {
@@ -298,6 +319,42 @@ mod tests {
         std::fs::rename(&root, base.join("old")).unwrap();
         std::fs::create_dir(&root).unwrap();
         assert!(handle(&profile, &root, &open).is_err());
+    }
+
+    #[test]
+    fn returning_to_a_saved_failure_keeps_newer_work_and_never_renews_a_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join("profile");
+        let empty = History::open(&profile, &root).unwrap();
+        let saved = handle(&profile, &root, &json!({"op":"save_conversation",
+            "historyRevision":empty.revision,
+            "selection":json!({"title":"Check movement","turns":["Task · movement","Local check · 2 failed"],"draft":"Follow up"}).to_string()
+        })).unwrap();
+        let mut session = super::super::Session::default();
+        let live = session.open_threads(&root).unwrap().to_string();
+        session.thread.conversation = Some("other thread".into());
+        let mut input = json!({"target":"new","root":root,"current":live,"draft":"unsent newer work","entry":"0","historyRevision":empty.revision});
+        assert!(restore_thread(&mut session, &profile, &input).is_err());
+        input["historyRevision"] = saved["historyRevision"].clone();
+        session.preview("pending request".into()).unwrap();
+        assert!(restore_thread(&mut session, &profile, &input).is_err());
+        assert_eq!(session.preview.take().unwrap(), "pending request");
+        input["target"] = json!(live);
+        assert!(restore_thread(&mut session, &profile, &input).is_err());
+        input["target"] = json!("new");
+        let restored = restore_thread(&mut session, &profile, &input).unwrap();
+        assert_eq!(restored["draft"], "Follow up");
+        assert_eq!(
+            restored["turns"],
+            json!(["Task · movement", "Local check · 2 failed"]).to_string()
+        );
+        assert_eq!(restored["canReply"], "no");
+        assert!(session.thread.applied.is_empty() && session.thread.last_task.is_none());
+        assert!(restore_thread(&mut session, &profile, &input).is_err());
+        let back = session.switch_thread(&json!({"root":root,"target":live,"current":restored["thread"],"draft":"Edited follow up"})).unwrap();
+        assert_eq!(back["draft"], "unsent newer work");
+        assert_eq!(session.thread.conversation.as_deref(), Some("other thread"));
     }
 
     #[test]

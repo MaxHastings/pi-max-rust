@@ -30,6 +30,7 @@ struct ConversationLibrary: View {
     let active: Int
     let threads: [(id: String, number: Int, title: String)]
     let switchThread: (String) -> Void
+    let openSaved: (String, Int) -> Void
     let restore: (String) -> Void
     let ask: (String, String) -> Void
     let startTask: (InvestigationSheet.Request) -> Void
@@ -237,7 +238,7 @@ struct ConversationLibrary: View {
                     Button("Review question", action: prepare).buttonStyle(.borderedProminent)
                 }.disabled(!draft.isEmpty || selected.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            if !draft.isEmpty { Text("Keep or clear the current draft in the workspace before switching.").foregroundStyle(.secondary) }
+            if !draft.isEmpty { Text("Open as new thread to keep the current draft in its own thread.").foregroundStyle(.secondary) }
         }
     }
 
@@ -259,6 +260,16 @@ struct ConversationLibrary: View {
                 HStack {
                     Text("Project conversations").font(.title2.bold())
                     Spacer()
+                    if let entry {
+                        Button("Open as new thread") { openSaved(revision, entry) }
+                            .help("Restore the saved turns and original saved draft. Nothing is sent. Keep your current thread open.")
+                    } else if !turns.isEmpty {
+                        Button(selected.count == turns.count ? "Clear selection" : "Select all turns") {
+                            selected = selected.count == turns.count ? [] : Set(turns.indices)
+                            rememberTask = false
+                            saved = false
+                        }
+                    }
                     Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
                 Text(verbatim: root).foregroundStyle(.secondary)
@@ -268,7 +279,7 @@ struct ConversationLibrary: View {
                     VStack(alignment: .leading, spacing: 10) {
                         if let entry {
                             Text(verbatim: titles[entry]).font(.headline)
-                            Text("Historical text only. Select turns for a new request. Review before sending. No permissions or check results are restored.")
+                            Text("Open the saved copy with its original draft, or select turns for a new request. No permissions carry over.")
                         } else {
                             Text("Choose what to keep. Selected text may contain code, paths and output. Saved unencrypted on this Mac. Nothing is sent.")
                             Text(verbatim: location).font(.caption).textSelection(.enabled)

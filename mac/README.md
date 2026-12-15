@@ -62,7 +62,8 @@ review before switching. Only one thread can run at a time.
 
 Open threads live in memory until you change projects or quit. To keep
 material for later, choose the current thread in **Project conversations**.
-Name a snapshot and select the turns to keep. An unsent workspace draft
+Name a snapshot and choose individual turns or **Select all turns**.
+An unsent workspace draft
 has its own checkbox. Check the displayed text for sensitive data, including
 diffs, output, filenames and pasted evidence. **Save selected locally**
 appends a new snapshot to the unencrypted project file shown in the sheet.
@@ -70,6 +71,12 @@ There is no automatic transcript saving or deletion. Each snapshot accepts
 up to 256 turns and 2 MiB of plain text. The project archive holds up to
 256 snapshots and 16 MiB including encoding. An unreadable archive, a
 replaced folder or a concurrent update can prevent saving.
+
+Use **Open as new thread** on a saved conversation to restore its visible
+turns and original draft alongside your current work. The old thread keeps
+its own draft. Earlier failures and writes are historical text. They confer
+no permission, current check result or model context. Review a fresh
+question or select saved turns explicitly to share them.
 
 To return to a specific task, select just its turn. When available,
 **Remember task wording and input paths for retry** adds the displayed
