@@ -14,7 +14,7 @@ pub(super) const ACTION_REPAIRS: usize = 3;
 pub(super) const TURNS: usize = 40;
 pub(super) const WINDOW: Duration = Duration::from_secs(300);
 const LIMIT: usize = super::INVESTIGATION_BYTES;
-const INVALID_ACTION: &str = "Invalid action discarded. Requesting a new action.";
+const INVALID_ACTION: &str = "Invalid action discarded";
 const OUTCOME: &str = "Checking the draft against the full task. Only one file has changed. Does the requested behavior work end to end, including callers and requested tests? Investigate and complete any missing part now. If this already suffices, finish and explain why. No extra file is required.";
 const UNCHANGED: &str = "No revision made. The starting drafts with the failed or interrupted check are byte-for-byte unchanged. Inspect the failing case against the current code. Stage a supported fix or report what prevents it. Do not claim tests passed.";
 
@@ -104,6 +104,27 @@ enum Action {
         blocked: String,
         note: Option<String>,
     },
+}
+
+// Classify an already rejected response for the *next* request only.
+// Never extract an action, quote a field or send parser errors back.
+fn recovery_hint(reply: &str) -> (&'static str, &'static str) {
+    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(reply) else {
+        return ("Expected one JSON object", "Return a single small JSON object. No prose or Markdown fences. Escape quotes and backslashes inside strings.");
+    };
+    let mut actions = [
+        "lookup", "lookups", "edit", "create", "finish", "test", "blocked",
+    ]
+    .into_iter()
+    .filter(|key| fields.contains_key(*key));
+    match (actions.next(), actions.next()) {
+        (Some(_), Some(_)) => ("Conflicting actions", "Choose one action only. To submit an edit use summary inside the edit. Use finish separately for an existing draft. Send a check request on its own."),
+        (Some("lookup" | "lookups"), _) => ("Invalid lookup", r#"Lookup forms: {"lookup":["find","literal"]} or {"lookup":["read",1,1,20]}. Group one to four using lookups. Use listed files, positive integers and ascending line ranges."#),
+        (Some("edit"), _) => ("Invalid edit format or file", r#"Use one listed file number, its current version and a small list of spans. Example: {"edit":2,"version":0,"spans":[{"first":7,"last":7,"lines":["    example();"]}]}. Omit summary while more work remains."#),
+        (Some("create"), _) => ("Invalid or unavailable creation", "Check whether the task allows a new file. Use the approved creation form only if available, otherwise edit existing files or report a blocker."),
+        (Some("test"), _) => ("Invalid or unavailable check", r#"Only Start & check allows {"test":true}. Otherwise finish with a suggested check or continue the edit."#),
+        _ => ("Invalid action format", "Choose one supported action. Use finish for an existing draft or blocked for a concrete obstacle. Use a single short string under 1,200 bytes. Omit extra keys."),
+    }
 }
 
 enum Stage {
@@ -827,7 +848,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
         let mut truncations = 0;
         let mut can_shorten = true;
         let mut repairs = 0;
-        let mut repairing = false;
+        let mut repair_hint = None;
         let mut challenge_unchanged = self.retrying_failure;
         let mut reviewed_outcome = false;
         let mut requested = None;
@@ -840,22 +861,21 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
             } else {
                 self.initial.as_deref().unwrap_or(initial)
             };
-            let feedback = if status == INVALID_ACTION {
-                r#"Invalid action discarded. Return one small JSON object only. No prose, Markdown or extra keys. Lookup forms: {"lookup":["find","literal"]} or {"lookup":["read",1,1,20]}. Group one to four with lookups. Use only listed files and positive integer file and line numbers, last line at least first. For an edit use edit (file number), version and spans (first, last, lines). Do not combine files, lookups or finish with an edit. Optional summary submits all staged work."#
-            } else {
-                &status
+            let feedback = match repair_hint {
+                Some(hint) => format!("{status}. {hint}"),
+                None => status.clone(),
             };
             let prompt = work.prompt(
                 &format!("{base}{test_feedback}{guidance}"),
                 attempt + 1,
-                feedback,
+                &feedback,
                 self.retrying_failure && work.matches(&self.previous),
                 WINDOW.saturating_sub(started.elapsed()),
             )?;
             // Recover malformed replies with the provider's short JSON
             // mode. Regular source edits keep the large response budget.
             // Both still have to pass the same local decoder.
-            let kind = if !repairing
+            let kind = if repair_hint.is_none()
                 && work
                     .lookups
                     .iter()
@@ -931,7 +951,7 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 });
             // One fresh response per isolated mistake. Transport retries and
             // truncated replies do not count as an intervening action.
-            let was_repairing = std::mem::take(&mut repairing);
+            let was_repairing = repair_hint.take().is_some();
             let candidate_check = match &action {
                 Some(
                     Action::Edit { check, .. }
@@ -1025,8 +1045,9 @@ The engineer reserved one new Rust source, file {number} at {}. It counts toward
                 }
                 _ if !was_repairing && repairs < ACTION_REPAIRS && attempt < TURNS => {
                     repairs += 1;
-                    repairing = true;
-                    (INVALID_ACTION.into(), None)
+                    let (reason, hint) = recovery_hint(&reply);
+                    repair_hint = Some(hint);
+                    (format!("{INVALID_ACTION} · {reason} · Retrying"), None)
                 }
                 _ => {
                     break (

@@ -4042,12 +4042,20 @@ fn a_bad_file_number_or_malformed_reply_does_not_erase_valid_drafts() {
     let root = dir.path().canonicalize().unwrap();
     // Keep the probe outside the normal context of the staged diff.
     fs::write(root.join("a.rs"), "fn old() {}\n\n\n\n\n\n// unseen\n").unwrap();
-    for bad in [
-        "some prose",
-        r#"{"lookup":["read",3,1]}"#,
-        r#"{"lookups":[["read",1,7],["find","private",2]]}"#,
-        r#"{"edit":0,"version":0,"spans":[]}"#,
-        r#"{"create":"private"}"#,
+    for (bad, hint) in [
+        ("some prose", "Expected one JSON object"),
+        (r#"{"edit":1,"finish":"private"}"#, "Conflicting actions"),
+        (r#"{"test":true}"#, "Invalid or unavailable check"),
+        (r#"{"lookup":["read",3,1]}"#, "Invalid lookup"),
+        (
+            r#"{"lookups":[["read",1,7],["find","private",2]]}"#,
+            "Invalid lookup",
+        ),
+        (
+            r#"{"edit":0,"version":0,"spans":[]}"#,
+            "Invalid edit format",
+        ),
+        (r#"{"create":"private"}"#, "Invalid or unavailable creation"),
     ] {
         let (mut task, prompt, scope) = iterative_task(&root, false);
         let mut script = [r#"{"lookup":["read",1,1,1]}"#, STAGE, bad, LOOK, FINISH]
@@ -4059,6 +4067,7 @@ fn a_bad_file_number_or_malformed_reply_does_not_erase_valid_drafts() {
                 if step == 3 {
                     assert_eq!(kind, Reply::Json);
                     assert!(sent.contains("Invalid action discarded"));
+                    assert!(sent.contains(hint));
                     assert!(
                         !sent.contains("some prose")
                             && !sent.contains("private")
