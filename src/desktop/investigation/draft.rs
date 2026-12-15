@@ -535,7 +535,17 @@ impl Pending {
         }
         let options = format!(
             "\n{GROUPS} {DRAFT_OPTIONS} {}\n",
-            json!(self.snapshot.catalog())
+            self.snapshot.catalog(
+                &[],
+                MAX_PROMPT.saturating_sub(
+                    prompt.len()
+                        + companion.len()
+                        + LOOKUP_RESERVE
+                        + GROUPS.len()
+                        + DRAFT_OPTIONS.len()
+                        + 4
+                )
+            )
         );
         let overhead = companion.len() + options.len() + LOOKUP_RESERVE;
         if prompt.len() + overhead <= MAX_PROMPT {

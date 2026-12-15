@@ -27,10 +27,10 @@ With a model configured, start in the conversation.
   problem without either. Review the request and choose **Allow and
   propose** for a read-only investigation. Edit a suggestion in the
   thread and choose **Try this**.
-- Native previews project sources locally. Inspect the request and file
-  list, narrow access if needed, then choose **Start task**. Watch Qwen
-  search, read and draft changes in memory. Expand a draft to follow
-  the diff. Large projects may need a narrower scope.
+- Native prepares a local preview automatically. Choose **Start task**
+  to let Qwen find files, read code and draft changes in memory. Expand
+  a draft to follow the diff. You can inspect the request or exclude
+  files before starting. A partial preview shows how much is in scope.
 - To let Qwen check and repair its work, choose **Check and fix** before
   starting. Review the commands, inputs and permission to share failure
   excerpts. **Start & check** allows up to three rounds on isolated copies.
@@ -43,7 +43,7 @@ With a model configured, start in the conversation.
 
 ### What still needs review
 
-A task can inspect up to 192 listed sources and draft up to six files.
+A task can search up to 8 MiB of approved sources and draft up to six files.
 It works within a time and request budget. **Allow one new file** lets
 Qwen name a source beside a listed file of the same type in a subfolder.
 Built-in checks support Rust and Swift. Other languages have diff review

@@ -96,26 +96,28 @@ project files are outside this import.
 **Save & Build** and **Save & Maintain** save first and then show the request
 for review. Canceling the request leaves your direction saved.
 
-Build and Maintain prepare a local preview of project sources, up to 192
-files and 8 MiB, from the project root up to 32 folders deep.
-To limit which files Native reads first, turn on **Choose files before
+Build and Maintain prepare a local preview automatically. Native scans
+up to 32 folders deep and previews up to 8 MiB of eligible sources.
+Use **Start task** or **Allow and propose** to share the request. You can
+also press ⌘Return in this preview. No model request runs on opening it.
+Use **Inspect request and files** to see the first request and snapshots.
+Use **Change request** to exclude private files or edit the focus.
+To restrict local reads in advance, turn on **Choose files before
 Build or Maintain** in **Tools**. It resets when you leave the project.
-No model request runs on opening the preview. Use **Inspect request and
-files** to see the first request and snapshots. Use **Change request**
-to exclude private files, edit the focus or choose **More options**.
 
-When the project exceeds the local preview limit, Native looks for
-distinctive words from your task in file and folder names. A partial
-preview shows the selected count and total. It can include nearby files
-one level above matching folders. It can miss relevant code. Inspect
-the paths and use **Change request** to adjust them before Start.
-The rest of the project stays outside this request.
+Qwen can search all the files in the preview. When the full index is
+large, the first request includes only a short guide and possible
+starting points. Qwen can look up more paths by name or page through
+the index, then read specific lines. Knowing a path does not count
+as inspecting the source or authorize an edit.
 
-If a useful selection does not fit, you can authorize Qwen to choose
-from names and sizes. Review that request first. Native previews the
-chosen files locally before asking about their contents. For very large
-name lists, describe a feature or folder and use **Match task** to try
-again locally, or filter the paths yourself.
+If the project exceeds the preview budget, Native favors paths that
+match your task and files near the project root. Automatic previews
+reserve up to 512 KiB for relative names so that a saved task can
+retain its retry paths. They skip non-UTF-8 files and unsupported
+text such as CRLF. A partial preview shows the included count and
+total. It can miss relevant code. The remaining files stay outside
+this request. Use **Change request** to adjust the selection if needed.
 
 For a specific objective, type it in the composer. Choose **Build** for
 a change or **Maintain** for an issue. Both use your message and any
@@ -432,10 +434,8 @@ the list locally. **Only matches** selects just the visible files.
 selection. The total includes selected files outside the filter. Choose
 **Show all** to review them or **Clear selection** to deselect all files.
 Review the list, exclude
-sensitive files and choose **Read selected locally** for up to 192 files
-and 8 MiB in total. Files over 512 KiB and empty files are omitted from
-both lists. Narrow the selection if its names leave too little room for
-lookups. Inspect the snapshot before allowing any disclosure. Qwen can
+sensitive files and choose **Read selected locally** for up to 8 MiB
+in total. Files over 512 KiB and empty files are omitted from both lists. Inspect the snapshot before allowing any disclosure. Qwen can
 then search across all selected files, including ones whose names give
 little indication of what they do. Choose Start over to change the set.
 
@@ -499,7 +499,9 @@ request to see the evidence prepared for the most recent call, including
 after a stop or failure. Delivery of an interrupted call is uncertain. Results can
 be incomplete and citations can be wrong. The next question starts fresh.
 
-**Retry once** is off by default.
+**Retry once** starts checked for a fresh automatic Build or Maintain
+preview. You can turn it off before starting. Manual selections,
+retries and reopened tasks start with it off.
 When enabled, Native can resend the exact request once if the stream
 breaks or the provider signals an internal server error. The first request
 may have reached the provider. The repeat discards partial text and uses
@@ -532,11 +534,11 @@ or lookups. A completed retry starts a chat with that evidence.
 
 ## Iterative tasks
 
-From **Create task** or a fresh task review, select **Work iteratively**
-before reading files. After a read-only investigation, choose **Review
-task** on a suggestion to begin this step. With **Allow edits across files** on,
-Qwen can edit up to six approved files together. Turn it off to limit the
-draft to one file. Inspect the scope before starting.
+A typed **Build** task already uses the iterative workflow. After a
+read-only recommendation, edit the suggested task if needed and choose
+**Try this**. In the manual workflow, **Work iteratively** and **Allow
+edits across files** let Qwen draft changes to up to six approved files.
+Turn off **Allow edits across files** to limit the draft to one file.
 By default the agent can draft in any file in the reviewed list. Choose
 **Limit edits** or **Choose editable files** to restrict changes while keeping
 others available for reading. **Review limited request** replaces the broader
@@ -558,7 +560,8 @@ working on the other. Each request can include the goal, the approved
 attachments, source lines, current diffs and local Rust or JSON parse
 results. A parser cannot verify behavior.
 
-For a fresh task across files, **Allow one new file** lets Qwen choose
+For a fresh task across files, **Allow one new file** starts checked when
+the automatic preview offers it. You can turn it off. It lets Qwen choose
 one unused name beside a listed source in a project subfolder. The new
 file must have the same lowercase extension. The preview lists eligible
 types, including Swift, Python, JavaScript and TypeScript when present.

@@ -2826,6 +2826,107 @@ const STAGE: &str =
 const FINISH: &str = r#"{"finish":"Change both APIs. Check the project."}"#;
 
 #[test]
+fn project_access_does_not_require_mapping_the_whole_tree_into_each_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for i in 1..=300 {
+        fs::write(
+            root.join(format!("client_component_{i:03}.rs")),
+            "fn before() {}\n",
+        )
+        .unwrap();
+    }
+    fs::write(root.join("binary.rs"), [0xff]).unwrap();
+    fs::write(root.join("windows.rs"), "one\r\n").unwrap();
+    let mut names = catalog::Catalog::list(&root, ".", "").unwrap();
+    let grant = names.project_choices("Update the handler");
+    assert_eq!(grant, 302);
+    let approved = json!((1..=302).collect::<Vec<_>>()).to_string();
+    let mut snap = names.project_snapshot(&root).unwrap();
+    assert_eq!(snap.files.len(), 300);
+    assert_eq!(snap.files[299].0, "client_component_300.rs");
+    let goal = "Update the handler";
+    snap.purpose = Purpose::Discovery;
+    let discovery = snap.preview(goal, "").unwrap();
+    assert!(discovery["prompt"]
+        .as_str()
+        .unwrap()
+        .contains("Search all 300"));
+    snap.purpose = Purpose::Task;
+    let mut details = snap.preview_mode(goal, "", true).unwrap();
+    let prompt = details["prompt"].as_str().unwrap();
+    assert!(prompt.len() < MAX_PROMPT / 2 && !prompt.contains("client_component_300"));
+    let (page, _) = Snapshot::lookup(
+        &snap.files,
+        &[json!("paths"), json!("")],
+        &mut Evidence::default(),
+    )
+    .unwrap();
+    assert!(page.len() <= LOOKUP_BYTES && page.contains("Continue from file"));
+    let mut evidence = Evidence::default();
+    for action in [
+        json!(["paths", "", 0]),
+        json!(["paths", "", 301]),
+        json!(["paths", "", 1, 2]),
+    ] {
+        assert!(Snapshot::lookup(&snap.files, action.as_array().unwrap(), &mut evidence).is_err());
+    }
+    let (last, _) = Snapshot::lookup(
+        &snap.files,
+        &[json!("paths"), json!("CLIENT"), json!(300)],
+        &mut evidence,
+    )
+    .unwrap();
+    assert_eq!(last, "[300,\"client_component_300.rs\",1]\n");
+    assert!(evidence.excerpts.is_empty());
+    let mut task = Pending::new(
+        snap,
+        evidence,
+        &mut details,
+        root.clone(),
+        goal,
+        "",
+        String::new(),
+    );
+    let change =
+        r#"{"edit":300,"version":0,"spans":[{"first":1,"last":1,"lines":["fn after() {}"]}]}"#;
+    let mut actions = [
+        r#"{"lookup":["paths","component_300"]}"#,
+        change,
+        r#"{"lookup":["read",300,1]}"#,
+        change,
+        FINISH,
+    ]
+    .into_iter()
+    .enumerate();
+    let (result, _) = task
+        .run(
+            details["prompt"].as_str().unwrap(),
+            details["draftScope"].as_str().unwrap(),
+            |sent, _, _| {
+                let (i, action) = actions.next().unwrap();
+                if i == 1 {
+                    assert!(sent.contains("client_component_300") && !sent.contains("fn before"));
+                } else if i == 2 {
+                    assert!(sent.contains("Edit rejected"));
+                }
+                Ok(action.into())
+            },
+        )
+        .unwrap();
+    assert_eq!(result["proposed"], "fn after() {}\n");
+    assert_eq!(
+        fs::read_to_string(root.join("client_component_300.rs")).unwrap(),
+        "fn before() {}\n"
+    );
+    fs::write(root.join("binary.rs"), "real text").unwrap();
+    assert!(names.project_snapshot(&root).is_err());
+    let mut manual = catalog::Catalog::list(&root, ".", "").unwrap();
+    manual.local_choices();
+    assert!(manual.read(&root, manual.id(), &approved).is_err());
+}
+
+#[test]
 fn repeated_lookups_prompt_a_change_of_approach_without_stopping_real_work() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

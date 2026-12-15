@@ -730,9 +730,11 @@ The engineer reserved one new source, file {number} at {}. It counts toward the 
             // Never salvage an action or echo any part of a rejected response.
             // Check the entire group before running even the first lookup.
             let in_scope = |lookup: &[Value]| match super::query(lookup) {
-                Some(super::Query::Read(i, ..) | super::Query::Find(_, Some(i))) => {
-                    i < work.files.len()
-                }
+                Some(
+                    super::Query::Read(i, ..)
+                    | super::Query::Paths(_, i)
+                    | super::Query::Find(_, Some(i)),
+                ) => i < work.files.len(),
                 Some(super::Query::Find(_, None)) => true,
                 None => false,
             };

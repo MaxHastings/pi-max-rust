@@ -107,7 +107,9 @@ impl Steering {
     pub(super) fn searches(&self, actions: &[Vec<Value>]) {
         if let Ok(mut updates) = self.updates.lock() {
             for action in actions {
-                if let Some(super::Query::Find(term, _)) = super::query(action) {
+                if let Some(super::Query::Find(term, _) | super::Query::Paths(term, _)) =
+                    super::query(action)
+                {
                     updates.searches.push(if displayable(term) {
                         term.into()
                     } else {

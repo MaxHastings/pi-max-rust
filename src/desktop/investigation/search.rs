@@ -82,6 +82,42 @@ pub(super) fn row(path: &str, file: usize, first: bool, n: usize, line: &str) ->
     row
 }
 
+// Navigation never enters Evidence. Only complete source rows can support
+// a citation or authorize an edit. A page cursor is a snapshot file number.
+pub(super) fn paths(
+    files: &[(String, String)],
+    term: &str,
+    first: usize,
+    limit: usize,
+) -> (String, String) {
+    let term = term.to_ascii_lowercase();
+    let mut page = String::new();
+    let mut count = 0;
+    for (i, (path, source)) in files.iter().enumerate().skip(first) {
+        if !path.to_ascii_lowercase().contains(&term) {
+            continue;
+        }
+        let row = format!("{}\n", json!([i + 1, path, source.lines().count()]));
+        if page.len() + row.len() + 64 > limit {
+            if count == 0 {
+                return (
+                    "Path too long for this page. Try a single lookup.\n".into(),
+                    "Search · Path too long".into(),
+                );
+            }
+            page.push_str(&format!("More matches. Continue from file {}.\n", i + 1));
+            break;
+        }
+        page.push_str(&row);
+        count += 1;
+    }
+    if count == 0 {
+        page.push_str("No matching paths.\n");
+    }
+    let unit = if count == 1 { "path" } else { "paths" };
+    (page, format!("Search · {count} matching {unit}"))
+}
+
 struct Matches<'a> {
     file: usize,
     count: usize,
@@ -156,8 +192,11 @@ pub(super) fn find(
             }
             map.push('\n');
             if map.len() > limit {
-                // Never truncate in the middle of a file number.
-                return "…".into();
+                // Keep the result useful when even the IDs don't fit.
+                return format!(
+                    "{} files matched. Narrow the search or use paths.",
+                    hits.len()
+                );
             }
         }
     }

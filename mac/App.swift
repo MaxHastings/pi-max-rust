@@ -1695,7 +1695,7 @@ private struct Workspace: View {
                                     }
                                     if let task = turn.task, !turn.plainChat {
                                         Button("Use as task…") {
-                                            investigation = InvestigationDraft(text: task, task: true, iterative: true)
+                                            investigation = InvestigationDraft(text: task, task: true, iterative: true, previewProject: !chooseSources)
                                         }.disabled(busy || editingFile || !answer.isEmpty)
                                     }
                                     if turn.label == "Revise" && !turn.taskOutput.isEmpty {
@@ -1808,7 +1808,7 @@ private struct Workspace: View {
                                             }.disabled(busy || editingFile || !answer.isEmpty)
                                         } else if turn.label == "Task" && turn.savedRetry == nil && turn.suggestedFile == nil {
                                             Button("Start fresh task…") {
-                                                investigation = InvestigationDraft(text: turn.message, task: true, planRevision: turn.taskPlan)
+                                                investigation = InvestigationDraft(text: turn.message, task: true, planRevision: turn.taskPlan, iterative: true, previewProject: !chooseSources)
                                             }.disabled(busy || editingFile || !answer.isEmpty)
                                         }
                                     }
@@ -2425,7 +2425,7 @@ private struct Workspace: View {
             let inspect: (() -> Void)? = request["scopedTask"].map { goal in
                 {
                     cancel()
-                    investigation = InvestigationDraft(text: goal, task: true, planRevision: request["scopedPlan"], discovery: .build)
+                    investigation = InvestigationDraft(text: goal, task: true, planRevision: request["scopedPlan"], discovery: .build, previewProject: !chooseSources)
                 }
             }
             if let source = request["source"], let scope = request["scope"] {

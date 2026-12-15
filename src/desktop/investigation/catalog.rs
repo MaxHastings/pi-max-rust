@@ -1,5 +1,5 @@
-//! Name-only discovery. A model reply selects numbers for display, never
-//! paths to open. A separate local choice precedes snapshot disclosure.
+//! Local discovery and optional name-only suggestions. Only displayed
+//! snapshots can be shared. Model replies never supply paths to open.
 use super::{
     check_output, displayable, evidence, read_file, Scope, Snapshot, ID, MAX_BYTES, MAX_PROMPT,
 };
@@ -11,8 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-pub(in crate::desktop) const NAMES_TOO_LONG: &str =
-    "Request too long. Narrow the folder or extension or read directly.";
+const NAMES_TOO_LONG: &str = "Request too long. Narrow the folder or extension or read directly.";
 
 #[derive(PartialEq)]
 pub(super) struct Identity {
@@ -64,7 +63,7 @@ pub(super) fn entries(
     {
         return Err("Choose a project folder and an optional extension.".into());
     }
-    const LIMIT: usize = 150_000;
+    use super::MAX_SELECTED_FILES as LIMIT;
     let mut todo = vec![(
         evidence::directory(root, if folder == "." { "" } else { folder })?,
         0,
@@ -198,103 +197,53 @@ impl Catalog {
         json!({"scope":self.id, "choices":json!(rows).to_string(), "maxFiles":files.to_string(), "maxBytes":bytes.to_string()})
     }
 
-    // A large catalog can exceed even the names-only model request. Use
-    // path words locally to prepare an ordinary reviewable selection. No
-    // file contents, new read capability or additional model call here.
-    pub(in crate::desktop) fn project_choices(&mut self, question: &str) -> Option<Value> {
-        let (count, bytes) = Scope::Selected.limits();
-        if self.names.len() <= count
-            && self.names.iter().map(|(_, m)| m.bytes).sum::<u64>() <= bytes as u64
+    // Always prepare a local preview. Only oversized projects need a
+    // subset. Keep room in saved turns for the exact retry paths as well
+    // as the transcript. Neither limit depends on the model prompt.
+    pub(in crate::desktop) fn project_choices(&mut self, question: &str) -> usize {
+        const PATH_BYTES: usize = 512 * 1024;
+        let mut room = Scope::Selected.limits().1 as u64;
+        let mut paths = PATH_BYTES;
+        let mut order: Vec<_> = (0..self.names.len()).collect();
+        if self.names.iter().map(|(_, m)| m.bytes).sum::<u64>() > room
+            || self.names.iter().map(|(name, _)| name.len()).sum::<usize>() > paths
         {
-            return Some(self.local_choices());
+            let objective = question
+                .split_once("\n\nImmediate objective\n")
+                .map_or(question, |(_, task)| task);
+            let focus = match objective.split_once("\n\nProject direction\n") {
+                Some((_, direction)) if objective == question => direction,
+                Some((task, _)) => task,
+                None if question == super::super::direction::MAINTAIN => "",
+                None => objective,
+            };
+            let key = |word: &str| word.trim_end_matches(['s', 'S']).to_ascii_lowercase();
+            let terms: HashSet<_> = super::search::words(focus)
+                .filter(|w| (4..=40).contains(&w.len()))
+                .take(48)
+                .map(key)
+                .collect();
+            // Matching modules and their tests first. Then favor entry
+            // points near the root, including for directionless Maintain.
+            order.sort_by_cached_key(|&i| {
+                let path = &self.names[i].0;
+                let matches = super::search::words(path).any(|w| terms.contains(&key(w)));
+                (!matches, path.matches('/').count())
+            });
         }
-        fn key(word: &str) -> String {
-            let mut term = word.to_ascii_lowercase();
-            if term.len() > 4 && term.ends_with('s') && !term.ends_with("ss") {
-                term.pop();
-            }
-            term
-        }
-        let objective = question
-            .split_once("\n\nImmediate objective\n")
-            .map_or(question, |(_, task)| task);
-        let focus = match objective.split_once("\n\nProject direction\n") {
-            Some((_, direction)) if objective == question => direction,
-            Some((task, _)) => task,
-            None if question == super::super::direction::MAINTAIN => "",
-            None => objective,
-        };
-        let mut hits: std::collections::HashMap<_, Vec<usize>> = super::search::words(focus)
-            .filter(|word| (4..=40).contains(&word.len()))
-            .take(48)
-            .map(|word| (key(word), Vec::new()))
-            .collect();
-        if hits.is_empty() {
-            return None;
-        }
-        for (i, (name, _)) in self.names.iter().enumerate() {
-            let stem = name
-                .rsplit_once('.')
-                .map_or(name.as_str(), |(stem, _)| stem);
-            for word in super::search::words(stem) {
-                if let Some(ids) = hits.get_mut(&key(word)) {
-                    if ids.last() != Some(&i) && ids.len() <= count {
-                        ids.push(i);
-                    }
-                }
-            }
-        }
-        // Common path components shouldn't displace a module and its tests.
-        hits.retain(|_, ids| ids.len() <= count && ids.len() * 2 < self.names.len());
-        let direct: std::collections::BTreeSet<_> = hits.values().flatten().copied().collect();
-        // A single incidental word in a single path is a weak match.
-        // An explicitly named file is sufficient on its own.
-        if direct.len() == 1 {
-            let leaf = self.names[*direct.first()?].0.rsplit('/').next()?;
-            if !focus
-                .to_ascii_lowercase()
-                .contains(&leaf.to_ascii_lowercase())
-            {
-                return None;
-            }
-        }
-        if direct.is_empty() || direct.len() > count {
-            return None;
-        }
-        // Include callers one level above a named module. A match in a
-        // test filename alone shouldn't bring in every test beside it.
-        let folder = |i: usize| self.names[i].0.rsplit_once('/').map(|(folder, _)| folder);
-        let parents: HashSet<_> = direct
-            .iter()
-            .copied()
-            .filter_map(folder)
-            .filter_map(|dir| dir.rsplit_once('/'))
-            .filter(|(_, leaf)| super::search::words(leaf).any(|w| hits.contains_key(&key(w))))
-            .map(|(parent, _)| parent)
-            .collect();
-        let neighbors = (0..self.names.len()).filter(|i| {
-            !direct.contains(i) && folder(*i).is_some_and(|parent| parents.contains(parent))
-        });
-        let mut room = bytes as u64;
-        let mut names = MAX_PROMPT / 2;
         let mut picked = Vec::new();
-        for i in direct.iter().copied().chain(neighbors).take(count) {
+        for i in order {
             let (path, meta) = &self.names[i];
-            let cost = json!(path).to_string().len() + 16;
-            if cost > names || meta.bytes > room {
-                if direct.contains(&i) {
-                    return None;
-                }
-                continue;
+            if meta.bytes <= room && path.len() <= paths {
+                room -= meta.bytes;
+                paths -= path.len();
+                picked.push(i + 1);
             }
-            room -= meta.bytes;
-            names -= cost;
-            picked.push(i + 1);
         }
         picked.sort_unstable();
-        let mut choices = self.select(picked);
-        choices["matchedFrom"] = json!(self.names.len().to_string());
-        Some(choices)
+        self.offered = picked;
+        self.scope = Scope::Project;
+        self.names.len()
     }
 
     pub(in crate::desktop) fn prompt(
@@ -332,7 +281,7 @@ impl Catalog {
     }
 
     pub(in crate::desktop) fn suggest(&mut self, reply: &str) -> Result<Value, String> {
-        if matches!(self.scope, Scope::Selected) {
+        if !matches!(self.scope, Scope::Narrow) {
             return Err("Review the local selection.".into());
         }
         #[derive(serde::Deserialize)]
@@ -375,11 +324,32 @@ impl Catalog {
         let invalid = "Review the selected files again.";
         let ids: Vec<usize> = serde_json::from_str(approved).map_err(|_| invalid)?;
         let selected: HashSet<_> = ids.iter().copied().collect();
+        if self.id != id || ids.len() != selected.len() {
+            return Err(invalid.into());
+        }
+        let ordered: Vec<_> = self
+            .offered
+            .iter()
+            .copied()
+            .filter(|n| selected.contains(n))
+            .collect();
+        if ordered.len() != ids.len() {
+            return Err(invalid.into());
+        }
+        self.snapshot(root, &ordered)
+    }
+
+    pub(in crate::desktop) fn project_snapshot(&self, root: &Path) -> Result<Snapshot, String> {
+        if !matches!(self.scope, Scope::Project) {
+            return Err("Review the project sources first.".into());
+        }
+        self.snapshot(root, &self.offered)
+    }
+
+    fn snapshot(&self, root: &Path, ids: &[usize]) -> Result<Snapshot, String> {
+        let invalid = "Review the selected files again.";
         if root != self.root
-            || self.id != id
             || ids.is_empty()
-            || ids.len() != selected.len()
-            || ids.iter().any(|n| !self.offered.contains(n))
             || root.canonicalize().as_deref().ok() != Some(root)
             || !root
                 .metadata()
@@ -394,13 +364,27 @@ impl Catalog {
             return Err("Too many files or bytes. Choose a smaller selection.".into());
         }
         let mut files = Vec::new();
-        for n in &self.offered {
-            if !selected.contains(n) {
-                continue;
-            }
+        for n in ids {
             let (name, meta) = &self.names[n - 1];
-            let text = read_file(&root.join(name), &mut remaining, Some(meta))?.ok_or(invalid)?;
+            let path = root.join(name);
+            let text = if matches!(self.scope, Scope::Project) {
+                // A non-text file with a source suffix should not force a
+                // manual selection. Identity and I/O failures still abort.
+                let bytes = super::read_bytes(&path, &mut remaining, Some(meta))?.ok_or(invalid)?;
+                let Ok(text) = String::from_utf8(bytes) else {
+                    continue;
+                };
+                if !displayable(&text) {
+                    continue;
+                }
+                text
+            } else {
+                read_file(&path, &mut remaining, Some(meta))?.ok_or(invalid)?
+            };
             files.push((name.clone(), text));
+        }
+        if files.is_empty() {
+            return Err("No supported UTF-8 sources with LF line endings.".into());
         }
         Ok(Snapshot {
             scope: self.scope,
@@ -447,7 +431,7 @@ mod tests {
         for i in 0..500 {
             fs::write(
                 root.join(format!("spec/unrelated_announcements_{i}.spec.ts")),
-                "other",
+                "x".repeat(18_000),
             )
             .unwrap();
         }
@@ -459,24 +443,28 @@ mod tests {
             "No matching name",
             super::super::super::direction::MAINTAIN,
         ] {
-            assert!(list.project_choices(request).is_none());
+            let preview = list.project_choices(request);
+            assert_eq!(preview, 504);
+            assert!(!list.offered.is_empty() && list.offered.len() < 504);
+            list.project_snapshot(&root).unwrap();
         }
-        let focus = list
-            .project_choices(
-                "Build\n\nImmediate objective\nFix invoice\n\nProject direction\nAnnouncements",
-            )
-            .unwrap();
-        assert_eq!(focus["matchedFrom"], "504");
-        assert_eq!(list.offered.len(), 3);
-        assert!(list.read(&root, list.id(), "[504]").is_err());
-        let selection = json!(list.offered).to_string();
-        let read = || list.read(&root, list.id(), &selection);
+        let focus = list.project_choices(
+            "Build\n\nImmediate objective\nFix invoice\n\nProject direction\nAnnouncements",
+        );
+        assert_eq!(focus, 504);
+        assert!(list.offered.len() < 504);
+        let omitted = (1..=504).find(|id| !list.offered.contains(id)).unwrap();
+        assert!(list
+            .read(&root, list.id(), &json!([omitted]).to_string())
+            .is_err());
+        let read = || list.project_snapshot(&root);
         let snapshot = read().unwrap();
         assert_eq!(
             snapshot
                 .files
                 .iter()
                 .map(|entry| entry.0.as_str())
+                .filter(|name| files.contains(name))
                 .collect::<Vec<_>>(),
             files
         );
@@ -612,7 +600,7 @@ mod tests {
     fn reviewed_catalog_keeps_explicit_files_across_lookups_and_refresh() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let limit = Scope::Selected.limits().0;
+        let limit = 512;
         let last = limit + 1;
         for i in 1..=last {
             fs::write(
@@ -631,7 +619,7 @@ mod tests {
             "[1,1]",
             &json!([last + 1]).to_string(),
             "[]",
-            &range(1),
+            "[1,2,1]",
         ] {
             assert!(list.read(&root, list.id(), invalid).is_err());
         }
@@ -647,7 +635,9 @@ mod tests {
             .unwrap();
         let request = preview["prompt"].as_str().unwrap();
         assert!(request.len() <= MAX_PROMPT);
-        assert!(request.contains(&format!("project_module_{last:03}")));
+        assert!(request.contains("Search all 512 files"));
+        assert!(!request.contains(&format!("project_module_{last:03}")));
+        assert_eq!(snap.files.len(), limit);
         assert!(!request.contains("project_module_001"));
         let mut evidence = super::super::Evidence::default();
         let (found, _) = Snapshot::lookup(

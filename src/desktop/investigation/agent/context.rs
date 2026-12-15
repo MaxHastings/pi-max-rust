@@ -312,7 +312,7 @@ impl Work<'_> {
             let incoming = Lookup {
                 text,
                 rows,
-                search: action[0] == "find",
+                search: action[0] != "read",
                 sent: false,
             };
             if let Some(index) = self

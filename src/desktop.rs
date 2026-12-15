@@ -655,31 +655,11 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let mut names =
             investigation::catalog::Catalog::list(&root, field("folder")?, field("suffix")?)?;
         state.verify_project(&root)?;
-        let local = input["local"] == "yes";
-        let automatic = local && input["matchTask"] == "yes";
-        let selection = if automatic {
-            names.project_choices(field("answer")?)
-        } else {
-            local.then(|| names.local_choices())
-        };
-        let mut result = if let Some(rows) = selection {
-            rows
-        } else if state.review.is_some() {
-            // A replacement may only prepare a local selection here.
-            let mut rows = names.local_choices();
-            rows["narrow"] = json!("yes");
-            rows
+        let mut result = if input["local"] == "yes" {
+            names.local_choices()
         } else {
             let context = plan::Plan::selected(&profile, &root, input)?;
-            match names.prompt(field("answer")?, context) {
-                Ok(prompt) => state.preview(prompt)?,
-                Err(message) if automatic && message == investigation::catalog::NAMES_TOO_LONG => {
-                    let mut rows = names.local_choices();
-                    rows["narrow"] = json!("yes");
-                    rows
-                }
-                Err(message) => return Err(message),
-            }
+            state.preview(names.prompt(field("answer")?, context)?)?
         };
         result["scope"] = json!(names.id());
         state.catalog = Some(names);
@@ -729,6 +709,22 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let originals_only = input["continueDraft"] == "originals";
         let saved_list = input["continueDraft"] == "saved";
         let resume_selected = originals_only || input["continueDraft"] == "selected";
+        let project_preview = input["projectPreview"] == "yes";
+        if project_preview
+            && (catalog.is_some()
+                || state.preview.is_some()
+                || input["scope"] != ""
+                || input["refresh"] != ""
+                || input["carry"] != ""
+                || input["continueDraft"] != "no"
+                || input.get("retryPaths").is_some()
+                || input.get("liveRetry").is_some()
+                || input.get("historyRevision").is_some()
+                || input["catalog"] != ""
+                || input["approved"] != "[]")
+        {
+            return Err("Start a fresh request to preview project sources.".into());
+        }
         if (resume_selected || saved_list)
             && (catalog.is_none() != (originals_only || saved_list)
                 || state.review.is_none()
@@ -749,7 +745,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
             if input["purpose"] != "task" || (!carry.is_empty() && carry != task) {
                 return Err("Review the replacement task files again.".into());
             }
-            match (catalog.is_some(), task) {
+            match (project_preview || catalog.is_some(), task) {
                 (true, "") => (),
                 (false, "") if (originals_only || saved_list) && !review.has_task_files() => (),
                 (false, "") | (true, _) => return Err("Choose one source list.".into()),
@@ -781,7 +777,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         let mut targets = None;
         let mut rechecks = state.review.as_ref().map(edit::Review::unresolved_checks);
         let reopening = input.get("retryPaths").is_some() || input.get("liveRetry").is_some();
-        let mut snapshot = if saved_list {
+        // The automatic route never constructs a picker or accepts file IDs
+        // from the UI. Only this exact local snapshot reaches the Start preview.
+        let mut project_count = None;
+        let mut snapshot = if project_preview {
+            let mut names = investigation::catalog::Catalog::list(&root, ".", "")?;
+            project_count = Some(names.project_choices(field("answer")?));
+            names.project_snapshot(&root)?
+        } else if saved_list {
             if previous.is_some()
                 || state.preview.is_some()
                 || input.get("liveRetry").is_some()
@@ -881,6 +884,9 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         } else {
             snapshot.preview(goal, output)?
         };
+        if let Some(count) = project_count {
+            details["projectCount"] = json!(count.to_string());
+        }
         let selected = if let Some((plan, revision)) = plan::Plan::selected(&profile, &root, input)?
         {
             snapshot.include_plan(&mut details, &plan, revision)?
@@ -1825,6 +1831,52 @@ mod tests {
         assert!(!files.contains("outside list") && !files.contains("old"));
         assert!(!retry["prompt"].as_str().unwrap().contains("fresh bytes"));
         dispatch(&json!({"op":"cancel"})).unwrap();
+    }
+
+    #[test]
+    fn project_preview_skips_manual_selection_but_never_replaces_a_restricted_or_saved_scope() {
+        let _guard = DISPATCH_TEST.lock().unwrap();
+        *SESSION.lock().unwrap() = Session::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("a.rs"), "fn func() {}").unwrap();
+        fs::write(root.join("b.swift"), "struct API {}").unwrap();
+        fs::write(root.join(".private.rs"), "hidden_fixture_marker").unwrap();
+        SESSION.lock().unwrap().open_threads(&root).unwrap();
+        let mut input = json!({"op":"snapshot","root":root,"projectPreview":"yes","scope":"",
+            "continueDraft":"no","carry":"","refresh":"","catalog":"","approved":"[]",
+            "answer":"Investigate a bug","purpose":"discovery","iterative":"no","related":"no"});
+        for (key, value) in [
+            ("retryPaths", "[]"),
+            ("refresh", "1"),
+            ("approved", "[2]"),
+            ("carry", "1"),
+            ("continueDraft", "yes"),
+        ] {
+            let mut stale = input.clone();
+            stale[key] = json!(value);
+            assert!(dispatch(&stale).is_err());
+        }
+        let discovery = dispatch(&input).unwrap();
+        assert_eq!(discovery["projectCount"], "2");
+        assert!(discovery["draftScope"].is_null());
+        assert!(!discovery.to_string().contains("hidden_fixture_marker"));
+        assert!(!discovery.to_string().contains(".private.rs"));
+        assert!(SESSION.lock().unwrap().catalog.is_none());
+        dispatch(&json!({"op":"cancel"})).unwrap();
+        input["purpose"] = json!("task");
+        input["iterative"] = json!("yes");
+        input["related"] = json!("yes");
+        let build = dispatch(&input).unwrap();
+        assert_eq!(build["sourceCount"], "2");
+        assert!(build["draftScope"].is_string() && build["testGrant"].is_null());
+        assert!(!build["prompt"].as_str().unwrap().contains("fn func()"));
+        assert!(dispatch(&input).is_err());
+        dispatch(&json!({"op":"cancel"})).unwrap();
+        assert!(dispatch(
+            &json!({"op":"send","scope":build["draftScope"],"prompt":build["prompt"]})
+        )
+        .is_err());
     }
 
     #[test]

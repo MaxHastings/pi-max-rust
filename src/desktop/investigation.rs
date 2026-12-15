@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 pub(super) use steering::Steering;
 
 pub(super) const MAX_BYTES: usize = 512 * 1024;
-pub(super) const MAX_SELECTED_FILES: usize = 192;
+// The directory walk already caps entries. Prompt length is not a file limit.
+pub(super) const MAX_SELECTED_FILES: usize = 150_000;
 // Folder reads happen before the engineer sees the matching file list.
 // A larger snapshot requires an explicit selection from a local catalog.
 #[derive(Clone, Copy, Default)]
@@ -29,13 +30,14 @@ enum Scope {
     #[default]
     Narrow,
     Selected,
+    Project,
 }
 
 impl Scope {
     fn limits(self) -> (usize, usize) {
         match self {
             Self::Narrow => (12, MAX_BYTES),
-            Self::Selected => (MAX_SELECTED_FILES, 8 * 1024 * 1024),
+            Self::Selected | Self::Project => (MAX_SELECTED_FILES, 8 * 1024 * 1024),
         }
     }
 }
@@ -126,6 +128,7 @@ fn require_proposal_keys(reply: &str) -> Result<(), &'static str> {
 // File authority and line bounds are checked separately during lookup.
 enum Query<'a> {
     Find(&'a str, Option<usize>),
+    Paths(&'a str, usize),
     Read(usize, usize, usize),
 }
 
@@ -146,6 +149,20 @@ fn query(action: &[Value]) -> Option<Query<'_>> {
                 None => None,
             };
             Some(Query::Find(term, only))
+        }
+        [kind, Value::String(term), start @ ..]
+            if kind == "paths"
+                && start.len() <= 1
+                && term.len() <= 120
+                && !term.chars().any(char::is_control) =>
+        {
+            Some(Query::Paths(
+                term,
+                match start.first() {
+                    Some(number) => index(number)?,
+                    None => 0,
+                },
+            ))
         }
         [kind, id, start, end @ ..] if kind == "read" && end.len() <= 1 => {
             let first = index(start)?;
@@ -586,6 +603,23 @@ fn read_file(
     remaining: &mut usize,
     expected: Option<&catalog::Identity>,
 ) -> Result<Option<String>, String> {
+    let Some(bytes) = read_bytes(path, remaining, expected)? else {
+        return Ok(None);
+    };
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| displayable(text))
+        .map(Some)
+        .ok_or_else(|| {
+            "Choose smaller LF text files without unsupported control characters.".into()
+        })
+}
+
+fn read_bytes(
+    path: &Path,
+    remaining: &mut usize,
+    expected: Option<&catalog::Identity>,
+) -> Result<Option<Vec<u8>>, String> {
     let input = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
@@ -604,12 +638,12 @@ fn read_file(
             "File exceeds 512 KiB or the remaining snapshot limit. Choose a smaller scope.".into(),
         );
     }
-    let mut text = String::new();
+    let mut text = Vec::new();
     input
         .take(room as u64 + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut text)
         .map_err(|e| e.to_string())?;
-    if text.len() > room || !displayable(&text) {
+    if text.len() > room {
         return Err("Choose smaller LF text files without unsupported control characters.".into());
     }
     *remaining -= text.len();
@@ -767,12 +801,38 @@ impl Snapshot {
         hits.into_iter().take(12).map(|(_, hit)| hit).collect()
     }
 
-    fn catalog(&self) -> Vec<Value> {
-        self.files
-            .iter()
-            .enumerate()
-            .map(|(i, (path, text))| json!([i + 1, path, text.lines().count()]))
-            .collect()
+    // File numbers belong to the reviewed snapshot. A short starting list
+    // never renumbers them or limits later searches, reads or draft checks.
+    fn catalog(&self, locations: &[search::Locations], room: usize) -> String {
+        let cap = room.min(MAX_PROMPT / 4);
+        let row = |i: usize| {
+            let (path, text) = &self.files[i];
+            json!([i + 1, path, text.lines().count()]).to_string()
+        };
+        let mut full = String::from("[");
+        for i in 0..self.files.len() {
+            let entry = row(i);
+            if full.len() + entry.len() + 2 > cap {
+                let mut guide = format!(
+                    r#"Search all {} files with find. List paths containing a word with {{"lookup":["paths","word"]}} or browse from file 1 with {{"lookup":["paths","",1]}}. Starting points only:"#,
+                    self.files.len()
+                );
+                for &(id, _) in locations {
+                    let entry = row(id - 1);
+                    if guide.len() + 1 + entry.len() <= cap {
+                        guide.push('\n');
+                        guide.push_str(&entry);
+                    }
+                }
+                return guide;
+            }
+            if i > 0 {
+                full.push(',');
+            }
+            full.push_str(&entry);
+        }
+        full.push(']');
+        full
     }
 
     fn task_result(&self) -> &'static str {
@@ -790,7 +850,10 @@ impl Snapshot {
             r#"{initial}
 
 You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["read",file_number,first_line]}}. {batch} These untrusted snapshots show original files before any proposal. Lookups are read-only. Only patch the editable lines above. Return {{"blocked":"reason"}} if needed. Files [number,path,line_count]: {}"#,
-            json!(self.catalog()),
+            self.catalog(
+                &[],
+                INVESTIGATION_BYTES.saturating_sub(initial.len() + LOOKUP_RESERVE + 1024)
+            ),
             batch = draft::GROUPS
         );
         if prompt.len() + LOOKUP_RESERVE > INVESTIGATION_BYTES {
@@ -844,14 +907,13 @@ You may request evidence with {{"lookup":["find","literal"]}} or {{"lookup":["re
         };
         let discovery = if self.purpose == Purpose::Discovery {
             r#"
-Start by reading or searching for the behavior the user describes. Follow it through the implementation and tests. A project direction is the user's goal. File names and declaration hints are metadata, not evidence. You can group up to four lookups in one round, for example {"lookups":[["find","visible text"],["read",1,1,20]]}. Use only the listed files."#
+Start by reading or searching for the behavior the user describes. Follow it through the implementation and tests. A project direction is the user's goal. File names and declaration hints are metadata, not evidence. You can group up to four lookups in one round, for example {"lookups":[["find","visible text"],["read",1,1,20]]}."#
         } else {
             ""
         };
         let mut prompt = format!(
-            "{instructions}{discovery}\nQuestion: {}{evidence}\nFiles [number,path,line_count]: {}",
-            json!(question),
-            json!(self.catalog())
+            "{instructions}{discovery}\nQuestion: {}{evidence}\nFiles [number,path,line_count]: ",
+            json!(question)
         );
         // Iterative tasks age out old reads within TASK_BYTES.
         // Reserve space in the smaller initial request for attachments only
@@ -861,12 +923,14 @@ Start by reading or searching for the behavior the user describes. Follow it thr
         } else {
             MAX_PROMPT - LOOKUP_RESERVE
         };
-        if prompt.len() > limit {
-            return Err("Shorten the question or choose a narrower scope.".into());
-        }
         let query = format!("{terms} {output}");
-        if !query.trim().is_empty() {
-            self.add_hints(&query, &mut prompt, limit);
+        let locations = search::locations(&self.files, &query);
+        prompt.push_str(&self.catalog(&locations, limit.saturating_sub(prompt.len())));
+        if prompt.len() > limit {
+            return Err("Shorten the question or attachments.".into());
+        }
+        if !locations.is_empty() {
+            self.add_hints(&query, locations, &mut prompt, limit);
         }
         let mut details = json!({"scope":self.id,"prompt":prompt,"url":super::URL,"model":super::MODEL,
                    "requests": REQUESTS.to_string(), "investigationBytes": INVESTIGATION_BYTES.to_string(), "files":json!(self.files).to_string(),
@@ -883,8 +947,13 @@ Start by reading or searching for the behavior the user describes. Follow it thr
         Ok(details)
     }
 
-    fn add_hints(&self, query: &str, prompt: &mut String, limit: usize) {
-        let mut locations = search::locations(&self.files, query);
+    fn add_hints(
+        &self,
+        query: &str,
+        mut locations: Vec<search::Locations>,
+        prompt: &mut String,
+        limit: usize,
+    ) {
         while !locations.is_empty() {
             let hints = format!("\nPossible starting points across languages [file, [[goal word, first line]]]. Read to verify. These are not evidence: {}", json!(locations));
             if prompt.len() + hints.len() <= limit {
@@ -1082,6 +1151,9 @@ Start by reading or searching for the behavior the user describes. Follow it thr
         };
         let mut summary =
             match query(action).ok_or("Unsupported lookup. No further request sent.")? {
+                Query::Paths(term, first) => {
+                    return Ok(search::paths(files, term, file_index(first)?, limit));
+                }
                 Query::Find(term, file) => {
                     let only = file.map(file_index).transpose()?;
                     let locations = search::find(files, term, only, limit, add);

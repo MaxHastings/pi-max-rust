@@ -321,12 +321,10 @@ struct InvestigationSheet: View {
     @State private var opened = false
     @State private var projectSources = false
     @State private var chosenPaths: Set<String>?
-    @State private var askForPaths = false
     @State private var matchedFrom: Int?
 
     private func listNames(local: Bool, expanding id: String? = nil) {
-        let automatic = local && projectSources && previewProject && chosenPaths == nil && id == nil
-        let input = ["op":id == nil ? "list_sources" : "expand_sources", "catalog":id ?? "", "replaceReview":replacement?.review ?? "", "local":local ? "yes" : "no", "matchTask":automatic ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
+        let input = ["op":id == nil ? "list_sources" : "expand_sources", "catalog":id ?? "", "replaceReview":replacement?.review ?? "", "local":local ? "yes" : "no", "planRevision":planRevision ?? "", "root":root, "folder":folder, "suffix":suffix, "answer":question]
         error = ""
         reading = true
         Task {
@@ -337,10 +335,7 @@ struct InvestigationSheet: View {
                 projectSources = false
                 error = problem
             } else {
-                if automatic && result["prompt"] != nil {
-                    askForPaths = true
-                    projectSources = false
-                } else if local {
+                if local {
                     guard let raw = result["choices"],
                           let rows = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)),
                           !rows.isEmpty, rows.allSatisfy({ $0.count == 3 && Int($0[2]) != nil }) else {
@@ -349,16 +344,8 @@ struct InvestigationSheet: View {
                         return
                     }
                     choices = rows
-                    if projectSources {
-                        if let chosenPaths {
-                            selected = Set(rows.filter { chosenPaths.contains($0[1]) }.map { $0[0] })
-                        } else if automatic && result["narrow"] != "yes" {
-                            matchedFrom = result["matchedFrom"].flatMap(Int.init)
-                            selected = Set(rows.map { $0[0] })
-                            catalog = result
-                            read()
-                            return
-                        }
+                    if projectSources, let chosenPaths {
+                        selected = Set(rows.filter { chosenPaths.contains($0[1]) }.map { $0[0] })
                     }
                     if continuing, let replacement, previousScope == nil {
                         selected = Set(rows.filter { replacement.originals.contains($0[1]) }.map { $0[0] })
@@ -386,7 +373,6 @@ struct InvestigationSheet: View {
             choices = rows
             selected = Set(rows.map { $0[0] })
             catalog["reason"] = reply["reason"]
-            if askForPaths { read() }
         }
     }
 
@@ -415,9 +401,6 @@ struct InvestigationSheet: View {
                 Text(planRevision == nil
                     ? "One request with the goal, relative names and sizes. No attached files, check output or plan."
                     : "One request with the goal, relative names, sizes and saved plan. Check for private information. No attached files or check output.").bold()
-                if askForPaths {
-                    Text("This project exceeds the local preview limit. Let Qwen choose up to 12 of these files from their names. Native will preview its selection locally before you decide whether to share contents.")
-                }
                 ScrollView {
                     Text(verbatim: prompt).font(.callout.monospaced()).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -441,18 +424,7 @@ struct InvestigationSheet: View {
                         }
                         Divider()
                         Text(verbatim: root).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                        if catalog["narrow"] == "yes" {
-                            HStack {
-                                Text("Too many paths for one request. Name a feature or folder above, or filter below.")
-                                Button("Match task") {
-                                    forget()
-                                    projectSources = true
-                                    listNames(local: true)
-                                }.disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            }
-                        } else {
-                            Text("Preview selected files locally. Nothing is shared until you approve the next screen.")
-                        }
+                        Text("Preview selected files locally. Nothing is shared until you approve the next screen.")
                     } else {
                         Text("Choose a source scope").font(.title2.bold())
                     }
@@ -483,7 +455,7 @@ struct InvestigationSheet: View {
                         Spacer()
                         Text("\(selected.count) of \(choices.count) files · \(selectionBytes) bytes")
                     }
-                    Text("Select up to \(maxFiles) files and \(maxBytes) bytes. Exclude secrets and unrelated work.")
+                    Text("Up to \(maxBytes.formatted()) bytes. Exclude secrets and unrelated work.")
                         .foregroundStyle(overLimit ? Color.red : Color.secondary)
                 } else {
                     Text("Suggested files").font(.title2.bold())
@@ -517,7 +489,7 @@ struct InvestigationSheet: View {
                     Spacer()
                     leaveReview
                     if choices.isEmpty, let prompt = catalog["prompt"] {
-                        Button(askForPaths ? "Send names and preview selection" : planRevision == nil ? "Send names and goal" : "Send names, goal and plan") { suggest(prompt, id) }.buttonStyle(.borderedProminent)
+                        Button(planRevision == nil ? "Send names and goal" : "Send names, goal and plan") { suggest(prompt, id) }.buttonStyle(.borderedProminent)
                     } else {
                         Button(projectSources ? (selected.count == 1 ? "Preview 1 file locally" : "Preview \(selected.count) files locally") : "Read selected locally") { read() }
                             .disabled(selected.isEmpty || overLimit || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -530,8 +502,8 @@ struct InvestigationSheet: View {
 
     private func read() { read(savedPaths: nil) }
 
-    private func read(savedPaths: [String]?, previewCheck: String? = nil) {
-        if projectSources || askForPaths {
+    private func read(savedPaths: [String]?, previewCheck: String? = nil, project: Bool = false) {
+        if projectSources {
             chosenPaths = Set(choices.filter { selected.contains($0[0]) }.map { $0[1] })
         }
         let fresh = savedPaths != nil ? "saved" : catalog["scope"] == nil ? "originals" : "selected"
@@ -558,6 +530,7 @@ struct InvestigationSheet: View {
             if related { input["draftSet"] = "yes" }
         }
         input["recentWrite"] = recentWrite
+        if project { input["projectPreview"] = "yes" }
         let request = input
         reading = true
         error = ""
@@ -571,7 +544,14 @@ struct InvestigationSheet: View {
                 error = result["error"] ?? "Could not preview the snapshot."
                 return
             }
-            retryInterrupted = false
+            let catalogCount = result["projectCount"].flatMap(Int.init)
+            matchedFrom = catalogCount.flatMap { $0 > items.count ? $0 : nil }
+            if catalogCount != nil { chosenPaths = Set(items.compactMap(\.first)) }
+            // Only a fresh automatic preview can offer these defaults.
+            // Each Start grants the choices shown here for this run alone.
+            let freshPreview = catalogCount != nil && replacement == nil && saved == nil && reuse == nil
+            retryInterrupted = freshPreview && task
+            creationScope = freshPreview ? result["creationScope"] : nil
             files = items
             review = result
             adding = false
@@ -583,7 +563,6 @@ struct InvestigationSheet: View {
 
     private func clearCatalog() {
         projectSources = false
-        askForPaths = false
         catalog = [:]
         choices = []
         pathFilter = ""
@@ -680,8 +659,12 @@ struct InvestigationSheet: View {
                 // The composer describes the local preview. Manual selection
                 // always lists names only until the engineer chooses files.
                 related = task && discovery == nil
-                projectSources = true
-                listNames(local: true)
+                if previewProject {
+                    read(savedPaths: nil, project: true)
+                } else {
+                    projectSources = true
+                    listNames(local: true)
+                }
             }
         }
     }
@@ -842,14 +825,14 @@ struct InvestigationSheet: View {
                 let targets = limit > 1 ? "up to \(limit) files" : "one file"
                 let reading = matchedFrom.map { "\(count) of \($0) files" } ?? (count == 1 ? "1 file" : "\(count) files")
                 if matchedFrom != nil {
-                    Text("Selected locally by matching paths and nearby files. Use Change request to adjust.")
+                    Text("Partial preview · Files outside the local limit or in unsupported formats are excluded.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if simplePreview {
                     Label(working ? "Read \(reading) and draft \(targets) in memory" : "Read \(reading) to \(task ? "suggest a task" : "answer your question")",
                           systemImage: working ? "pencil.line" : "magnifyingglass")
                         .font(.headline).padding(.top, 5)
-                    Text("Shares your request, file names, matches, declarations and source lines with Qwen." + (tests.isEmpty ? " No commands or writes." : ""))
+                    Text("Shares your request with Qwen. It can search file names and read any lines in this preview." + (tests.isEmpty ? " No commands or writes." : ""))
                 } else {
                     Text("Qwen can read \(reading). Your request, attachments, names, matching words, declarations and requested lines may be sent automatically. Check for private data.").fontWeight(.medium)
                 }
@@ -925,7 +908,7 @@ struct InvestigationSheet: View {
                     }
                 }.font(.callout)
                 if namingSource, let types = review["creationTypes"] {
-                    Text("Qwen can check names and draft one file beside a listed source in a subfolder, with the same extension (\(types)). Only Apply creates it.")
+                    Text("One draft can use a new name beside an approved source (\(types)). Only Apply creates it.")
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 testDetails
@@ -974,13 +957,13 @@ struct InvestigationSheet: View {
                         let startTitle = output.isEmpty ? "Start from drafts" : "Start fix"
                         Button(!tests.isEmpty ? "Start & check" : replacement == nil ? "Start task" : continuing ? startTitle : "Start from disk") {
                             start(prompt, draft, retry: retryInterrupted)
-                        }.buttonStyle(.borderedProminent)
+                        }.buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                     } else if let draft = review["draftScope"] {
                         let label = review["allowRelated"] == "yes" ? "Allow coordinated draft" : "Allow and draft edit"
                         Button(replacement == nil ? label : "Replace proposal and investigate") { start(prompt, draft, retry: retryInterrupted) }
                     }
                     if !working && replacement == nil {
-                        Button(task ? "Allow and propose" : "Allow and investigate") { start(prompt, scope, retry: retryInterrupted) }.buttonStyle(.borderedProminent)
+                        Button(task ? "Allow and propose" : "Allow and investigate") { start(prompt, scope, retry: retryInterrupted) }.buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                     }
                 }
             } else if let saved {
