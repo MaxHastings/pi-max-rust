@@ -6,12 +6,13 @@ mod edit;
 mod evidence;
 mod history;
 mod investigation;
+mod objectives;
 mod outline;
 mod plan;
 mod syntax;
 mod threads;
 use crate::chat::stream::Reply;
-use crate::{chat, inspect_project, proposal, read_project_goal, save_project_goal, Intent};
+use crate::{chat, inspect_project, proposal, Intent};
 use serde_json::{json, Value};
 use std::{
     ffi::{c_char, CStr, CString},
@@ -253,7 +254,7 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         state.require_idle()?;
         let root = std::path::Path::new(field("root")?);
         state.verify_project(root)?;
-        let goal = read_project_goal(&profile, root).map_err(|e| e.to_string())?;
+        let goal = objectives::Board::open(&profile, root)?.context();
         let task = direction::task(
             &goal,
             field("revision")?,
@@ -1116,20 +1117,34 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         }
         return Ok(plan.fields());
     }
-    let goal = match op {
-        "save" => save_project_goal(&profile, &root, field("text")?, field("revision")?),
-        "load" | "build" | "maintain" | "resume" => read_project_goal(&profile, &root),
-        _ => return Err("Unknown action".into()),
+    if !matches!(
+        op,
+        "load"
+            | "save"
+            | "save_objectives"
+            | "preview_import"
+            | "import_direction"
+            | "undo_import"
+            | "build"
+            | "resume"
+    ) {
+        return Err("Unknown action".into());
     }
-    .map_err(|e| e.to_string())?;
+    let board = objectives::Board::open(&profile, &root)?;
     if op == "load" {
-        let thread = state.open_threads(&root)?;
-        return Ok(json!({"text":goal.text,"revision":goal.revision,"thread":thread}));
+        let mut fields = board.fields();
+        fields["thread"] = json!(state.open_threads(&root)?);
+        return Ok(fields);
     }
-    if op == "save" {
-        state.thread.conversation = None;
-        return Ok(json!({"text":goal.text,"revision":goal.revision}));
+    state.verify_project(&root)?;
+    if !matches!(op, "build" | "resume") {
+        let fields = board.change(&profile, input)?;
+        if op != "preview_import" {
+            state.thread.conversation = None;
+        }
+        return Ok(fields);
     }
+    let goal = board.context();
     if URL.is_empty() || MODEL.is_empty() {
         return Err("This build has no model configured.".into());
     }
@@ -1137,24 +1152,14 @@ fn dispatch(input: &Value) -> Result<Value, String> {
         return Err("Reopen the project and save your direction first.".into());
     }
     let entries = inspect_project(&root).map_err(|e| e.to_string())?;
-    let intent = if op == "maintain" {
-        Intent::Maintain
-    } else {
-        Intent::Build
-    };
-    let mut prompt = proposal::prompt(&goal, &entries, intent, None, None);
+    let mut prompt = proposal::prompt(&goal, &entries, Intent::Build, None, None);
     if op == "resume" {
         let plan = plan::Plan::open(&profile, &root)?;
         plan.include(&mut prompt, field("planRevision")?)?;
     }
     state.fresh = true;
     let mut review = state.preview(prompt)?;
-    let objective = match intent {
-        Intent::Build => "Find a useful next change toward this direction and how to verify it.",
-        Intent::Maintain => {
-            "Find a concrete obstacle to this direction and propose a focused repair with a check."
-        }
-    };
+    let objective = "Find a useful next change toward this direction and how to verify it.";
     review["scopedTask"] = json!(format!("{objective}\n\n{}", goal.text));
     if op == "resume" {
         review["scopedPlan"] = json!(field("planRevision")?);

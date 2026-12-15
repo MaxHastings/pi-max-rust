@@ -503,6 +503,11 @@ private struct Workspace: View {
     @State private var root = ""
     @State private var text = ""
     @State private var saved = ""
+    @State private var directionRecord: Fields = [:]
+    @State private var editingObjectives = false
+    private var goals: ProjectDirection? { ProjectDirection.decode(directionRecord["direction"]) }
+    private var directionContext: String { directionRecord["context"] ?? saved }
+    private var noObjective: Bool { blankDirection && (goals?.objectives.isEmpty ?? true) }
     @State private var refinement: Fields?
     @State private var previousDirection: String?
     private var blankDirection: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -611,10 +616,7 @@ private struct Workspace: View {
         otherThreads = [:]
         lastProject = path
         guidance = ""
-        saved = result["text"] ?? ""
-        text = saved
-        previousDirection = nil
-        revision = result["revision"] ?? ""
+        acceptDirection(result)
         clearEdit()
         target = ""
         focus = ""
@@ -699,6 +701,11 @@ private struct Workspace: View {
     private func save() {
         let result = call(["op": "save", "root": root, "text": text, "revision": revision])
         if let message = result["error"] { error = message; return }
+        acceptDirection(result)
+    }
+
+    private func acceptDirection(_ result: Fields) {
+        directionRecord = result
         revision = result["revision"] ?? ""
         canReply = false
         saved = result["text"] ?? ""
@@ -724,7 +731,7 @@ private struct Workspace: View {
         VStack(alignment: .leading) {
             HStack {
                 Button("View plan…") { editingPlan = PlanDraft(text: planText) }
-                Button("Build from plan") { prepare("Resume") }.disabled(dirty || saved.isEmpty)
+                Button("Build from plan") { prepare("Resume") }.disabled(dirty || directionContext.isEmpty)
             }
             if plan["comparison"] != nil {
                 Button(plan["comparison"]?.contains("\n") == true ? "Compare saved files…" : "Compare saved file…") { comparingFile = true }
@@ -956,7 +963,7 @@ private struct Workspace: View {
         let question = request?["question"]
         request = nil
         let typed = ["Ask", "Ask with plan", "Saved conversation", "Reply", "Edit", "Task", "Investigate"].contains(action)
-        let message = correction ?? question ?? (typed ? answer : action == "Resume" ? saved + "\n\nSaved plan\n" + planText : saved)
+        let message = correction ?? question ?? (typed ? answer : action == "Resume" ? directionContext + "\n\nSaved plan\n" + planText : directionContext)
         let revisiting = turns.last(where: { $0.taskEvidence != nil })?.taskEvidence == scope
         turns.append(Turn(label: action, message: message, taskOutput: taskOutput,
                           taskEvidence: revisiting ? scope : nil, taskPlan: taskPlan))
@@ -1401,9 +1408,14 @@ private struct Workspace: View {
                     })).font(.body).padding(7)
                         .background(.background, in: RoundedRectangle(cornerRadius: 8))
                         .accessibilityLabel("Project direction")
+                    if let goals {
+                        Button { editingObjectives = true } label: {
+                            Label(goals.summary, systemImage: "scope").lineLimit(2)
+                        }.accessibilityLabel("Project objectives").help("Choose a focus, manage objectives or import a direction.").disabled(dirty)
+                    }
                     HStack {
                         Button("Save direction", action: save).keyboardShortcut("s")
-                            .disabled(!dirty || blankDirection)
+                            .disabled(!dirty || noObjective)
                         if let previousDirection {
                             Button("Undo refinement") {
                                 text = previousDirection
@@ -1456,10 +1468,10 @@ private struct Workspace: View {
                     }
                     Group {
                         Button(dirty ? "Save & Maintain" : "Maintain") { suggest("Maintain") }
-                            .disabled(dirty && blankDirection)
+                            .disabled(dirty && noObjective)
                             .help(answer.isEmpty ? "Review files for a read-only maintenance suggestion." : "Use your message as the issue to investigate.")
                         Button(dirty ? "Save & Build" : "Build") { suggest("Build") }
-                            .buttonStyle(.borderedProminent).disabled(blankDirection)
+                            .buttonStyle(.borderedProminent).disabled(noObjective)
                     }.disabled(root.isEmpty || busy || editingFile || (!answer.isEmpty && (!asking || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).textSelection(.enabled) }
@@ -1500,6 +1512,11 @@ private struct Workspace: View {
                         text = proposal
                     }
                 }
+            }
+        }
+        .sheet(isPresented: $editingObjectives) {
+            if let goals {
+                ObjectivesEditor(root: root, record: directionRecord, draft: goals, saved: acceptDirection)
             }
         }
         .sheet(isPresented: $conversations) {

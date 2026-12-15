@@ -12,6 +12,20 @@ Compare it with the original, edit the proposed wording to answer any open
 question, then choose **Keep original** or **Use draft**. Undo refinement
 restores the prior text until you type or save.
 
+Open **Objectives…** below Direction to add, focus, complete or reopen
+objectives. The button shows the selected focus or the number of open
+objectives. **Build** and **Maintain** use the focused objective alongside
+Direction. **Let Pi choose** includes all open objectives instead. Completed
+items stay local. You can start with an objective alone.
+
+To bring over an existing project, open its original folder, then open
+objectives and choose the Electron profile folder. **Preview import** reads
+only that project's direction record. Compare both versions before **Import
+into Native**. Reopen objectives for **Undo import**, available across
+restarts until the next direction or objectives save. Native stores its own
+copy. Electron retains its original data. Sessions, credentials, grants and
+project files are outside this import.
+
 **Save & Build** and **Save & Maintain** save first and then show the request
 for review. Canceling the request leaves your direction saved.
 
