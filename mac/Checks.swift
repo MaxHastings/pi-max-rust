@@ -9,11 +9,10 @@ struct CheckRequest: Identifiable {
 
 struct CheckReceipt {
     let record: String
-    let swift: Bool
     let progress: String?
     // Kept only in the current review. Never add the log to the transcript,
     // paused review, or model context when returning to the diff.
-    let output: String
+    let check: TaskCheck
     let succeeded: Bool
     // No completion leaves prior warnings in place. A completed check
     // returns the full set of remaining failures, possibly empty.
@@ -114,10 +113,8 @@ struct CheckSheet: View {
             progress = nil
         }
         let record = completed == nil ? status : (details["command"] ?? "") + "\n" + status
-        let label = result["partial"] == "true" ? "Partial output" : "Local output"
-        let log = [result["scratch"], result["output"]].compactMap { $0 }.joined(separator: "\n")
-        return CheckReceipt(record: record, swift: details["suite"] == "swift",
-                            progress: progress, output: label + " · untrusted\n" + log,
+        let check = TaskCheck.manual(swift: details["suite"] == "swift", record: record, result: result, command: details["command"])
+        return CheckReceipt(record: record, progress: progress, check: check,
                             succeeded: completed != nil && result["done"] == "true" && result["failed"] == "false",
                             warning: result["checkWarning"])
     }

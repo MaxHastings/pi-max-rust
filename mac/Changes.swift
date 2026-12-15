@@ -214,6 +214,25 @@ struct TaskCheck: Decodable {
     let partial: Bool
     let repair: String
 
+    // A manual run supersedes the earlier check for that tool, but
+    // compilation alone cannot replace evidence from a standalone test.
+    static func current(_ task: [TaskCheck], manual: [TaskCheck]) -> [TaskCheck] {
+        task.filter { prior in
+            prior.program != nil || !manual.contains { $0.swift == prior.swift }
+        } + manual
+    }
+
+    static func manual(swift: Bool, record: String, result: [String: String], command: String?) -> TaskCheck {
+        var repair = ""
+        if result["failed"] == "true", let excerpt = result["repairExcerpt"], !excerpt.isEmpty {
+            let attachment = [command, result["status"], excerpt].compactMap { $0 }.joined(separator: "\n")
+            if attachment.utf8.count <= 2400 { repair = attachment }
+        }
+        return TaskCheck(swift: swift, program: nil, command: record, status: swift ? "Swift on a copy" : "Cargo on a copy",
+                         output: result["output"] ?? "", scratch: result["scratch"] ?? "",
+                         partial: result["partial"] == "true", repair: repair)
+    }
+
     // Only offer a direct repair when the user doesn't have to choose
     // which failure to attach. The request still needs a fresh preview.
     static func singleRepair(_ checks: [TaskCheck]) -> TaskCheck? {

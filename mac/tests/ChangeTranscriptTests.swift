@@ -18,6 +18,19 @@ struct ChangeTranscriptTests {
         precondition(TaskCheck.singleRepair([compiled]) == nil)
         precondition(TaskCheck.singleRepair([compiled] + log)?.repair == "excerpt")
         precondition(TaskCheck.singleRepair(log + log) == nil)
+        let failed = ["failed":"true", "repairExcerpt":"type mismatch", "status":"exit 1", "output":"private log"]
+        let manual = TaskCheck.manual(swift: true, record: "review", result: failed, command: "swiftc")
+        let rerun = TaskCheck.current([compiled], manual: [manual])
+        precondition(rerun.count == 1 && TaskCheck.singleRepair(rerun)?.repair == "swiftc\nexit 1\ntype mismatch")
+        precondition(TaskCheck.singleRepair(TaskCheck.current(log, manual: [manual])) == nil)
+        precondition(TaskCheck.singleRepair(TaskCheck.current([manual], manual: [compiled])) == nil)
+        let standalone = TaskCheck(swift: true, program: "Example.swift", command: "run", status: "Failed",
+                                   output: "", scratch: "", partial: false, repair: "failed test")
+        precondition(TaskCheck.singleRepair(TaskCheck.current([standalone], manual: [compiled]))?.repair == "failed test")
+        for field in [["failed":"false"], ["repairExcerpt":""], ["repairExcerpt":String(repeating: "📘", count: 600)]] {
+            let result = failed.merging(field) { _, new in new }
+            precondition(TaskCheck.manual(swift: true, record: "review", result: result, command: "swiftc").repair.isEmpty)
+        }
         precondition(TaskClock.remaining([:]) == nil)
         var progress = ["turnsLeft":"1", "secondsLeft":"61"]
         precondition(TaskClock.remaining(progress) == "1 turn left · 1:01")

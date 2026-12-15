@@ -183,8 +183,8 @@ failure stays unresolved until a matching recheck. An exit code alone
 cannot establish test coverage or app behavior.
 
 Open **Check results** to see the commands and local output for the
-reviewed drafts. If a finished task has one failed check with an
-excerpt, **Review Cargo fix** or **Review Swift fix** opens a preview
+reviewed drafts. If one current failure has a suggested excerpt,
+even after a manual check or an interrupted task, **Review Cargo fix** or **Review Swift fix** opens a preview
 directly from the diff. To write your own feedback, choose **Request
 fix** in **Change options**. With multiple failures, choose the excerpt
 in **Check results**. Inspect the task, drafts and excerpt before sending.

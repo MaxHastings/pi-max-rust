@@ -192,11 +192,10 @@ private struct ReviewEditor: View {
     @State private var swiftResult: CheckReceipt?
     private var receipts: [CheckReceipt] { [cargoResult, swiftResult].compactMap { $0 } }
     private var taskChecks: [TaskCheck] {
-        TaskCheck.decode(fields["taskChecks"]).filter { $0.program != nil || ($0.swift ? swiftResult : cargoResult) == nil }
+        TaskCheck.current(TaskCheck.decode(fields["taskChecks"]), manual: receipts.map(\.check))
     }
     private var directRepair: TaskCheck? {
-        guard modelConfigured, !local, !unfinishedTask, !correcting, checkWarning != nil,
-              receipts.isEmpty, checkProblem.isEmpty else { return nil }
+        guard modelConfigured, !local, !correcting, checkWarning != nil, checkProblem.isEmpty else { return nil }
         return TaskCheck.singleRepair(taskChecks)
     }
 
@@ -211,7 +210,7 @@ private struct ReviewEditor: View {
 
     private var checkTitle: String {
         if section == "checks" { return "Back to diff" }
-        if checkWarning != nil || !taskChecks.isEmpty { return "Check results" }
+        if checkWarning != nil || taskChecks.count > receipts.count { return "Check results" }
         if receipts.isEmpty { return "Earlier checks" }
         if !checkProblem.isEmpty || !receipts.allSatisfy(\.succeeded) { return "Check results" }
         if receipts.count == 2 { return "Both exited 0" }
@@ -298,7 +297,7 @@ private struct ReviewEditor: View {
                     if let warning = receipt.warning { checkWarning = warning.isEmpty ? nil : warning }
                     // A launch or polling problem cannot erase an earlier result.
                     if receipt.progress != nil {
-                        if receipt.swift { swiftResult = receipt }
+                        if receipt.check.swift { swiftResult = receipt }
                         else { cargoResult = receipt }
                         checkProblem = ""
                     } else {
@@ -400,7 +399,7 @@ private struct ReviewEditor: View {
     @State private var requestingFix = false
     @State private var advancedFix = false
     private var correcting: Bool { requestingFix || failure != nil || !note.isEmpty || !checkExcerpt.isEmpty }
-    private var hasCheckDetails: Bool { !taskChecks.isEmpty || !receipts.isEmpty || !checkProblem.isEmpty || fields["history"]?.isEmpty == false }
+    private var hasCheckDetails: Bool { !taskChecks.isEmpty || !checkProblem.isEmpty || fields["history"]?.isEmpty == false }
     private var canSend: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var fileName: String { shown["draftPath"] ?? shown["path"] ?? "" }
 
@@ -454,6 +453,9 @@ private struct ReviewEditor: View {
                 Button("Pause review…") { pausing = .pause }.buttonStyle(.plain)
                 Menu {
                     if !correcting {
+                        if unfinishedTask && directRepair != nil {
+                            Button("Continue without output…") { replacing = true }
+                        }
                         if unfinishedTask || directRepair != nil {
                             Button("Request fix") { requestingFix = true }
                         }
@@ -500,7 +502,7 @@ private struct ReviewEditor: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if section == "checks" {
                         detail("Check problem", checkProblem)
-                        ForEach(taskChecks, id: \.swift) { check in
+                        ForEach(Array(taskChecks.enumerated()), id: \.offset) { _, check in
                             detail(check.status, check.command)
                             if !check.repair.isEmpty && !local {
                                 detail("Failure excerpt · untrusted", check.repair)
@@ -511,13 +513,6 @@ private struct ReviewEditor: View {
                             DisclosureGroup(check.partial ? "Partial local output" : "Local output") {
                                 Text(verbatim: check.scratch + "\n" + check.output)
                                     .font(.callout.monospaced()).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }.padding(.bottom, 8)
-                        }
-                        ForEach(receipts, id: \.swift) { check in
-                            detail(check.swift ? "Swift on a copy" : "Cargo on a copy", check.record)
-                            DisclosureGroup(check.swift ? "Swift output" : "Cargo output") {
-                                Text(verbatim: check.output).font(.callout.monospaced()).textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }.padding(.bottom, 8)
                         }
